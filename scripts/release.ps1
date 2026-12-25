@@ -298,7 +298,9 @@ if ($null -ne $previousRuntimeIndex) {
  $previousRuntimeEntries=@($previousRuntimeIndex.versions)
 }
 $currentRuntimeEntry=[ordered]@{kernel=$kernel;url=$runtimeURL;sha256=$runtimeHash;size=$runtimeSize;minApp=$minimumAppVersion}
-$runtimeVersions=Merge-RuntimeIndexEntries $previousRuntimeEntries $currentRuntimeEntry
+# PowerShell unwraps a single pipeline result. Even the first release must
+# encode versions as a JSON array for the Go runtime catalog reader.
+$runtimeVersions=@(Merge-RuntimeIndexEntries $previousRuntimeEntries $currentRuntimeEntry)
 $runtimeIndex=[ordered]@{
  product='DSH-MyGo'
  format='runtime-index'
