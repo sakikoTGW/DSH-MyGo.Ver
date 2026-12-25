@@ -221,6 +221,19 @@ func replaceAppShellFiles(payload, targetDir, backupDir string) (_ []appShellRep
 	return done, nil
 }
 
+// Keep this list in sync with scripts/build-desktop.ps1. Older packages
+// contain only the executable and renderer. License files are optional.
+func validAppShellEntry(entry os.DirEntry) bool {
+	if !entry.Type().IsRegular() {
+		return false
+	}
+	switch entry.Name() {
+	case "DSH-MyGo.exe", "ghostty-vt.dll", "THIRD-PARTY-NOTICES.txt", "THIRD-PARTY-LICENSES.json":
+		return true
+	}
+	return false
+}
+
 func validateAppShellPayload(payload string) error {
 	if runtime.GOOS != "windows" {
 		return errors.New("shell-only archive updates are not supported on this platform")
@@ -230,7 +243,7 @@ func validateAppShellPayload(payload string) error {
 		return err
 	}
 	for _, entry := range entries {
-		if entry.IsDir() || (entry.Name() != "DSH-MyGo.exe" && entry.Name() != "ghostty-vt.dll") {
+		if !validAppShellEntry(entry) {
 			return fmt.Errorf("unexpected shell update entry: %s", entry.Name())
 		}
 	}

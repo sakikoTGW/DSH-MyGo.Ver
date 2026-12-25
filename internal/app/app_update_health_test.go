@@ -68,6 +68,31 @@ func TestUpdatedAppMustAcknowledgeReadiness(t *testing.T) {
 	}
 }
 
+func TestShellEntriesMatchDesktopPackage(t *testing.T) {
+	payload := t.TempDir()
+	for _, name := range []string{"DSH-MyGo.exe", "ghostty-vt.dll", "THIRD-PARTY-NOTICES.txt", "THIRD-PARTY-LICENSES.json", "Uninstall.exe", "extra.dll", "THIRD-PARTY-other.txt", "dsh-mygo-portable"} {
+		writeTestFile(t, filepath.Join(payload, name), "fixture")
+	}
+	entries, err := os.ReadDir(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		want := entry.Name() == "DSH-MyGo.exe" || entry.Name() == "ghostty-vt.dll" ||
+			entry.Name() == "THIRD-PARTY-NOTICES.txt" || entry.Name() == "THIRD-PARTY-LICENSES.json"
+		if validAppShellEntry(entry) != want {
+			t.Errorf("unexpected validation for %s, want allowed=%t", entry.Name(), want)
+		}
+	}
+	other := t.TempDir()
+	if err := os.Mkdir(filepath.Join(other, "THIRD-PARTY-NOTICES.txt"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(other); err != nil || len(entries) != 1 || validAppShellEntry(entries[0]) {
+		t.Fatalf("expected a directory to be rejected: %v", err)
+	}
+}
+
 func TestShellRollbackRestoresOldFilesAndRemovesNewFiles(t *testing.T) {
 	root, payload := t.TempDir(), t.TempDir()
 	writeTestFile(t, filepath.Join(root, "DSH-MyGo.exe"), "old application")
@@ -76,6 +101,9 @@ func TestShellRollbackRestoresOldFilesAndRemovesNewFiles(t *testing.T) {
 	writeTestFile(t, filepath.Join(root, "Uninstall.exe"), "uninstaller stays")
 	writeTestFile(t, filepath.Join(payload, "DSH-MyGo.exe"), "new application")
 	writeTestFile(t, filepath.Join(payload, "ghostty-vt.dll"), "new renderer")
+	writeTestFile(t, filepath.Join(root, "THIRD-PARTY-NOTICES.txt"), "old notices")
+	writeTestFile(t, filepath.Join(payload, "THIRD-PARTY-NOTICES.txt"), "new notices")
+	writeTestFile(t, filepath.Join(payload, "THIRD-PARTY-LICENSES.json"), "new licenses")
 	backup := filepath.Join(t.TempDir(), "previous")
 	files, err := replaceAppShellFiles(payload, root, backup)
 	if err != nil {
@@ -90,14 +118,17 @@ func TestShellRollbackRestoresOldFilesAndRemovesNewFiles(t *testing.T) {
 	}
 	for relative, want := range map[string]string{
 		"DSH-MyGo.exe": "old application", "runtime/marker": "kernel stays",
+		"THIRD-PARTY-NOTICES.txt":       "old notices",
 		dataDirName + "/workspace.json": "user data stays", "Uninstall.exe": "uninstaller stays",
 	} {
 		if got := readTestFile(t, filepath.Join(root, filepath.FromSlash(relative))); got != want {
 			t.Fatalf("rollback changed %s: %q", relative, got)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(root, "ghostty-vt.dll")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("rollback left a newly added file: %v", err)
+	for _, name := range []string{"ghostty-vt.dll", "THIRD-PARTY-LICENSES.json"} {
+		if _, err := os.Stat(filepath.Join(root, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("rollback left a newly added %s: %v", name, err)
+		}
 	}
 }
 
