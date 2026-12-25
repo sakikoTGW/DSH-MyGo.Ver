@@ -61,7 +61,11 @@ func installNativeRefQueries(vm *goja.Runtime, object *goja.Object, handle *RefH
 
 func nativeControlEventValue(vm *goja.Runtime, event Event) goja.Value {
 	object := vm.NewObject()
-	for name, value := range map[string]any{"type": event.Type, "node": event.Node, "key": event.Key, "value": event.Value, "field": event.Field, "x": event.X, "y": event.Y, "index": event.Index} {
+	value := event.Value
+	if value == nil {
+		value = ""
+	}
+	for name, value := range map[string]any{"type": event.Type, "node": event.Node, "key": event.Key, "value": value, "field": event.Field, "x": event.X, "y": event.Y, "index": event.Index} {
 		_ = object.Set(name, value)
 	}
 	if event.CurrentTarget != nil {

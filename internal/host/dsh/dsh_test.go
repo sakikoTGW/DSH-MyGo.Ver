@@ -141,6 +141,16 @@ func TestInstalledRuntimeKeylessSessionSmoke(t *testing.T) {
 	if len(listed) != 0 {
 		t.Fatalf("new isolated state should start empty; got %d sessions", len(listed))
 	}
+	window, err := client.OpenWindow(ctx, cwd, created.ID, "", "")
+	if err != nil || window.ID != created.ID || window.HistoryBefore != 0 {
+		t.Fatalf("opening a new session on its live history cut: id=%q cursor=%d err=%v", window.ID, window.HistoryBefore, err)
+	}
+	if _, err := client.OpenWindow(ctx, t.TempDir(), created.ID, "", ""); err == nil {
+		t.Fatal("windowed open accepted a different workspace")
+	}
+	if _, err := client.PageHistory(ctx, created.ID, 0, 24); err != nil {
+		t.Fatalf("failed navigation interrupted the original follower: %v", err)
+	}
 
 	// The slash menu's Host catalog and its execute transaction ride the same
 	// official Remote surface (packages/interaction/commands/lib/
@@ -162,7 +172,7 @@ func TestInstalledRuntimeKeylessSessionSmoke(t *testing.T) {
 	if permission := names["permission"]; permission.Input == nil {
 		t.Fatalf("/permission has no argued input descriptor: %#v", permission)
 	}
-	execution, err := client.ExecuteCommand(ctx, created.ID, "/permission")
+	execution, err := client.ExecuteCommand(ctx, created.ID, "/permission", nil)
 	if err != nil {
 		t.Fatalf("execute Host command: %v", err)
 	}

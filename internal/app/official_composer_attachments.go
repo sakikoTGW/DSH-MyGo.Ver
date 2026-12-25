@@ -2,26 +2,30 @@ package app
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"dsh-mygo/internal/features/conversation/attachmentdrop"
+	"dsh-mygo/internal/host/dsh"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
 
-// composerAttachment is one staged file in the composer rail: the local file,
-// its upload state, and the receipt the prompt carries
-// (ui-conversation/service.ts:221-318, ui-attachment/FileCard.tsx).
+// composerAttachment is one staged file in the composer rail: its local bytes,
+// preparation state, and either the upload receipt or inline image the prompt carries
+// (ui-conversation/service.ts:257-277,330-336, ui-attachment/FileCard.tsx).
 type composerAttachment struct {
 	Path           string
 	Name           string
 	Size           int64
 	ReceiptID      string
+	InlineImage    *dsh.AttachmentRef
 	Uploading      bool
 	Err            string
 	MediaType      string
@@ -65,8 +69,8 @@ func clipboardFilePaths() ([]string, error) {
 // composerStageUpload stages one rail item's file and returns the receipt the
 // prompt binds. It is a variable so tests exercise the rail and the send gate
 // without a Host bridge.
-var composerStageUpload = func(a *desktop, sessionID, path string) (composerUpload, error) {
-	return a.uploadPathFor(sessionID, path)
+var composerStageUpload = func(ctx context.Context, client *dsh.Client, sessionID, path string) (composerUpload, error) {
+	return uploadPathForClient(ctx, client, sessionID, path)
 }
 
 // composerRunUpload starts one staged upload. Tests replace it to stage inline,
@@ -104,7 +108,7 @@ func (a *desktop) composerUploading() bool {
 // including failed uploads that must be retried or removed (InputBar.tsx:99-104).
 func (a *desktop) composerUploadsPending() bool {
 	for _, item := range a.composerAttachmentList() {
-		if item.Uploading || item.Err != "" || item.ReceiptID == "" {
+		if item.Uploading || item.Err != "" || item.ReceiptID == "" && item.InlineImage == nil {
 			return true
 		}
 	}
@@ -122,6 +126,23 @@ func (a *desktop) readyComposerReceipts() []string {
 	return receipts
 }
 
+// readyComposerAttachments preserves intake order for staged ordinary-session
+// receipts and child-session images prepared for inline prompt admission.
+func (a *desktop) readyComposerAttachments() []dsh.AttachmentRef {
+	attachments := make([]dsh.AttachmentRef, 0, len(a.composerAttachmentList()))
+	for _, item := range a.composerAttachmentList() {
+		if item.Uploading || item.Err != "" {
+			continue
+		}
+		if item.InlineImage != nil {
+			attachments = append(attachments, *item.InlineImage)
+		} else if item.ReceiptID != "" {
+			attachments = append(attachments, dsh.AttachmentRef{Type: "file", ReceiptID: item.ReceiptID})
+		}
+	}
+	return attachments
+}
+
 // composerEmpty mirrors InputBar's `empty` (InputBar.tsx:97): a composer with
 // neither draft text nor a staged attachment.
 func (a *desktop) composerEmpty() bool {
@@ -130,17 +151,51 @@ func (a *desktop) composerEmpty() bool {
 
 // composerSendable mirrors the primary control's disabled rule
 // (InputBar.tsx:381-382): nothing to send, no connection, a send under way, or
-// an uploading or failed attachment keeps the control off. Staged receipts alone are
-// enough here, as the official button treats an attachment-only draft.
+// an uploading or failed attachment keeps the control off. Prepared receipts or
+// inline images alone are enough for an attachment-only draft.
 func (a *desktop) composerSendable() bool {
-	if a.composerEmpty() || a.client == nil || a.opening || a.sending[a.sessionID] {
+	if a.composerEmpty() || a.client == nil || a.readOnlySession || a.opening || a.sending[a.sessionID] || a.composerSubmissionLocked() {
 		return false
 	}
 	return !a.composerUploadsPending()
 }
 
-// clearComposerAttachments drops one Session's rail after the Host accepted the
-// prompt, as releaseDraftAttachments does (service.ts:285-298).
+// echoAttachments is the local record of the Session's ready composer files, for
+// the row a send shows before the Host records the message.
+func (a *desktop) echoAttachments(sessionID string) []attachmentRecord {
+	items := a.composerFiles[sessionID]
+	records := make([]attachmentRecord, 0, len(items))
+	for _, item := range items {
+		if item.Uploading || item.Err != "" || item.Path == "" {
+			continue
+		}
+		records = append(records, attachmentRecord{
+			Name: item.Name, MediaType: item.MediaType, Path: item.Path, Bytes: item.Size,
+		})
+	}
+	return records
+}
+
+// A late acknowledgement must not discard files added for the next prompt,
+// even if the user picked the same file again.
+func (a *desktop) retireComposerAttachments(sessionID string, sent []*composerAttachment) {
+	if len(sent) == 0 {
+		return
+	}
+	remaining := slices.DeleteFunc(a.composerFiles[sessionID], func(item *composerAttachment) bool {
+		if !slices.Contains(sent, item) {
+			return false
+		}
+		item.cancelComposerUpload()
+		return true
+	})
+	if len(remaining) == 0 {
+		delete(a.composerFiles, sessionID)
+	} else {
+		a.composerFiles[sessionID] = remaining
+	}
+}
+
 func (a *desktop) clearComposerAttachments(sessionID string) {
 	if a.composerFiles != nil {
 		for _, item := range a.composerFiles[sessionID] {
@@ -183,10 +238,18 @@ func (a *desktop) addComposerFiles(c *ui.Context, paths []string) {
 	for _, supplied := range paths {
 		path, err := filepath.Abs(supplied)
 		if err != nil {
+			a.notice = err.Error()
+			if c != nil {
+				c.Invalidate()
+			}
 			continue
 		}
 		info, err := os.Stat(path)
 		if err != nil {
+			a.notice = err.Error()
+			if c != nil {
+				c.Invalidate()
+			}
 			continue
 		}
 		if info.IsDir() || !attachmentdrop.IsImageMediaType(attachmentdrop.MediaTypeForName(info.Name())) {
@@ -199,6 +262,7 @@ func (a *desktop) addComposerFiles(c *ui.Context, paths []string) {
 		seenImages[path] = true
 		uploads = append(uploads, &composerAttachment{
 			Path: path, Name: info.Name(), Size: info.Size(), Uploading: true,
+			MediaType: attachmentdrop.MediaTypeForName(info.Name()),
 		})
 	}
 	a.insertComposerFileReferences(refs)
@@ -216,11 +280,42 @@ func (a *desktop) addComposerFiles(c *ui.Context, paths []string) {
 	}
 }
 
-// startComposerUpload stages one file through the native file-uploads adapter
-// and records its receipt on the rail item.
+// composerSessionUsesInlineImages follows the official distinction between
+// ordinary Sessions and child continuations. Resolve it before the worker starts,
+// so navigation cannot redirect an attachment to another Session's admission path.
+func (a *desktop) composerSessionUsesInlineImages(sessionID string) bool {
+	if sessionID == a.sessionID {
+		return a.isSubagentSession()
+	}
+	meta := a.sessionMetas[sessionID]
+	return meta != nil && (meta.ParentSession != "" || meta.Origin == subagentOrigin)
+}
+
+// prepareComposerInlineImage snapshots file bytes once, just as a browser File
+// does, and leaves attachment validation and persistence to prompt admission.
+func prepareComposerInlineImage(ctx context.Context, path string, data []byte, mediaType, name string) (dsh.AttachmentRef, error) {
+	if err := ctx.Err(); err != nil {
+		return dsh.AttachmentRef{}, err
+	}
+	if data == nil {
+		var err error
+		data, err = os.ReadFile(path)
+		if err != nil {
+			return dsh.AttachmentRef{}, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return dsh.AttachmentRef{}, err
+	}
+	return dsh.AttachmentRef{Type: "image", MediaType: mediaType, Data: base64.StdEncoding.EncodeToString(data), Name: name}, nil
+}
+
+// startComposerUpload prepares one rail item. Ordinary Sessions stage uploads;
+// child images keep their bytes for the prompt instead of requesting a forbidden
+// file upload (ui-conversation/service.ts:257-277,330-336).
 func (a *desktop) startComposerUpload(sessionID string, item *composerAttachment) {
 	item.cancelComposerUpload()
-	item.Uploading, item.Err, item.ReceiptID = true, "", ""
+	item.Uploading, item.Err, item.ReceiptID, item.InlineImage = true, "", "", nil
 	ctx := a.ctx
 	if ctx == nil {
 		ctx = context.Background()
@@ -228,15 +323,26 @@ func (a *desktop) startComposerUpload(sessionID string, item *composerAttachment
 	ctx, item.uploadCancel = context.WithCancel(ctx)
 	revision := item.uploadRevision
 	path, data, mediaType, name, client := item.Path, item.ClipboardData, item.MediaType, item.Name, a.client
+	if mediaType == "" {
+		mediaType = attachmentdrop.MediaTypeForName(path)
+	}
+	inline := a.composerSessionUsesInlineImages(sessionID) && attachmentdrop.IsImageMediaType(mediaType)
 	composerRunUpload(func() {
 		var answer composerUpload
+		var inlineImage *dsh.AttachmentRef
 		var err error
-		if data != nil {
+		if inline {
+			var image dsh.AttachmentRef
+			image, err = prepareComposerInlineImage(ctx, path, data, mediaType, name)
+			if err == nil {
+				inlineImage = &image
+			}
+		} else if data != nil {
 			answer, err = uploadComposerClipboardImage(ctx, client, sessionID, data, mediaType, name)
 		} else {
-			answer, err = composerStageUpload(a, sessionID, path)
+			answer, err = composerStageUpload(ctx, client, sessionID, path)
 		}
-		if err == nil && answer.ReceiptID == "" {
+		if err == nil && inlineImage == nil && answer.ReceiptID == "" {
 			err = fmt.Errorf("attachment upload returned no receipt")
 		}
 		apply := func() {
@@ -252,7 +358,7 @@ func (a *desktop) startComposerUpload(sessionID string, item *composerAttachment
 				item.Err = err.Error()
 				return
 			}
-			item.ReceiptID = answer.ReceiptID
+			item.ReceiptID, item.InlineImage = answer.ReceiptID, inlineImage
 		}
 		if a.window != nil {
 			a.window.Update(apply)
@@ -290,7 +396,7 @@ func (a *desktop) removeComposerAttachment(c *ui.Context, target *composerAttach
 // files adds them, and a plain text paste stays with the editor
 // (ui-conversation/src/client/input/file-intake.ts, drop-events.ts:71-81).
 func (a *desktop) pasteComposerFiles(c *ui.Context) bool {
-	if a.sessionID == "" || a.sending[a.sessionID] {
+	if a.sessionID == "" || a.readOnlySession || a.sending[a.sessionID] {
 		return false
 	}
 	files, err := composerClipboardFiles()
@@ -433,7 +539,7 @@ func (a *desktop) composerAttachmentCard(c *ui.Context, item *composerAttachment
 			appText(c, item.Name).FontSize(14).FontWeight(500).FixedLineHeight(22).SingleLine()
 			switch {
 			case item.Err != "":
-				appText(c, cat.ErrorText(item.Err, attachmentdrop.DefaultLimits())).FontSize(11).TextColor(c.Theme().Danger).SingleLine()
+				appText(c, cat.ErrorText(item.Err, attachmentdrop.DefaultLimits())).FontSize(11).TextColor(c.Theme().Danger).SingleLine().Tooltip(item.Err).Label(item.Err)
 			case item.Uploading:
 				appText(c, officialText(c, "上传中…")).FontSize(11).TextColor(c.Theme().TextMuted).SingleLine()
 			default:
@@ -512,10 +618,27 @@ func (a *desktop) composerAttachmentIntake(c *ui.Context, target ui.Element) {
 	}
 	// Observe every frame: the tracker only reports the transition, and the
 	// overlay reads its state afterwards in this same frame.
-	if a.composerDrag.Observe(target.FileDragOver()) {
+	if a.importOpen || a.account.loginOpen || a.account.signOutOpen {
+		a.composerDrag.Reset()
+		return
+	}
+	// Typed content keeps its original identity and never falls through
+	// into a second upload of the drag's system file representation.
+	local, handled := a.shelfWindowTarget(c, target)
+	opts := transfer.DropOptions{Formats: []transfer.Format{transfer.FileList}, Operations: transfer.Copy}
+	_, over := ui.DataDragOver(target, opts)
+	native, drop := ui.DropData(target, opts)
+	if a.composerDrag.Observe(!local && (over || target.FileDragOver())) {
 		c.Invalidate()
 	}
-	if files := target.DroppedFiles(); len(files) > 0 {
+	if handled {
+		a.composerDrag.Reset()
+	} else if drop {
+		a.composerDrag.Reset()
+		if files, err := native.Data.Files(); err == nil && len(files) > 0 {
+			a.addComposerFiles(c, files)
+		}
+	} else if files := target.DroppedFiles(); len(files) > 0 {
 		a.composerDrag.Reset()
 		a.addComposerFiles(c, files)
 	}

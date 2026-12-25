@@ -27,6 +27,10 @@ const (
 // moves the navigator between the two layouts (store.ts:25-30).
 const PushFrom float32 = 560
 
+// AutoShowFrom leaves the default tree and the preview their full minimum
+// room. An explicit request can still open a smaller tree or an overlay.
+const AutoShowFrom = previewMinimum + pushMargins + DefaultNavigatorWidth
+
 // FILL_BELOW is the row width below which a preview's navigator covers the
 // whole row (navigator-layout.ts:5).
 const FILL_BELOW float32 = 400

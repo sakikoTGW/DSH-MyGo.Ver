@@ -3,7 +3,7 @@ package nativeplugin
 import (
 	"testing"
 
-	"dsh-mygo/internal/plugins/nativeplugin/primitives"
+	"dsh-mygo/internal/plugins/shared/primitives"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -12,8 +12,9 @@ import (
 // satisfy the optional primitive interfaces. This assertion fails at compile
 // time if either method changes shape.
 var (
-	_ primitives.EventDispatcher = (*PrimitiveBinding)(nil)
-	_ primitives.FieldCommitter  = (*PrimitiveBinding)(nil)
+	_ primitives.EventDispatcher       = (*PrimitiveBinding)(nil)
+	_ primitives.FieldCommitter        = (*PrimitiveBinding)(nil)
+	_ primitives.ChangeValueDispatcher = (*PrimitiveBinding)(nil)
 )
 
 // primitiveProbeLogic logs what the runtime hands the plugin's handlers.

@@ -33,8 +33,9 @@ func (a *desktop) secretTextView(c *ui.Context, m transcriptMessage) {
 	fonts := a.chatFonts()
 	ranges := secretmask.Scan(m.Text)
 	if len(ranges) == 0 {
-		appText(c, m.Text).Font(fonts.textFamily).FontSize(fonts.textSize).
+		text := appText(c, m.Text).Font(fonts.textFamily).FontSize(fonts.textSize).
 			FixedLineHeight(fonts.textSize + 8).Selectable()
+		a.shelfParagraph(c, text, m, func() string { return m.Text })
 		return
 	}
 	paragraph := ui.RichText(c).Key(secretMessageIdentity{a.sessionID, m.ID, a.activeTab}).
@@ -92,6 +93,18 @@ func (a *desktop) secretTextView(c *ui.Context, m transcriptMessage) {
 		}
 		ui.Text(c, m.Text[cursor:])
 		visible.WriteString(m.Text[cursor:])
+	})
+	a.shelfParagraph(c, paragraph, m, func() string {
+		var masked strings.Builder
+		from := 0
+		for _, r := range ranges {
+			masked.WriteString(m.Text[from:r.Start()])
+			masked.WriteString(secretmask.MaskRange(m.Text, r))
+			masked.WriteString("\u2060\ufffc")
+			from = r.End()
+		}
+		masked.WriteString(m.Text[from:])
+		return masked.String()
 	})
 	// Screen readers get the same spelling, without object or joiner characters;
 	// every eye remains an independently focusable, pressed-state button.

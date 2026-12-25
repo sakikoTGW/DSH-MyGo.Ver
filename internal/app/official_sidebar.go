@@ -41,10 +41,7 @@ func newSessionColors(dark bool) (fill, border, hover ui.Color) {
 // preload-windows.ts selects their Windows titlebar adaptation.
 func (a *desktop) sidebar(c *ui.Context) {
 	a.loadSessionState()
-	// Opening a Session acknowledges its visible content, so the unread
-	// completion reminder clears here for every open path (row, palette,
-	// restored project Session) instead of waiting for the next turn/start.
-	a.markSessionRead(a.sessionID)
+	a.sidebarSessionDragActive = false
 	a.refreshSubagentBadges()
 	a.syncSidebarReading(c)
 	collapsed := a.sidebarTargetWidth(c) <= 56
@@ -67,17 +64,20 @@ func (a *desktop) sidebar(c *ui.Context) {
 		// ui-sidebar .logoRow with [data-windows-titlebar]: a 40px row with no
 		// vertical padding, the 24px brand mark, then the local-build name over
 		// its build-version pill (SidebarRoot.module.css L46-78, L245-437). The
-		// caption owns the sidebar toggle, so the row holds the identity alone;
+		// caption owns the sidebar toggle; the trailing action opens search.
 		// the brand group keeps the official 8px start padding.
-		brand := ui.Row(c).Height(40).FillWidth().Padding(0).AlignItems(ui.Center).DragWindow()
+		brand := ui.Row(c).Height(40).FillWidth().Padding(0).AlignItems(ui.Center)
 		brand.Children(func() {
 			// SidebarRoot.tsx brand identity: the official FishLogo mark plus the
 			// name wordmark without its own mark (OfficialBrandMark/OfficialBrandName
 			// in ui-brand-official/src/client/Brand.tsx).
-			ui.Row(c).Padding(0, 0, 0, 8).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Grow(1).FillHeight().DragWindow().Padding(0, 0, 0, 8).Gap(6).AlignItems(ui.Center).Children(func() {
 				fishLogo(c, 24).TextColor(c.Theme().Text).Translate(1, 0)
 				brandWordmarkNameDraw(c, 24).TextColor(c.Theme().Text)
 			})
+			if mygoExtras {
+				a.globalSearchButton(c)
+			}
 		})
 		// ui-sidebar .newSession (SidebarRoot.module.css L443-471): 38px bar,
 		// radius --dsw-radius-md 12, padding 8 12, border .5
@@ -103,101 +103,28 @@ func (a *desktop) sidebar(c *ui.Context) {
 		ui.Column(c).FillWidth().Gap(2).Margin(0, 0, 8).Children(func() {
 			a.sidebarPanelRow(c, "plugin", officialTextFrom(c, "dsh-client-ui-plugin-manager", "插件"), "plugins")
 			a.sidebarPanelRow(c, "clock", officialTextFrom(c, "dsh-client-ui-schedule", "自动化任务"), "schedules")
-			a.sidebarPanelRow(c, "remotion", "Remotion", "remotion")
 			a.sidebarMoreMenu(c)
 		})
 		ui.Column(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
 			a.workspaceHeader(c)
 			a.syncSidebarSearch()
 			ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
-				list := ui.Column(c).Key(sidebarListIdentity{a.workspaceQuery, a.workspaceSort, a.showArchived, c.Preferences().ReduceMotion, a.connecting}).Role(ui.RoleTree).FillWidth().Gap(2).Padding(0, 0, 16)
+				list := ui.Column(c).Key(struct {
+					Group string
+					View  sidebarListIdentity
+				}{a.workspaceViewGroupBy(), sidebarListIdentity{a.workspaceQuery, a.workspaceSort, a.showArchived, a.archiveOnly, c.Preferences().ReduceMotion, a.connecting}}).Role(ui.RoleTree).FillWidth().Gap(2).Padding(0, 0, 16)
 				a.beginSidebarRows(c, list)
 				list.Children(func() {
 					if strings.TrimSpace(a.workspaceQuery) != "" {
 						a.sidebarSearchView(c)
 						return
 					}
-					if len(a.projects) == 0 {
-						small(c, officialText(c, "暂无工作区")).Padding(8, 8).FontSize(12)
-					}
-					for projectIndex, project := range a.projects {
-						selected := project.Path == a.project.Path
-						sessions := a.workspaceSessions[project.Path]
-						if selected && a.sessions != nil {
-							sessions = a.sessions
-						}
-						open := selected || a.workspaceExpanded[project.Path]
-						if a.workspaceCollapsed[project.Path] {
-							open = false
-						}
-						row := a.sidebarAnimatedRow(c, "workspace:"+project.Path).Row().FillWidth().Height(32).Padding(0, 8).Gap(6).Radius(12).
-							AlignItems(ui.Center).Justify(ui.Start).Role(ui.RoleTreeItem).Level(1).Expanded(open).Label(project.Name).Description(project.Path).Cursor(ui.CursorPointer).FocusRingOffset(-2)
-						if projectIndex > 0 {
-							row.Margin(2, 0, 0)
-						}
-						if row.Hovered() || a.nativeWorkspace.sidebar.workspaceMenu == project.Path {
-							row.Background(c.Theme().SurfaceHover)
-						}
-						angle := float32(0)
-						if open {
-							angle = 90
-						}
-						if c.Preferences().ReduceMotion {
-							angle = row.Jump("expand-arrow", angle)
-						} else {
-							angle = row.AnimateTo("expand-arrow", angle, ui.Animation{Duration: 150 * time.Millisecond, Ease: sidebarEase})
-						}
-						row.Children(func() {
-							icon := "folder-close-regular"
-							if open {
-								icon = "folder-open-regular"
-							}
-							if row.Hovered() {
-								icon = "triangle-right-fill"
-							}
-							color := c.Theme().TextMuted
-							if selected {
-								color = c.Theme().Accent
-							}
-							leading := glyph(c, icon, 16).TextColor(color)
-							if row.Hovered() {
-								leading.Rotate(angle)
-							}
-							appText(c, project.Name).FontSize(14).LineHeight(20.0 / 14.0).SingleLine().Grow(1).MinWidth(0)
-							a.workspaceRowActions(c, row, project)
-						})
-						a.workspaceHoverCard(c, row, project.Path, project.Name, project.Path)
-						if row.Clicked() {
-							if a.workspaceExpanded == nil {
-								a.workspaceExpanded = map[string]bool{}
-							}
-							if a.workspaceCollapsed == nil {
-								a.workspaceCollapsed = map[string]bool{}
-							}
-							if selected {
-								a.workspaceCollapsed[project.Path] = open
-							} else {
-								a.workspaceExpanded[project.Path] = !open
-							}
-						}
-						if open {
-							for _, session := range a.sidebarSessions(sessions, project.Name) {
-								a.workspaceSession(c, project.Path, session)
-							}
-						}
-					}
+					a.sidebarWorkspaceGroups(c)
 				})
 			})
 		})
-		// The rename dialog commits a local display name directly; persist the
-		// interaction state when that dialog closes on a changed name. A cancel
-		// leaves the stored name alone and writes nothing.
-		renameID, renameName := a.renameSessionID, a.sessionNames[a.renameSessionID]
-		a.sessionRenameDialog(c)
+		// Workspace rename belongs to the workspace browser, which owns its local state.
 		a.workspaceRenameDialog(c)
-		if renameID != "" && a.renameSessionID == "" && a.sessionNames[renameID] != renameName {
-			a.saveSessionState()
-		}
 		a.accountFooter(c, true)
 	})
 }
@@ -298,7 +225,6 @@ func (a *desktop) sidebarPanels(c *ui.Context) []entrycustom.Panel {
 	return []entrycustom.Panel{
 		{ID: "plugins", Label: officialText(c, "插件")},
 		{ID: "schedules", Label: officialText(c, "自动化任务")},
-		{ID: "remotion", Label: "Remotion"},
 	}
 }
 
@@ -307,8 +233,6 @@ func sidebarPanelIcon(id string) string {
 	switch id {
 	case "schedules":
 		return "clock"
-	case "remotion":
-		return "remotion"
 	default:
 		return "plugin"
 	}
@@ -470,12 +394,12 @@ func (a *desktop) workspaceHeader(c *ui.Context) {
 	row.Gap(4*(1-geometry)).Padding(0, 1+3*geometry, 0, 12-8*geometry).Margin(0, -4*(1-geometry), 0, 0)
 	justOpened := a.workspaceSearching && !a.sidebarMotion.searchWasOpen
 	a.sidebarMotion.searchWasOpen = a.workspaceSearching
-	label := officialTextFrom(c, "dsh-client-ui-workspace", "工作区")
+	label := a.workspaceViewTitle(c)
 	labelWidth, _ := c.MeasureText(0, ui.Span{Text: label, Font: c.Theme().Font, Size: 14})
 	labelWidth = min(labelWidth, .45*(a.sidebarPanelWidth()-16))
 	row.Children(func() {
 		ui.Box(c).Width(labelWidth*(1-geometry)).Shrink(0).Clip().Opacity(1-opacity).Translate(-4*geometry, 0).Children(func() {
-			appText(c, officialTextFrom(c, "dsh-client-ui-workspace", "工作区")).FontSize(14).FixedLineHeight(20).SingleLine()
+			appText(c, label).FontSize(14).FixedLineHeight(20).SingleLine()
 		})
 		ui.Spacer(c)
 		width := a.sidebarPanelWidth() - 24
@@ -515,30 +439,31 @@ func (a *desktop) workspaceHeader(c *ui.Context) {
 			}
 		})
 		ui.Row(c).Key("workspace-header-actions").Width(60*(1-geometry)).Shrink(0).Gap(4).Clip().Opacity(1-opacity).Translate(4*geometry, 0).Disabled(a.workspaceSearching).Children(func() {
-			options := iconButton(c, "sliders-two-outline-regular", "工作区视图选项")
-			options.Menu(func(m *ui.Menu) {
-				// WorkspaceBrowser.tsx ViewOptionsMenu owns ordering and archived
-				// visibility; plugin discovery belongs to the panel-list More menu.
-				if m.Item("按更新时间排序").Checked(a.workspaceSort != "manual").Chosen() {
-					a.workspaceSort = "updated"
+			a.workspaceViewOptions(c)
+			add := iconButton(c, "project-add-outline-regular", a.shortcutHint(c, "添加或导入工作区", "workspace.add")).Disabled(a.store == nil || a.picking)
+			// Two ways in: bring another client's workspaces over, or add one
+			// folder here. The import path exists because the assets that make
+			// this client worth using already live in someone else's home.
+			add.Menu(func(m *ui.Menu) {
+				if m.Item(officialText(c, "导入…")).ID("workspace/import").Chosen() {
+					a.openImport()
 				}
-				if m.Item("按手动顺序排序").Checked(a.workspaceSort == "manual").Chosen() {
-					a.workspaceSort = "manual"
-				}
-				if m.Item("显示已归档会话").Checked(a.showArchived).Chosen() {
-					a.showArchived = !a.showArchived
+				if m.Item(officialText(c, "添加工作区…")).ID("workspace/add").Chosen() {
+					a.pickProject()
 				}
 			})
-			if iconButton(c, "project-add-outline-regular", a.shortcutHint(c, "打开项目文件夹", "workspace.add")).Disabled(a.store == nil || a.picking).Clicked() {
-				a.pickProject()
-			}
 		})
 	})
 }
 
 func (a *desktop) workspaceSession(c *ui.Context, path string, session dsh.Session) {
+	a.workspaceSessionAtLevel(c, path, session, 2)
+}
+
+func (a *desktop) workspaceSessionAtLevel(c *ui.Context, path string, session dsh.Session, level int) {
 	active := path == a.project.Path && session.ID == a.sessionID
-	selected := active && (a.panel == "" || a.panel == "settings" || a.panel == "runtime-config")
+	opening := a.sessionNavigation != nil && a.sessionNavigation.path == path && a.sessionNavigation.id == session.ID
+	selected := active && a.nativeMainPanelKey == "" && (a.panel == "" || a.panel == "settings" || a.panel == "runtime-config")
 	pinned := a.pinnedSessions[session.ID]
 	archived := a.archivedSessions[session.ID]
 	// An archived row never reads as pinned (tree.ts sessionNode: pinned is the
@@ -550,30 +475,43 @@ func (a *desktop) workspaceSession(c *ui.Context, path string, session dsh.Sessi
 	// activity and above the unread completion reminder.
 	subagents := a.runningSubagents(session)
 	unread, failed := a.sidebarSessionReading(session.ID)
-	title := sessionTitle(session.Title)
-	if name := a.sessionNames[session.ID]; name != "" {
-		title = name
-	}
+	title := a.sessionDisplayTitle(session.ID, session.Title)
 	// Rows.module.css .sessionRow: height 32, padding 0 8px with inline start
 	// 9px (row padding 12 minus paint inset 3); .title margin 0 12px 0 6px.
 	row := a.sidebarAnimatedRow(c, "session:"+session.ID).Row().FillWidth().Height(32).Padding(0, 8, 0, 9).Gap(0).Radius(12).
-		AlignItems(ui.Center).Role(ui.RoleTreeItem).Level(2).AccessSelected(selected).Label(title).Cursor(ui.CursorPointer).FocusRingOffset(-2)
+		AlignItems(ui.Center).Role(ui.RoleTreeItem).Level(level).AccessSelected(selected).Label(title).Cursor(ui.CursorPointer).FocusRingOffset(-2)
+	// Rows.tsx: a listed Session row is a drag source, and an archived row keeps
+	// its in-place grayed slot instead of moving (Rows.tsx:629-634, 677-686).
+	// The drag carries the block it started in, so a pinned row can only land
+	// among pinned rows (WorkspaceBrowser.tsx compatibleTarget:580-583).
+	if !archived && session.ID != "" {
+		row.Drag(sidebarSessionDrag{project: a.workspaceViewOrderAccount(path), id: session.ID, pinned: pinShown, path: path, title: title})
+	}
 	if a.sessionMenu == session.ID {
 		row.Background(c.Theme().SurfaceHover)
 	}
-	if selected || row.Hovered() {
+	if selected || opening || row.Hovered() {
 		row.Background(c.Theme().SurfaceHover)
 	}
 	row.Children(func() {
+		a.sidebarSessionDropTarget(c, row, a.workspaceViewOrderAccount(path), session, pinShown)
 		ui.Box(c).Size(16, 20).Center().Shrink(0).Children(func() {
 			// Rows.tsx:620-628: archived rows reserve the slot without a marker;
 			// live status and the archived note stay on their hover card.
 			if archived {
 				return
 			}
+			if opening {
+				ui.Spinner(c).Size(12, 12).Label(nativeWorkspaceText(c, "正在打开会话", "Opening conversation"))
+				return
+			}
+			if row.Hovered() && session.ID != "" && a.shelfEnabled() {
+				a.shelfSessionHandle(c, path, session.ID, title)
+				return
+			}
 			if a.pending[session.ID] != nil {
 				ui.Box(c).Size(6, 6).Radius(3).Background(c.Theme().Warning)
-			} else if a.running[session.ID] || (subagents > 0 && !archived) {
+			} else if a.sessionRowRunning(session) || (subagents > 0 && !archived) {
 				glyph(c, "refresh-outline-regular", 12).TextColor(c.Theme().TextMuted)
 			} else if session.State == "failed" {
 				ui.Box(c).Size(6, 6).Radius(3).Background(c.Theme().Danger)
@@ -588,6 +526,8 @@ func (a *desktop) workspaceSession(c *ui.Context, path string, session dsh.Sessi
 		text := appText(c, title).FontSize(14).LineHeight(20.0/14.0).Margin(0, 12, 0, 6).Grow(1).MinWidth(0).SingleLine()
 		if archived {
 			text.TextColor(c.Theme().TextMuted)
+		} else if session.ID != "" {
+			a.shelfConversationTarget(c, text, row, path, session.ID)
 		}
 		if subagents > 0 && !archived {
 			// Official status label (locales.ts status.subagentsRunning.*) renders
@@ -604,7 +544,16 @@ func (a *desktop) workspaceSession(c *ui.Context, path string, session dsh.Sessi
 		// action buttons; the ellipsis opens the session menu). An archived row
 		// keeps only unarchive and the menu: the official pin button and menu item
 		// are absent there (PinSession.tsx, context-menus.tsx).
-		if row.Hovered() || a.sidebarMotion.keyboard && row.FocusWithin() || !c.Preferences().Hover() || a.sessionMenu == session.ID {
+		// Rows.module.css:322-332 shows the actions on :hover, an open menu, or
+		// keyboard focus; its @media (hover: none) branch (Rows.module.css:340-345)
+		// shows them permanently only when no pointer can hover. Hover() is the
+		// primary device: Windows reports a touchscreen convertible as a coarse
+		// primary even while a mouse is in use (internal/windows/system.go
+		// pointingDevices), which left every row showing its actions on a machine
+		// the browser still treats as hover:hover. AnyHover() is true whenever any
+		// pointing device can hover (the mouse here) and false on a touch-only
+		// screen, which is the distinction the official media query makes.
+		if row.Hovered() || a.sidebarMotion.keyboard && row.FocusWithin() || !c.Preferences().AnyHover() || a.sessionMenu == session.ID {
 			ui.Row(c).Gap(13).Shrink(0).AlignItems(ui.Center).Children(func() {
 				if sessionActionButton(c, "ellipsis", "会话选项") {
 					if a.sessionMenu == session.ID {
@@ -618,9 +567,11 @@ func (a *desktop) workspaceSession(c *ui.Context, path string, session dsh.Sessi
 					archiveIcon, archiveLabel = "unarchive-outline", "取消归档"
 				}
 				if sessionActionButton(c, archiveIcon, archiveLabel) {
-					a.existsOrInitSessionState()
-					a.archivedSessions[session.ID] = !archived
-					a.saveSessionState()
+					if archived {
+						a.unarchiveSession(session.ID)
+					} else {
+						a.requestSessionArchive(session.ID)
+					}
 				}
 				if !archived {
 					pinIcon, pinLabel := "pin-outline-regular", "置顶会话"
@@ -637,7 +588,7 @@ func (a *desktop) workspaceSession(c *ui.Context, path string, session dsh.Sessi
 		status := ""
 		if a.pending[session.ID] != nil {
 			status = "待处理"
-		} else if a.running[session.ID] {
+		} else if a.sessionRowRunning(session) {
 			status = "运行中"
 		} else if session.UpdatedAt > 0 {
 			status = relativeSessionTime(session.UpdatedAt)
@@ -647,30 +598,39 @@ func (a *desktop) workspaceSession(c *ui.Context, path string, session dsh.Sessi
 		}
 	})
 	// One hover card for every row; see sessionHoverCard for its dwell and body.
-	a.sessionHoverCard(c, row, session, title, hoverCardPath(path, session), subagents, archived)
+	// The official one is disabled while a row drag is in flight
+	// (Rows.tsx:776), which keeps it from covering the insert marker.
+	if !a.sidebarSessionDragActive {
+		a.sessionHoverCard(c, row, session, title, hoverCardPath(path, session), subagents, archived)
+	}
 	if row.RightClicked() {
 		a.sessionMenu = session.ID
 	}
+	// The row's menu opens from the keyboard too: the context-menu key or
+	// Shift+F10 while the row has focus (context-menu README:30).
+	row.HandleInput(func(input ui.InputEvent) bool {
+		if input.Kind != ui.InputKeyDown {
+			return false
+		}
+		if input.Key == ui.KeyContextMenu && input.Mods == 0 || input.Key == ui.KeyF10 && input.Mods&ui.Shift != 0 {
+			a.sessionMenu = session.ID
+			c.Invalidate()
+			return true
+		}
+		return false
+	})
 	if a.sessionMenu == session.ID {
 		a.sessionContextMenu(c, row, path, session.ID, title, pinned, archived)
 	}
+	// Double-clicking a row opens its rename dialog, the official double-click
+	// on the title (Rows.tsx); an archived row keeps only the menu entry.
+	if row.DoubleClicked() && !archived {
+		a.renameSessionID = session.ID
+		a.renameDraft = title
+		a.renameError = ""
+	}
 	if row.Clicked() && !archived {
-		// Session selection also leaves the sidebar's full-page destination,
-		// even when this is already the selected Session. Returning to that
-		// Session keeps its live transcript, scroll position and composer draft.
-		a.panel = ""
-		a.narrowExpanded = false
-		if !active {
-			if path != a.project.Path {
-				a.requestedSession = session.ID
-				a.selectProject(path)
-			} else {
-				a.openSession(session.ID)
-			}
-		}
-		// Opening acknowledges the Session's content: the unread reminder clears
-		// with the open, not only when its next turn starts.
-		a.markSessionRead(session.ID)
+		a.navigateSessionTarget(path, session.ID, nil)
 	}
 }
 
@@ -749,11 +709,18 @@ func (a *desktop) sessionContextMenu(c *ui.Context, anchor ui.Element, path, id,
 					a.sessionMenu = ""
 				}
 			}
-			if accountMenuItem(c, "branch-outline-regular", nativeWorkspaceText(c, "分支会话", "Fork session")).Disabled(path != a.project.Path || a.client == nil || a.window == nil || a.opening || id == "").Clicked() {
+			if accountMenuItem(c, "branch-outline-regular", nativeWorkspaceText(c, "分支会话", "Fork session")).Disabled(path != a.project.Path || a.client == nil || a.window == nil || a.opening || id == "" || a.forkingSession(id)).Clicked() {
 				a.forkSession(id)
 				a.sessionMenu = ""
 			}
 			separator()
+			if !archived && a.shelfEnabled() && id != "" {
+				label := localizedText(c, "暂存会话引用", "Collect conversation reference")
+				if accountMenuItem(c, "layers-outline-regular", label).Clicked() {
+					a.sessionMenu = ""
+					a.localShelf().gather(shelfSessionDrag(path, id, title))
+				}
+			}
 			if accountMenuItem(c, "copy-outline-regular", officialText(c, "会话 ID")).Clicked() {
 				mygo.Clipboard.WriteText(id)
 				a.notice = officialText(c, "已复制会话 ID")
@@ -768,10 +735,12 @@ func (a *desktop) sessionContextMenu(c *ui.Context, anchor ui.Element, path, id,
 				archiveMenuItemIcon = "unarchive-outline"
 			}
 			if accountMenuItem(c, archiveMenuItemIcon, archiveLabel).Clicked() {
-				a.existsOrInitSessionState()
-				a.archivedSessions[id] = !archived
-				a.saveSessionState()
 				a.sessionMenu = ""
+				if archived {
+					a.unarchiveSession(id)
+				} else {
+					a.requestSessionArchive(id)
+				}
 			}
 		})
 	})

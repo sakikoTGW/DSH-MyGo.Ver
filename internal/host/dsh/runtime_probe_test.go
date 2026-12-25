@@ -39,26 +39,44 @@ func TestInstalledRuntimeDataSources(t *testing.T) {
 	}
 	defer func() { _ = client.Close() }()
 
-	capabilities, err := client.ProbeCapabilities(ctx)
-	if err != nil {
-		t.Fatalf("probe capabilities: %v", err)
+	// These requests start after the old 250ms post-ready flush would have
+	// begun. A fresh state directory forces the cold compile-cache path. Keep
+	// asking through the first two seconds after New returns so a ready frame
+	// cannot hide a blocked event loop behind one lucky request.
+	listUntil := time.Now().Add(2 * time.Second)
+	for time.Now().Before(listUntil) {
+		listCtx, cancelList := context.WithTimeout(ctx, 5*time.Second)
+		sessions, listErr := client.List(listCtx, cwd)
+		cancelList()
+		if listErr != nil {
+			t.Fatalf("post-ready list: %v", listErr)
+		}
+		if len(sessions) != 0 {
+			t.Fatalf("fresh post-ready session list = %#v; want empty", sessions)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	// Optional page services mount on zero-delay timers after ready. Poll their
+	// explicit probe with bounded calls instead of assuming timer ordering.
+	var capabilities RuntimeCapabilities
+	capabilityUntil := time.Now().Add(10 * time.Second)
+	for {
+		probeCtx, cancelProbe := context.WithTimeout(ctx, 5*time.Second)
+		capabilities, err = client.ProbeCapabilities(probeCtx)
+		cancelProbe()
+		if err != nil {
+			t.Fatalf("probe capabilities: %v", err)
+		}
+		if capabilities.JobController && capabilities.MessageFeedback && capabilities.WorkspaceChanges && capabilities.PresentTool && capabilities.ProductAnalytics {
+			break
+		}
+		if time.Now().After(capabilityUntil) {
+			t.Fatalf("runtime capabilities did not mount in time: %+v", capabilities)
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 	t.Logf("runtime capabilities: %+v", capabilities)
-	if !capabilities.JobController {
-		t.Fatal("jobController is not mounted; the jobs section would report its gap")
-	}
-	if !capabilities.MessageFeedback {
-		t.Fatal("messageFeedback is not mounted; the Like/Dislike access gate stays closed")
-	}
-	if !capabilities.WorkspaceChanges {
-		t.Fatal("workspaceChanges is not mounted; changed-file summaries and diffs are unavailable")
-	}
-	if !capabilities.PresentTool {
-		t.Fatal("the present tool is not registered; no deliverables/presented producer exists")
-	}
-	if !capabilities.ProductAnalytics {
-		t.Fatalf("productAnalytics is not mounted (%s); Desktop product events would be dropped", capabilities.AnalyticsMountError)
-	}
 	enabled, err := client.ProductAnalyticsEnabled(ctx)
 	if err != nil || !enabled {
 		t.Fatalf("product analytics policy = %v, error=%v; want enabled", enabled, err)

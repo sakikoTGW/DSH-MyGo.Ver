@@ -108,6 +108,29 @@ func TestComposerDraftsSurviveRestartBySessionAndWorkspace(t *testing.T) {
 	}
 }
 
+func TestComposerDraftStructuredReferenceCodecFieldsSurviveRestart(t *testing.T) {
+	store, statePath, project := newDraftTestStore(t)
+	const sessionID = "structured-reference"
+	if err := store.SetSession(project.Path, sessionID); err != nil {
+		t.Fatal(err)
+	}
+	want := DraftSnapshot{
+		Text: "🙂@图标",
+		References: []DraftReference{{
+			Kind: "folder", ID: "source-owned-id", Title: "图标", Offset: 1, Length: 3,
+			Source: "compiled-source", ClipboardText: "@图标",
+		}},
+	}
+	if err := store.SetComposerDraft(project.Path, sessionID, want); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertComposerDraft(t, draftTestProject(t, reopened, project.Path), sessionID, want)
+}
+
 func TestComposerDraftCopiesInputsAndAllReadResults(t *testing.T) {
 	store, statePath, project := newDraftTestStore(t)
 	const sessionID = "session"

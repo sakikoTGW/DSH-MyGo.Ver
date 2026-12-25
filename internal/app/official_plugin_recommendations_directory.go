@@ -43,12 +43,14 @@ func (a *desktop) loadPluginCardDirectory(card actionCard, draft *actionCardDraf
 			return
 		}
 		switch result.Status {
-		case "available":
-			if result.Enabled == nil || strings.TrimSpace(result.Title.text()) == "" {
+		case "available", "installable":
+			// An uninstalled official connector has catalog text but no enabled flag.
+			if (result.Status == "available" && result.Enabled == nil) || strings.TrimSpace(result.Title.text()) == "" {
 				lookup.State = "error"
 				return
 			}
-			lookup.State, lookup.Title, lookup.Description, lookup.Enabled = "available", result.Title, result.Description, *result.Enabled
+			lookup.State, lookup.Title, lookup.Description = result.Status, result.Title, result.Description
+			lookup.Enabled = result.Status == "available" && *result.Enabled
 		case "refused":
 			lookup.State, lookup.Reason = "refused", result.Reason
 		default:

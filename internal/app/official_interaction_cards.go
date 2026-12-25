@@ -8,14 +8,15 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"math"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 )
 
 // questionRecommendSuffix is QuestionComposer.tsx's parseRecommendedLabel: the
@@ -29,7 +30,22 @@ func questionOptionCopy(label string) (string, bool) {
 	return label, false
 }
 
+// decisionChoice is the choice id of one approval decision, or "" when the card
+// offers none (a shared card may omit the allow action).
+func decisionChoice(pending *interaction, id string) string {
+	for _, choice := range pending.Choices {
+		if choice.ID == id {
+			return choice.ID
+		}
+	}
+	return ""
+}
+
 func (a *desktop) approvalCardView(c *ui.Context, pending *interaction) {
+	a.approvalDecisionCardView(c, pending, func(id string) { a.respond(pending, id) })
+}
+
+func (a *desktop) approvalDecisionCardView(c *ui.Context, pending *interaction, decide func(string)) {
 	warn := c.Theme().Warning
 	dark := c.Theme().Dark
 	title := strings.TrimSpace(pending.Text)
@@ -46,7 +62,9 @@ func (a *desktop) approvalCardView(c *ui.Context, pending *interaction) {
 	}
 	card := ui.Column(c).FillWidth().Radius(16).Clip().
 		Border(1, warn.Alpha(.55)).Background(composerInputSurface(dark)).
-		Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, .12))
+		Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, .12)).
+		Focusable()
+	keyboard := approvalKeyboardScope(c, card, pending, decide)
 	card.Children(func() {
 		// ApprovalPanel.module.css .strip: warn tertiary fill, 10/16 inset,
 		// 13/18 warn ink and the shared 8px state dot.
@@ -56,14 +74,18 @@ func (a *desktop) approvalCardView(c *ui.Context, pending *interaction) {
 			appText(c, officialText(c, "等待审批")).FontSize(13).FixedLineHeight(18).TextColor(warn)
 		})
 		// .body: 12/16/0, gap 6, the 15/24 500 headline and 13/20 description.
-		ui.Column(c).FillWidth().Gap(6).Padding(12, 16, 0).Children(func() {
-			appText(c, title).FontSize(15).FixedLineHeight(24).FontWeight(500).FillWidth()
-			// conversation.approval.detail (ApprovalCommand.tsx): the shell or
-			// terminal text the correlated tool call carries.
-			if command := a.approvalToolCommand(pending.ID); command != "" {
-				appText(c, command).Font(a.chatFonts().codeFamily).FontSize(13).
-					FixedLineHeight(20).TextColor(c.Theme().TextMuted).FillWidth().MaxLines(4)
-			}
+		// ApprovalPanel.module.css keeps this body independently scrollable so
+		// long correlated commands never push the decision row below the card.
+		ui.Scroll(c.Key("approval-body-" + pending.ID)).FillWidth().MaxHeight(composerDraftMaxHeight).Focusable().Label("审批命令详情").HandleInput(keyboard.body).Children(func() {
+			ui.Column(c).FillWidth().Gap(6).Padding(12, 16, 0).Children(func() {
+				appText(c, title).FontSize(15).FixedLineHeight(24).FontWeight(500).FillWidth()
+				// conversation.approval.detail (ApprovalCommand.tsx): the shell or
+				// terminal text the correlated tool call carries.
+				if command := a.approvalToolCommand(pending.ID); command != "" {
+					appText(c, command).Font(a.chatFonts().codeFamily).FontSize(13).
+						FixedLineHeight(20).TextColor(c.Theme().TextMuted).FillWidth()
+				}
+			})
 		})
 		// .actionRow: 14/16 inset, right-aligned outline reject + primary allow.
 		ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Padding(14, 16).Children(func() {
@@ -74,15 +96,144 @@ func (a *desktop) approvalCardView(c *ui.Context, pending *interaction) {
 				} else {
 					button = actionCardPrimaryButton(c, choice.Label, pending.Submitting)
 				}
+				button.HandleInput(keyboard.buttonEscape)
 				if button.Clicked() && !pending.Submitting {
-					a.respond(pending, choice.ID)
+					decide(choice.ID)
 				}
 			}
 		})
 	})
 }
 
+type questionCopyField struct {
+	open      bool
+	width     float32
+	text      string
+	font      ui.Font
+	direction ui.Direction
+	lines     int
+}
+
+type questionCopyLayout struct {
+	viewport, tracks [2]float32
+	font, language   string
+	direction        ui.Direction
+	minimized        bool
+}
+
+type questionCopyDisclosure struct {
+	pending   *interaction
+	page      int
+	layout    questionCopyLayout
+	cardWidth float32
+	ready     bool
+	settling  bool
+	retries   int
+	title     questionCopyField
+	options   map[int]*questionCopyField
+}
+
+// begin waits for committed geometry before narrowing copy. A new viewport or
+// parent track may need two builds; an absent width keeps the full-text fallback.
+func (s *questionCopyDisclosure) begin(c *ui.Context, card ui.Element, pending *interaction, tracks [2]float32) {
+	if s.pending != pending || s.page != pending.Page {
+		*s = questionCopyDisclosure{pending: pending, page: pending.Page, options: map[int]*questionCopyField{}}
+	}
+	width, height := c.Size()
+	layout := questionCopyLayout{viewport: [2]float32{width, height}, tracks: tracks,
+		font: c.Theme().Font, language: c.Locale(), direction: c.Direction(), minimized: pending.Minimized}
+	changed := layout != s.layout
+	if changed {
+		s.layout, s.settling, s.retries = layout, true, 2
+	}
+	if committed := card.LayoutBounds().W; committed != s.cardWidth {
+		if !s.settling {
+			s.settling, s.retries = true, 2
+		}
+		s.cardWidth, changed = committed, true
+	}
+	s.ready = !changed && s.cardWidth > 0
+	if s.ready {
+		s.settling = false
+	}
+	if changed && s.retries > 0 {
+		s.retries--
+		c.Invalidate()
+	}
+}
+
+func (s *questionCopyDisclosure) description(index int) *questionCopyField {
+	if s.options[index] == nil {
+		s.options[index] = &questionCopyField{}
+	}
+	return s.options[index]
+}
+
+// overflow counts shaped soft lines at the field's actual committed width.
+// Neither the card's width nor a character count stands in for this probe.
+func (s *questionCopyDisclosure) overflow(c *ui.Context, probe ui.Element, field *questionCopyField, text string, font ui.Font, budget int) bool {
+	width := probe.LayoutBounds().W
+	if !s.ready || width <= 0 {
+		return false
+	}
+	if field.width != width || field.text != text || field.font != font || field.direction != c.Direction() {
+		field.width, field.text, field.font, field.direction = width, text, font, c.Direction()
+		field.lines = len(ui.ShapeRichTextWith([]ui.Span{{Text: text}}, font, ui.TextShape{Width: width, Direction: field.direction}).Lines())
+	}
+	return field.lines > budget
+}
+
+func questionCopyPreview(c *ui.Context, text string, font ui.Font, field *questionCopyField, budget int, overflow bool, color ui.Color) {
+	preview := ui.Column(c).FillWidth().Shrink(0)
+	if overflow && !field.open {
+		visible := float32(budget - 1)
+		preview.Height(visible * font.Size * font.LineHeight).Clip()
+		opaque := ui.RGB(0, 0, 0)
+		fade := ui.LinearGradient{Angle: 90, Stops: []ui.GradientStop{
+			{Color: opaque, At: 0}, {Color: opaque, At: max(0, (field.width-56)/field.width)},
+			{Color: ui.Transparent, At: max(0, (field.width-28)/field.width)}, {Color: ui.Transparent, At: 1},
+		}}
+		if budget == 3 {
+			// The title's first line stays solid; only the final visible line fades.
+			preview.Masks(ui.Mask{Image: ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+				{Color: opaque, At: 0}, {Color: opaque, At: .5}, {Color: ui.Transparent, At: .5}, {Color: ui.Transparent, At: 1},
+			}}}, ui.Mask{Image: fade})
+		} else {
+			preview.MaskLinearGradient(fade)
+		}
+	}
+	preview.Children(func() {
+		appText(c, text).Font(font.Family).FontSize(font.Size).FixedLineHeight(font.Size * font.LineHeight).
+			FontWeight(font.Weight).TextColor(color).FillWidth().Shrink(0)
+	})
+}
+
+func questionCopyToggle(c *ui.Context, field *questionCopyField) ui.Element {
+	chevron, label := "chevron-down-outline-regular", officialText(c, "展开")
+	if field.open {
+		chevron, label = "chevron-up-outline-regular", officialText(c, "收起")
+	}
+	toggle := iconButton(c, chevron, label).Size(24, 24).Expanded(field.open)
+	if toggle.Clicked() {
+		field.open = !field.open
+		c.Invalidate()
+	}
+	return toggle
+}
+
 func (a *desktop) questionCardView(c *ui.Context, pending *interaction) {
+	if q := computerUseQuestion(pending); q != nil {
+		a.computerUseQuestionCard(c, pending, q, func() { a.respond(pending, "") })
+		return
+	}
+	if q := planReviewQuestion(pending); q != nil {
+		a.planReviewPanel(c, pending, q)
+		return
+	}
+	a.questionFormCardView(c, pending, func() { a.respond(pending, "") })
+}
+
+func (a *desktop) questionFormCardView(c *ui.Context, pending *interaction, submit func()) {
 	if len(pending.Questions) == 0 {
 		return
 	}
@@ -96,9 +247,11 @@ func (a *desktop) questionCardView(c *ui.Context, pending *interaction) {
 	q := &pending.Questions[page]
 	dark := c.Theme().Dark
 	last := page == len(pending.Questions)-1
-	card := ui.Column(c).FillWidth().Radius(16).Clip().
+	card := ui.Column(c.Key(pending)).FillWidth().Radius(16).Clip().
 		Border(0.5, officialBorderL2(dark)).Background(composerInputSurface(dark)).
 		Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, .12))
+	copies := ui.Local(card, "question-copy", func() questionCopyDisclosure { return questionCopyDisclosure{} })
+	copies.begin(c, card, pending, [2]float32{a.sidebarWidth(c), a.rightbarColumnWidth(c)})
 	card.Children(func() {
 		// .header: 20/20/0/24. The eyebrow (or the question title while
 		// collapsed) leads; the countdown, 「慢慢回答」, collapse and close
@@ -114,13 +267,13 @@ func (a *desktop) questionCardView(c *ui.Context, pending *interaction) {
 				}
 			})
 			ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-				if status := questionWaitStatus(pending); status != "" {
+				if status := questionWaitStatusAt(pending, c.Now()); status != "" {
 					appText(c, status).FontSize(12).FixedLineHeight(24).
 						TextColor(c.Theme().TextMuted).Shrink(0)
 				}
 				if pending.Timed && !pending.Held && !pending.Continued && !pending.Engaged {
 					if take := actionCardOutlineButton(c, "慢慢回答", false); take.Clicked() {
-						pending.Held = true
+						holdQuestionWait(pending)
 						a.scheduleQuestionCountdown(pending)
 						c.Invalidate()
 					}
@@ -130,15 +283,21 @@ func (a *desktop) questionCardView(c *ui.Context, pending *interaction) {
 					chevron, label = "chevron-up-outline-regular", "展开问题卡片"
 				}
 				minimize := iconButton(c, chevron, label)
-				minimize.Size(24, 24)
-				if minimize.Clicked() {
+				minimize.Size(24, 24).Disabled(pending.Submitting)
+				if minimize.Clicked() && !pending.Submitting {
+					if setQuestionFocus(pending, false, c.Now()) {
+						a.scheduleQuestionCountdown(pending)
+					}
 					pending.Minimized = !pending.Minimized
 					c.Invalidate()
 				}
 				close := iconButton(c, "close-outline-regular", "收起问题面板")
-				close.Size(24, 24)
-				if close.Clicked() {
-					pending.Hidden = true
+				close.Size(24, 24).Disabled(pending.Submitting)
+				if close.Clicked() && !pending.Submitting {
+					if setQuestionFocus(pending, false, c.Now()) {
+						a.scheduleQuestionCountdown(pending)
+					}
+					a.dismissQuestionInteraction(pending, "无法关闭问题")
 					c.Invalidate()
 				}
 			})
@@ -150,99 +309,124 @@ func (a *desktop) questionCardView(c *ui.Context, pending *interaction) {
 		// official card caps itself against the viewport and scrolls this body
 		// so the header and footer actions stay reachable (QuestionComposer
 		// .card max-height min(60vh, 520px), .body overflow-y auto).
-		ui.Scroll(c).FillWidth().MaxHeight(380).Children(func() {
-			ui.Column(c).FillWidth().Padding(0, 24).Gap(4).Children(func() {
-				appText(c, q.Question).FontSize(16).FixedLineHeight(22).FontWeight(500).
-					FillWidth().Margin(5, 0, 0, 0)
+		answerSurface := ui.Scroll(c).FillWidth().MaxHeight(380)
+		a.questionWaitFocus(c, answerSurface, pending)
+		answerSurface.Children(func() {
+			ui.Column(c.Key(q)).FillWidth().Padding(0, 24).Gap(4).Children(func() {
+				titleFont := ui.Font{Family: c.Theme().Font, Size: 16, Weight: 500, LineHeight: 22.0 / 16, Lang: c.Locale()}
+				title := ui.Column(c.Key("question-copy-title")).FillWidth().Shrink(0).Margin(5, 0, 0, 0)
+				titleOverflow := copies.overflow(c, title, &copies.title, q.Question, titleFont, 3)
+				if titleOverflow && copies.title.open {
+					title.Padding(0, 0, 24)
+				}
+				title.Children(func() {
+					questionCopyPreview(c, q.Question, titleFont, &copies.title, 3, titleOverflow, c.Theme().Text)
+					if titleOverflow {
+						questionCopyToggle(c, &copies.title).Absolute().Right(-4).Bottom(-1)
+					}
+				})
 				if q.Detail != "" {
-					appText(c, q.Detail).FontSize(13).FixedLineHeight(20).
-						TextColor(c.Theme().TextMuted).FillWidth().MaxLines(6)
+					ui.Column(c).FillWidth().FontSize(13).FixedLineHeight(20).Children(func() {
+						markdown.View(c, q.Detail, a.markdownStyle())
+					})
 				}
 				ui.Column(c).FillWidth().Gap(1).Padding(4, 0).Children(func() {
 					for i := range q.Options {
 						option := &q.Options[i]
 						label, recommended := questionOptionCopy(option.Label)
 						selected := option.Selected
-						row := ui.ButtonBase(c).Row().FillWidth().MinHeight(40).
-							Padding(8, 12, 8, 8).Gap(8).AlignItems(ui.Start).Radius(8).
-							Label(label).Cursor(ui.CursorPointer)
-						if selected {
-							row.Background(c.Theme().SurfaceHover).Border(0.5, officialBorderL2(dark))
-						} else if row.Hovered() {
-							row.Background(c.Theme().SurfaceHover)
-						}
-						row.Children(func() {
-							if q.MultiSelect {
-								questionCheckbox(c, selected, dark)
-							} else {
-								questionNumber(c, i+1, dark)
-							}
-							ui.Column(c).Grow(1).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
-								ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-									appText(c, label).FontSize(14).FixedLineHeight(24).FontWeight(500)
-									if recommended {
-										appText(c, officialText(c, "推荐")).FontSize(11).FixedLineHeight(18).
-											Padding(0, 4).Radius(4).Background(c.Theme().Accent.Alpha(.14)).
-											TextColor(c.Theme().Accent).FontWeight(600)
-									}
-								})
-								if option.Description != "" {
-									appText(c, option.Description).FontSize(13).FixedLineHeight(20).
-										TextColor(c.Theme().TextMuted).SingleLine()
+						field := copies.description(i)
+						outer := ui.Column(c.Key("question-copy-option-" + strconv.Itoa(i))).FillWidth().Shrink(0)
+						outer.Children(func() {
+							row := ui.ButtonBase(c).Row().FillWidth().MinHeight(40).
+								Padding(8, 12, 8, 8).Gap(8).AlignItems(ui.Start).Radius(8).
+								Label(label).Cursor(ui.CursorPointer).Disabled(pending.Submitting)
+							// Claim Enter only within the choice; its sibling disclosure
+							// must never submit or auto-advance an answer.
+							row.OnShortcut(0, ui.KeyEnter, func() {
+								if !pending.Submitting {
+									submit()
 								}
 							})
-						})
-						if row.Clicked() {
-							pending.Engaged = true
-							a.scheduleQuestionCountdown(pending)
-							q.Skipped = false
-							if q.MultiSelect {
-								option.Selected = !selected
-							} else {
-								for k := range q.Options {
-									q.Options[k].Selected = k == i
-								}
-								q.Custom = ""
-								if !last {
-									pending.Page = page + 1
-								}
+							if selected {
+								row.Background(c.Theme().SurfaceHover).Border(0.5, officialBorderL2(dark))
+							} else if outer.Hovered() {
+								row.Background(c.Theme().SurfaceHover)
 							}
-							pending.Notice = ""
-							c.Invalidate()
-						}
+							descriptionOverflow := false
+							row.Children(func() {
+								if q.MultiSelect {
+									questionCheckbox(c, selected, dark)
+								} else {
+									questionNumber(c, i+1, dark)
+								}
+								ui.Column(c).Grow(1).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
+									ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+										appText(c, label).FontSize(14).FixedLineHeight(24).FontWeight(500)
+										if recommended {
+											appText(c, officialText(c, "推荐")).FontSize(11).FixedLineHeight(18).
+												Padding(0, 4).Radius(4).Background(c.Theme().Accent.Alpha(.14)).
+												TextColor(c.Theme().Accent).FontWeight(600)
+										}
+									})
+									if option.Description != "" {
+										font := ui.Font{Family: c.Theme().Font, Size: 13, Weight: 400, LineHeight: 20.0 / 13, Lang: c.Locale()}
+										probe := ui.Column(c.Key("question-copy-description")).FillWidth().Shrink(0)
+										descriptionOverflow = copies.overflow(c, probe, field, option.Description, font, 2)
+										probe.Children(func() {
+											questionCopyPreview(c, option.Description, font, field, 2, descriptionOverflow, c.Theme().TextMuted)
+										})
+									}
+								})
+							})
+							if descriptionOverflow {
+								if field.open {
+									row.Padding(8, 12, 32, 8)
+								}
+								questionCopyToggle(c, field).Absolute().Right(8).Bottom(6)
+							}
+							if row.Clicked() && !pending.Submitting {
+								engageQuestionWait(pending, c.Now())
+								a.scheduleQuestionCountdown(pending)
+								q.Skipped = false
+								if q.MultiSelect {
+									option.Selected = !selected
+								} else {
+									for k := range q.Options {
+										q.Options[k].Selected = k == i
+									}
+									q.Custom = ""
+									if !last {
+										pending.Page = page + 1
+									}
+								}
+								pending.Notice = ""
+								c.Invalidate()
+							}
+						})
 					}
 				})
-				// The custom-answer row shares the option row's shape; a single
-				// question's typed answer clears its selection.
-				row := ui.Row(c).FillWidth().MinHeight(40).Padding(8, 12, 8, 8).
-					Gap(8).AlignItems(ui.Center).Radius(8)
-				if q.Custom != "" {
-					row.Background(c.Theme().SurfaceHover)
+				if len(q.Options) == 0 {
+					a.questionAnswerField(c, pending, q, page, last, true, submit)
+				} else {
+					// Option questions keep their inline custom-answer row.
+					row := ui.Row(c).FillWidth().MinHeight(40).Padding(8, 12, 8, 8).
+						Gap(8).AlignItems(ui.Start).Radius(8)
+					if q.Custom != "" {
+						row.Background(c.Theme().SurfaceHover)
+					}
+					row.Children(func() {
+						if q.MultiSelect {
+							questionCheckbox(c, q.Custom != "", dark)
+						} else {
+							ui.Box(c).Size(20, 20).Center().Radius(4).
+								Background(surfaceSelector(dark)).Shrink(0).Children(func() {
+								glyph(c, "edit-outline-regular", 12).TextColor(c.Theme().TextMuted)
+							})
+						}
+						a.questionAnswerField(c, pending, q, page, last, false, submit)
+					})
 				}
-				row.Children(func() {
-					if q.MultiSelect {
-						questionCheckbox(c, q.Custom != "", dark)
-					} else {
-						ui.Box(c).Size(20, 20).Center().Radius(4).
-							Background(surfaceSelector(dark)).Shrink(0).Children(func() {
-							glyph(c, "edit-outline-regular", 12).TextColor(c.Theme().TextMuted)
-						})
-					}
-					field := ui.TextInputBase(c, &q.Custom).Label(officialText(c, "补充回答")).
-						Placeholder("输入你的答案").FillWidth().Height(28).FontSize(14).
-						Border(0, ui.Transparent).Background(ui.Transparent)
-					if field.Changed() {
-						pending.Engaged = true
-						a.scheduleQuestionCountdown(pending)
-						q.Skipped = false
-						if !q.MultiSelect {
-							for k := range q.Options {
-								q.Options[k].Selected = false
-							}
-						}
-						pending.Notice = ""
-					}
-				})
 				if pending.Notice != "" {
 					appText(c, pending.Notice).FontSize(13).FixedLineHeight(20).
 						TextColor(c.Theme().Danger).FillWidth()
@@ -270,28 +454,30 @@ func (a *desktop) questionCardView(c *ui.Context, pending *interaction) {
 			}
 			ui.Spacer(c)
 			if skip := actionCardOutlineButton(c, "跳过", pending.Submitting); skip.Clicked() && !pending.Submitting {
+				engageQuestionWait(pending, c.Now())
+				a.scheduleQuestionCountdown(pending)
 				q.Skipped = true
 				q.Custom = ""
 				for k := range q.Options {
 					q.Options[k].Selected = false
 				}
+				pending.Notice = ""
 				if last {
-					a.respond(pending, "")
+					submit()
 				} else {
 					pending.Page = page + 1
 				}
-				pending.Notice = ""
 				c.Invalidate()
 			}
 			label := "下一题"
 			if last {
 				label = "提交回答"
 			}
-			answered := q.Skipped || q.Custom != "" || questionOptionSelected(q)
-			action := actionCardPrimaryButton(c, label, pending.Submitting || (!answered && !last))
+			answered := strings.TrimSpace(q.Custom) != "" || questionOptionSelected(q)
+			action := actionCardPrimaryButton(c, label, pending.Submitting || !answered)
 			if action.Clicked() && !pending.Submitting {
 				if last {
-					a.respond(pending, "")
+					submit()
 				} else if answered {
 					pending.Page = page + 1
 					pending.Notice = ""
@@ -302,98 +488,75 @@ func (a *desktop) questionCardView(c *ui.Context, pending *interaction) {
 	})
 }
 
+// dismissQuestionInteraction lets the Host distinguish keyed hide from waterfall
+// cancellation. The visible request stays locked until that reply is confirmed.
+func (a *desktop) dismissQuestionInteraction(p *interaction, failure string) {
+	if p == nil || p.Submitting {
+		return
+	}
+	session, client := a.sessionID, a.client
+	if client == nil {
+		a.finishQuestionDismiss(session, p, false, errors.New("DSH 未连接"), failure)
+		return
+	}
+	p.Submitting = true
+	p.Notice = ""
+	go func() {
+		ctx, cancel := context.WithTimeout(a.appContext(), 15*time.Second)
+		defer cancel()
+		hidden, err := client.DismissQuestion(ctx, session, p.ID)
+		a.onRuntimeUI(func() {
+			if a.client != client {
+				err = errors.New("DSH 连接已变更，关闭操作未确认")
+			}
+			a.finishQuestionDismiss(session, p, hidden, err, failure)
+		})
+	}()
+}
+
+func (a *desktop) finishQuestionDismiss(session string, p *interaction, hidden bool, err error, failure string) {
+	if p == nil {
+		return
+	}
+	if a.findInteraction(session, p.ID) != p {
+		if err == nil && a.sessionID == session {
+			a.focusInput = true
+		}
+		return
+	}
+	p.Submitting = false
+	if err != nil {
+		p.Notice = failure + "：" + err.Error()
+		a.notice = p.Notice
+		a.scheduleQuestionCountdown(p)
+		return
+	}
+	p.Notice = ""
+	a.notice = ""
+	if a.sessionID == session {
+		a.focusInput = true
+	}
+	if hidden {
+		p.Hidden = true
+		a.promoteVisibleInteraction(session)
+		a.scheduleQuestionCountdown(p)
+		return
+	}
+	if p.countdown != nil {
+		p.countdown.Stop()
+		p.countdown = nil
+	}
+	a.resolveInteraction(session, p.ID)
+}
+
 // pendingQuestionFor finds the Session's live question card for one tool call,
 // which reopens from that call's transcript row after a hide.
 func (a *desktop) pendingQuestionFor(callID string) *interaction {
-	p := a.pending[a.sessionID]
-	if p != nil && p.ID == callID && len(p.Questions) > 0 {
+	p := a.findInteraction(a.sessionID, callID)
+	if p != nil && len(p.Questions) > 0 {
 		return p
 	}
 	return nil
-}
-
-// questionWaitStatus is the header's countdown/answered copy
-// (QuestionComposer wait.* and review.status).
-func questionWaitStatus(p *interaction) string {
-	if p.Continued {
-		return "已继续工作，仍可回答"
-	}
-	if p.Held || p.Engaged {
-		return "会一直等你回答"
-	}
-	if p.Timed && !p.Deadline.IsZero() {
-		seconds := int(math.Ceil(time.Until(p.Deadline).Seconds()))
-		if seconds < 0 {
-			seconds = 0
-		}
-		return fmt.Sprintf("%d 秒后继续工作", seconds)
-	}
-	return ""
-}
-
-// scheduleQuestionCountdown ticks the Client countdown once a Host attachWait
-// frame supplies the remaining duration. Held, engaged, continued and
-// untimed cards never schedule one.
-func (a *desktop) scheduleQuestionCountdown(p *interaction) {
-	if p.countdown != nil {
-		p.countdown.Stop()
-		p.countdown = nil
-	}
-	if a.window == nil || !p.Timed || p.Continued || p.Held || p.Engaged || p.Deadline.IsZero() {
-		return
-	}
-	remaining := time.Until(p.Deadline)
-	if remaining <= 0 {
-		a.questionCountdownExpired(p)
-		return
-	}
-	delay := min(remaining, time.Second)
-	p.countdown = time.AfterFunc(delay, func() {
-		if a.ctx.Err() != nil {
-			return
-		}
-		a.window.Update(func() {
-			if a.pending[a.sessionID] != p {
-				return
-			}
-			if time.Until(p.Deadline) <= 0 {
-				a.questionCountdownExpired(p)
-				return
-			}
-			a.scheduleQuestionCountdown(p)
-		})
-	})
-}
-
-// questionCountdownExpired settles the foreground wait with ASK_TIMED_OUT
-// while keeping the card answerable through the continued path
-// (QuestionComposer timeout -> channel.reject).
-func (a *desktop) questionCountdownExpired(p *interaction) {
-	if p.Continued || p.Submitting {
-		return
-	}
-	p.Continued = true
-	p.Deadline = time.Time{}
-	if p.countdown != nil {
-		p.countdown.Stop()
-		p.countdown = nil
-	}
-	client, session := a.client, a.sessionID
-	if client == nil {
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
-		defer cancel()
-		if err := client.TimeoutQuestion(ctx, session, p.ID); err != nil {
-			a.window.Update(func() {
-				if a.pending[session] == p {
-					p.Continued = false
-					p.Notice = "无法结束计时：" + err.Error()
-				}
-			})
-		}
-	}()
 }
 
 func (a *desktop) approvalToolCommand(callID string) string {

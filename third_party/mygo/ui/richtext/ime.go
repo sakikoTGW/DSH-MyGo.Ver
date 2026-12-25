@@ -135,6 +135,7 @@ func (v *view) ReplaceText(r *ui.TextInputRange, s string) {
 	v.compose, v.composing = "", false
 	v.composeCaret, v.composeSelected = 0, ui.TextInputRange{}
 	v.reveal = true
+	v.notifyCompose()
 	v.publish()
 }
 
@@ -176,6 +177,7 @@ func (v *view) SetMarkedText(r *ui.TextInputRange, s string, selected ui.TextInp
 	v.compose, v.composeSelected = s, selected
 	v.composeCaret = utf8.RuneCountInString(s[:ui.UTF16ByteOffset(s, selected.End)])
 	v.reveal = true
+	v.notifyCompose()
 	v.publish()
 }
 

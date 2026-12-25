@@ -8,6 +8,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { compilePackage } from './compile.ts';
+import { compileCssModule } from './css.ts';
+import { createResolver } from './tokens.ts';
 import { CompileError } from './diagnostics.ts';
 import { validate } from './ir.ts';
 import type { ThemeName } from './tokens.ts';
@@ -100,6 +102,65 @@ function main(): void {
         process.exit(1);
       }
       console.error(`valid: ${path.relative(process.cwd(), file)}`);
+      return;
+    }
+    if (argv[0] === 'css') {
+      // The native React host styles an element by its CSS module class name:
+      // dump `{ '<file>.module.css#<class>': <ir style> }` for the package.
+      const rest = argv.slice(1);
+      let packageDir: string | undefined;
+      let outFile: string | undefined;
+      let theme: ThemeName = 'dark';
+      for (let index = 0; index < rest.length; index += 1) {
+        const arg = rest[index]!;
+        if (arg === '-o' || arg === '--out') { outFile = rest[++index]; continue; }
+        if (arg === '--theme') {
+          const value = rest[++index];
+          if (value !== 'dark' && value !== 'light') throw new CompileError('--theme must be dark or light');
+          theme = value;
+          continue;
+        }
+        if (arg.startsWith('-')) throw new CompileError(`unknown option '${arg}'`);
+        if (packageDir === undefined) { packageDir = arg; continue; }
+        throw new CompileError(`unexpected argument '${arg}'`);
+      }
+      if (packageDir === undefined) throw new CompileError(`css needs a package directory\n${USAGE}`);
+      if (outFile === undefined) throw new CompileError(`css needs -o <file.json>`);
+      const files: string[] = [];
+      const walk = (dir: string): void => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) { walk(full); continue; }
+          if (entry.name.endsWith('.module.css')) files.push(full);
+        }
+      };
+      walk(path.resolve(packageDir));
+      // Custom properties the package declares itself (--dsh-*) resolve from
+      // its own stylesheets, the way the compiler's workspace index does.
+      const definitions = new Map<string, string>();
+      for (const file of files) {
+        const text = fs.readFileSync(file, 'utf8');
+        for (const match of text.matchAll(/(--[A-Za-z_][\w-]*)\s*:\s*([^;]+);/g)) {
+          if (!definitions.has(match[1]!)) definitions.set(match[1]!, match[2]!.trim());
+        }
+      }
+      // A custom property the plugin sets inline at run time (a measured panel
+      // width) has no build-time value: approximate it so the rest of the sheet
+      // still dumps, and say so.
+      const approximate = (name: string): string | undefined => (/color/.test(name) ? '#00000000' : '0px');
+      const resolver = createResolver(theme, undefined, undefined, (name) => definitions.get(name), undefined, approximate);
+      const table: Record<string, unknown> = {};
+      let counter = 0;
+      for (const file of files) {
+        const result = compileCssModule(file, resolver, () => `s${counter++}`);
+        for (const [className, styleId] of result.classes) {
+          const style = result.styles.get(styleId);
+          if (style !== undefined) table[`${path.basename(file)}#${className}`] = style;
+        }
+      }
+      fs.writeFileSync(outFile, `${JSON.stringify(table, null, 2)}\n`, 'utf8');
+      console.error(`css: ${Object.keys(table).length} class style(s) from ${files.length} module(s) -> ${path.relative(process.cwd(), outFile)}`);
       return;
     }
     const options = parseArgs(argv);

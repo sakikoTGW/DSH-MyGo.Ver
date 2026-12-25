@@ -1,8 +1,12 @@
 package dsh
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,12 +16,17 @@ import (
 )
 
 // TestInstalledSDKQueueUpdate proves the queue dock's data path against the
-// real installed Host: a queued prompt appears in the inbox projection, and
-// session/updateQueue removes it. The model transport is the only double; it
-// holds the first turn open so the queued message stays pending.
+// real installed Host. Editing and removing a second, identical prompt must
+// preserve the first prompt's image through to the model transport.
 func TestInstalledSDKQueueUpdate(t *testing.T) {
 	ctx, cfg := sdkTestConfig(t)
 	const first, queued = "native-queue-first", "native-queue-visible"
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, image.NewNRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	encoded := base64.StdEncoding.EncodeToString(picture.Bytes())
+	delivered := make(chan bool, 1)
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
 	var once sync.Once
@@ -39,6 +48,12 @@ func TestInstalledSDKQueueUpdate(t *testing.T) {
 		}
 		last := string(payload.Messages[len(payload.Messages)-1].Content)
 		isFirst := strings.Contains(last, first)
+		if strings.Contains(last, queued) {
+			select {
+			case delivered <- strings.Contains(last, encoded):
+			default:
+			}
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		emit := func(kind string, fields map[string]any) {
 			fields["type"] = kind
@@ -80,7 +95,8 @@ func TestInstalledSDKQueueUpdate(t *testing.T) {
 	sdkCall[json.RawMessage](t, ctx, client, "session", "selectModel", map[string]string{
 		"sessionId": session.ID, "provider": "deepseek-official", "model": "deepseek-flash",
 	})
-	if err := client.Send(ctx, session.ID, first); err != nil {
+	firstID := randomID()
+	if err := client.SendPromptWithID(ctx, session.ID, first, "queue", nil, firstID); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -88,12 +104,16 @@ func TestInstalledSDKQueueUpdate(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the first turn never started")
 	}
-	if err := client.SendWithMode(ctx, session.ID, queued, "queue"); err != nil {
+	upload := sdkCall[map[string]any](t, ctx, client, "fileUploads", "uploadImage", session.ID, encoded, "image/png", "queue.png")
+	receipt, _ := upload["receiptId"].(string)
+	mixedID, plainID := randomID(), randomID()
+	if err := client.SendPromptWithID(ctx, session.ID, queued, "queue", []AttachmentRef{{Type: "file", ReceiptID: receipt}}, mixedID); err != nil {
 		t.Fatal(err)
 	}
-
-	// The inbox projection carries the pending row and its durable id.
-	waitInbox := func(want bool) string {
+	if err := client.SendPromptWithID(ctx, session.ID, queued, "queue", nil, plainID); err != nil {
+		t.Fatal(err)
+	}
+	waitInbox := func(plainText string) string {
 		t.Helper()
 		deadline := time.NewTimer(15 * time.Second)
 		defer deadline.Stop()
@@ -107,8 +127,12 @@ func TestInstalledSDKQueueUpdate(t *testing.T) {
 					Key   string `json:"key"`
 					Value struct {
 						NextTurn []struct {
-							ID      string `json:"id"`
+							ID     string `json:"id"`
+							Source struct {
+								RPCID string `json:"rpcId"`
+							} `json:"source"`
 							Content []struct {
+								Type string `json:"type"`
 								Text string `json:"text"`
 							} `json:"content"`
 						} `json:"next-turn"`
@@ -117,34 +141,51 @@ func TestInstalledSDKQueueUpdate(t *testing.T) {
 				if json.Unmarshal(event.Raw, &frame) != nil || frame.Key != "inbox" {
 					continue
 				}
+				var sawImage bool
+				var plainRow string
 				for _, row := range frame.Value.NextTurn {
 					text := ""
 					for _, block := range row.Content {
 						text += block.Text
-					}
-					if strings.Contains(text, queued) {
-						if want {
-							return row.ID
+						if row.Source.RPCID == mixedID && block.Type == "image" {
+							sawImage = true
 						}
+					}
+					switch row.Source.RPCID {
+					case firstID:
+						// Projections from before the first model request are still buffered.
 						continue
+					case mixedID:
+						if text != queued {
+							t.Fatalf("mixed message changed to %q", text)
+						}
+					case plainID:
+						if text == plainText {
+							plainRow = row.ID
+						}
+					default:
+						t.Fatalf("unexpected inbox source RPC ID %q for %q", row.Source.RPCID, text)
 					}
 				}
-				if !want {
-					return ""
+				if sawImage && ((plainText != "" && plainRow != "") || (plainText == "" && len(frame.Value.NextTurn) == 1)) {
+					return plainRow
 				}
 			case <-deadline.C:
-				t.Fatalf("inbox projection did not show queued row present=%v", want)
+				t.Fatalf("inbox did not show original image and expected plain row %q", plainText)
 			}
 		}
 	}
-	id := waitInbox(true)
-	if id == "" {
-		t.Fatal("queued row has no durable id")
+	id := waitInbox(queued)
+	if err := client.UpdateQueue(ctx, session.ID, id, map[string]any{"kind": "edit", "content": []any{map[string]any{"type": "text", "text": "edited"}}}); err != nil {
+		t.Fatalf("session/updateQueue edit: %v", err)
+	}
+	if waitInbox("edited") != id {
+		t.Fatal("editing changed the queued row identity")
 	}
 	if err := client.UpdateQueue(ctx, session.ID, id, map[string]any{"kind": "remove"}); err != nil {
 		t.Fatalf("session/updateQueue remove: %v", err)
 	}
-	waitInbox(false)
+	waitInbox("")
 
 	// The trajectory's backwards pager reads the same durable log through the
 	// follow cursor the bridge recorded when the session opened.
@@ -156,4 +197,12 @@ func TestInstalledSDKQueueUpdate(t *testing.T) {
 		t.Fatal("session/page returned no durable events")
 	}
 	unblock()
+	select {
+	case ok := <-delivered:
+		if !ok {
+			t.Fatal("the model received the text without its original image")
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the model did not receive the queued message")
+	}
 }

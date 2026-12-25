@@ -51,6 +51,9 @@ type TreeInput struct {
 	Highlight string
 	// Current is the key of the file to mark as current, when it is drawn.
 	Current string
+	// FocusList reveals and focuses the first actionable row for this frame
+	// (sidebar-files README:88: Down in the search field enters the first row).
+	FocusList bool
 	// CanOpen reports whether a file opens; a file it refuses is drawn inactive
 	// and titled with the localized no-viewer line. A nil CanOpen opens every
 	// file (FileTree.tsx:99-104).

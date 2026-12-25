@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -33,26 +32,28 @@ func serviceWireOfficialStore(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bundle := string(data)
+	return "const serviceOfficialStore=(()=>{" + installedStoreBody(t, string(data)) + "})();\n"
+}
+
+func installedStoreBody(t *testing.T, bundle string) string {
+	t.Helper()
 	match := regexp.MustCompile(`[,;]([A-Za-z_$][A-Za-z0-9_$]*)={},([A-Za-z_$][A-Za-z0-9_$]*)=[A-Za-z_$][A-Za-z0-9_$]*=>{let [A-Za-z_$][A-Za-z0-9_$]*;const [A-Za-z_$][A-Za-z0-9_$]*=new Set`).FindStringIndex(bundle)
 	if match == nil {
 		t.Fatal("official Store engine dependency span not found")
 	}
 	start := match[0] + 1
-	exported := strings.Index(bundle[start:], "createSnapshotStore:")
-	if exported < 0 {
-		t.Fatal("official Store export not found")
+	// 0.2.3 and later put the client-module manifest before the actual Store
+	// export and more declarations after it, in the same const statement.
+	// Stop at the frozen namespace itself, keeping the installed implementation.
+	const jsID = `[A-Za-z_$][A-Za-z0-9_$]*`
+	namespace := regexp.MustCompile(`(?:const |,)(` + jsID + `)=Object\.freeze\(Object\.defineProperty\(\{__proto__:null,` +
+		`(?:__\$dsh_client_module_manifest:` + jsID + `,)?createSnapshotStore:` + jsID + `,defineStore:` + jsID +
+		`,notifySubscribers:` + jsID + `,shallowEqual:` + jsID + `\},Symbol\.toStringTag,\{value:"Module"\}\)\)`)
+	exported := namespace.FindStringSubmatchIndex(bundle[start:])
+	if len(exported) != 4 {
+		t.Fatal("real Store namespace export not found")
 	}
-	boundary := strings.Index(bundle[start+exported:], ";function ")
-	if boundary < 0 {
-		t.Fatal("official Store export boundary missing")
-	}
-	end := start + exported + boundary + 1
-	name := regexp.MustCompile(`const ([A-Za-z_$][A-Za-z0-9_$]*)=Object[.]freeze[(]Object[.]defineProperty[(][{]__proto__:null,createSnapshotStore:`).FindStringSubmatch(bundle[start:end])
-	if len(name) != 2 {
-		t.Fatal("official Store export name missing")
-	}
-	return "const serviceOfficialStore=(()=>{const " + bundle[start:end] + "return " + name[1] + ";})();\n"
+	return "const " + bundle[start:start+exported[1]] + ";return " + bundle[start+exported[2]:start+exported[3]] + ";"
 }
 
 type serviceWireFixture struct {
@@ -132,7 +133,18 @@ if(state.getSnapshot().id!=='record-2' || snapshot.id!=='record-1')throw Error('
 			}}
 			_, host := serviceWireRuntime(t, service, store)
 			commandMenuJS(t, host, `globalThis.wireProof='pending';service.load().then(value=>{
-const state=serviceOfficialStore.createSnapshotStore(null);state.set(value);const snapshot=state.getSnapshot();`+test.assert+`
+// 0.2.1 freezes in set, later versions do so on the first Immer update.
+// Compare set with an ordinary JS value, then exercise both freeze paths.
+const state=serviceOfficialStore.createSnapshotStore(null);
+const control=serviceOfficialStore.createSnapshotStore(null);
+control.set({nested:[]});
+state.set(value);
+const snapshot=state.getSnapshot();
+if(Object.isFrozen(snapshot)!==Object.isFrozen(control.getSnapshot()) ||
+   Object.isFrozen(snapshot.groups || snapshot.labels)!==Object.isFrozen(control.getSnapshot().nested))throw Error('set treated wire data differently from JS data');
+state.update(()=>{});
+if(state.getSnapshot()!==snapshot)throw Error('no-op update replaced the official Store snapshot');
+`+test.assert+`
 wireProof='ok';}).catch(error=>{wireProof=String(error)});`)
 			if commandMenuJS(t, host, "wireProof").String() != "pending" {
 				t.Fatal("async result settled before native work completed")

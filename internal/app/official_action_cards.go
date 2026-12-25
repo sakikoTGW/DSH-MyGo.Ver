@@ -23,6 +23,7 @@ import (
 	"dsh-mygo/internal/host/dsh"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/go-text/typesetting/segmenter"
 )
 
 const (
@@ -91,12 +92,14 @@ type actionCardDraft struct {
 	Busy            bool
 	Pending         string
 	DecisionData    json.RawMessage
+	HostGeneration  *actionCardHostGeneration
 	HostView        *actionCardHostView
 	PluginDirectory *pluginCardDirectory
 	Location        string
 	Custom          string
 	CustomEdited    bool
 	InfoSet         bool
+	NativeFolded    map[string]*bool
 }
 
 var actionCardDrafts = map[string]*actionCardDraft{}
@@ -135,14 +138,16 @@ type actionCardBody struct {
 	Render func(a *desktop, c *ui.Context, card actionCard, frame actionCardFrame)
 }
 
-// officialActionCardBodies is the body registry, the Go counterpart of
-// ActionCardRegistry (registry.ts:67-108). Each kind registers from its own
-// file's init; a kind without a body renders the frame's fallback.
+// officialActionCardBodies holds only built-in bodies. Plugin contributions
+// live in the desktop-owned nativeActionCardsService and dispose with their VM.
 var officialActionCardBodies = map[string]actionCardBody{}
 
-// registerOfficialActionCardBody installs one kind's body, as
-// ctx.actionCards.register does for its plugin's lifetime (registry.ts:89-102).
+// registerOfficialActionCardBody installs a built-in body. The live plugin
+// registration API rejects collisions with these built-in action names.
 func registerOfficialActionCardBody(body actionCardBody) {
+	if _, exists := officialActionCardBodies[body.Action]; exists {
+		panic(fmt.Sprintf("action-cards: a body for %q is already registered", body.Action))
+	}
 	officialActionCardBodies[body.Action] = body
 }
 
@@ -244,9 +249,10 @@ type actionCardFields struct {
 // (projection.ts:74-83): malformed JSON and fields that fail the schema create
 // no card.
 func actionCardParse(text string) (actionCardFields, bool) {
-	// The fence reader walks lines; an answer that never names the language
-	// cannot hold a card.
-	if !strings.Contains(text, actionCardFence) {
+	// The fence reader matches the language case-insensitively
+	// (fence.ts:18-19 lowercases the info string), so the early-out has to
+	// lowercase the answer too: an ACTION-CARD fence still holds a card.
+	if !strings.Contains(strings.ToLower(text), actionCardFence) {
 		return actionCardFields{}, false
 	}
 	for _, block := range actionCardFences(text) {
@@ -275,11 +281,14 @@ func (a *desktop) actionCardOf(message transcriptMessage, turn int) (actionCard,
 	if turn < 0 || strings.TrimSpace(message.Text) == "" {
 		return actionCard{}, false
 	}
-	if a.sessionMeta.Origin == "subagent" || a.sessionMeta.turnStopped[turn] {
+	if a.sessionMeta.Origin == "subagent" || message.Live || message.Role != "assistant" || message.Kind != "text" {
+		return actionCard{}, false
+	}
+	if _, ended := a.sessionMeta.turnEnds[turn]; !ended {
 		return actionCard{}, false
 	}
 	for _, row := range a.transcript.rows {
-		if row.Role != "assistant" || row.Kind != "text" || row.Live || strings.TrimSpace(row.Text) == "" {
+		if row.Role != "assistant" || row.Kind != "text" || row.Live || row.Interrupted || row.ActionCardInherited || strings.TrimSpace(row.Text) == "" {
 			continue
 		}
 		rowTurn, known := a.sessionMeta.turnOfMessage(row)
@@ -316,15 +325,19 @@ func actionCardWideRune(r rune) bool {
 func actionCardPreview(text string) (string, bool) {
 	compact := strings.Join(strings.Fields(text), " ")
 	runes := []rune(compact)
+	var segments segmenter.Segmenter
+	segments.Init(runes)
+	graphemes := segments.GraphemeIterator()
 	width := 0
-	for index, r := range runes {
-		if actionCardWideRune(r) {
+	for graphemes.Next() {
+		grapheme := graphemes.Grapheme()
+		if actionCardWideRune(grapheme.Text[0]) {
 			width += 2
 		} else {
 			width++
 		}
 		if width > actionCardFoldWidth {
-			return strings.TrimRightFunc(string(runes[:index]), unicode.IsSpace) + "…", true
+			return strings.TrimRightFunc(string(runes[:grapheme.Offset]), unicode.IsSpace) + "…", true
 		}
 	}
 	return "", false
@@ -343,7 +356,7 @@ func actionCardFoldedText(c *ui.Context, text, expandLabel, collapseLabel string
 	if folded && !*open {
 		shown = preview
 	}
-	actionCardBareText(c, shown, actionCardBriefSize, actionCardBriefLine, labelSecondary).
+	paragraph := actionCardBareText(c, shown, actionCardBriefSize, actionCardBriefLine, labelSecondary).
 		Margin(actionCardBriefTop, 0, 0, 0)
 	if !folded {
 		return
@@ -354,7 +367,7 @@ func actionCardFoldedText(c *ui.Context, text, expandLabel, collapseLabel string
 	}
 	toggle := ui.ButtonBase(c).Height(actionCardToggleHeight).Padding(0).
 		Margin(actionCardBriefTop, 0, 0, 0).Radius(actionCardSmallRadius).
-		Label(label).Cursor(ui.CursorPointer)
+		AlignSelf(ui.Start).Label(label).Expanded(*open).Controls(paragraph).Cursor(ui.CursorPointer)
 	if toggle.Hovered() {
 		toggle.Background(c.Theme().SurfaceHover)
 	}
@@ -389,8 +402,8 @@ func actionCardCopy(c *ui.Context, key string) string {
 }
 
 // actionCardStatus is the frame's status/alert line (Card.module.css:6).
-func actionCardStatus(c *ui.Context, text string) {
-	actionCardBareText(c, text, actionCardStatusSize, actionCardStatusLine, labelSecondary).
+func actionCardStatus(c *ui.Context, text string) ui.Element {
+	return actionCardBareText(c, text, actionCardStatusSize, actionCardStatusLine, labelSecondary).
 		Margin(actionCardStatusTop, 0, 0, 0)
 }
 
@@ -454,11 +467,38 @@ type actionCardDecision struct {
 	Data   json.RawMessage `json:"data"`
 }
 
+// A Session slot is remounted for a replacement binding.ctx in the official
+// renderer (scoped-slots.tsx:387-396,1068-1100). Keep disclosure state locally,
+// but give Host-owned state and callbacks a separate Client generation.
+type actionCardHostGeneration struct {
+	Client *dsh.Client
+}
+
+func (a *desktop) bindActionCardHost(draft *actionCardDraft) {
+	if draft.HostGeneration == nil {
+		draft.HostGeneration = &actionCardHostGeneration{Client: a.client}
+		return
+	}
+	if draft.HostGeneration.Client == a.client {
+		return
+	}
+	draft.HostGeneration = &actionCardHostGeneration{Client: a.client}
+	draft.Busy, draft.Pending, draft.Feedback = false, "", ""
+	draft.Decision, draft.DecisionData = "", nil
+	draft.HostView = nil
+}
+
 type actionCardHostView struct {
 	Client        *dsh.Client
+	Session       string
+	Proposal      actionCard
 	ObservedPhase string
-	Loading       bool
-	Problem       string
+	// ObservedDecision is the whole decision record the view was loaded for:
+	// the official client replaces the record, so a same-phase data change must
+	// reload too (projection.ts:85-90).
+	ObservedDecision string
+	Loading          bool
+	Problem          string
 }
 
 // callActionCardHost always uses the displayed workspace's runtime. Its live
@@ -487,12 +527,25 @@ func (a *desktop) callActionCardHost(service, method string, args []any, done fu
 }
 
 func (a *desktop) actionCardRecordedPhase(card actionCard) string {
-	for _, row := range a.transcript.rows {
-		if row.MessageID == card.ID || row.MessageID == "" && row.ID == card.ID {
-			return row.CardPhase
-		}
+	phase, _ := a.transcript.cardDecision(card.ID)
+	return phase
+}
+
+// actionCardDecisionKey identifies the whole decision record, so a same-phase
+// data update reloads the Host view.
+func (a *desktop) actionCardDecisionKey(card actionCard) string {
+	_, raw := a.transcript.cardDecision(card.ID)
+	return string(raw)
+}
+
+func (a *desktop) actionCardRecordedDecision(card actionCard) (actionCardDecision, bool) {
+	_, raw := a.transcript.cardDecision(card.ID)
+	var decision actionCardDecision
+	if len(raw) == 0 || json.Unmarshal(raw, &decision) != nil ||
+		decision.CardID != card.ID || decision.Action != card.Action || decision.Phase == "" {
+		return actionCardDecision{}, false
 	}
-	return ""
+	return decision, true
 }
 
 func actionCardJSONEqual(left, right json.RawMessage) bool {
@@ -500,15 +553,26 @@ func actionCardJSONEqual(left, right json.RawMessage) bool {
 	return json.Unmarshal(left, &leftValue) == nil && json.Unmarshal(right, &rightValue) == nil && reflect.DeepEqual(leftValue, rightValue)
 }
 
+func (view *actionCardHostView) matches(client *dsh.Client, session string, card actionCard) bool {
+	return view != nil && view.Client == client && view.Session == session &&
+		view.Proposal.ID == card.ID && view.Proposal.Turn == card.Turn && view.Proposal.Action == card.Action &&
+		view.Proposal.Title == card.Title && view.Proposal.Brief == card.Brief && actionCardJSONEqual(view.Proposal.Details, card.Details)
+}
+
 func (a *desktop) refreshActionCardDecision(card actionCard, draft *actionCardDraft) {
+	a.bindActionCardHost(draft)
 	phase := a.actionCardRecordedPhase(card)
+	key := a.actionCardDecisionKey(card)
 	if a.client == nil && a.plugins.call == nil {
 		draft.Decision = phase
 		return
 	}
-	if draft.HostView == nil || draft.HostView.Client != a.client || draft.HostView.ObservedPhase != phase {
-		if phase != "" && phase != draft.Decision {
-			draft.Decision, draft.DecisionData = phase, nil
+	if !draft.HostView.matches(a.client, a.sessionID, card) || draft.HostView.ObservedDecision != key {
+		// A streamed record replaces the full decision, including same-phase data.
+		if previous := draft.HostView; previous != nil && previous.matches(a.client, a.sessionID, card) && previous.ObservedDecision != key {
+			if decision, ok := a.actionCardRecordedDecision(card); ok {
+				draft.Decision, draft.DecisionData = decision.Phase, decision.Data
+			}
 		}
 		a.loadActionCardDecision(card, draft)
 	}
@@ -517,16 +581,27 @@ func (a *desktop) refreshActionCardDecision(card actionCard, draft *actionCardDr
 // loadActionCardDecision reads full decision data on mount and on a streamed
 // phase change. Replaced requests cannot overwrite a newer action or lookup.
 func (a *desktop) loadActionCardDecision(card actionCard, draft *actionCardDraft) {
-	lookup := &actionCardHostView{Client: a.client, ObservedPhase: a.actionCardRecordedPhase(card), Loading: true}
+	a.bindActionCardHost(draft)
+	lookup := &actionCardHostView{Client: a.client, Session: a.sessionID, Proposal: card, ObservedPhase: a.actionCardRecordedPhase(card), ObservedDecision: a.actionCardDecisionKey(card), Loading: true}
 	draft.HostView = lookup
-	a.callActionCardHost("actionCards", "view", []any{a.sessionID}, func(raw json.RawMessage, err error) {
-		if draft.HostView != lookup {
+	session := a.sessionID
+	a.callActionCardHost("actionCards", "view", []any{session}, func(raw json.RawMessage, err error) {
+		if draft.HostView != lookup || a.client != lookup.Client {
+			return
+		}
+		if a.sessionID != session {
+			draft.HostView = nil
+			return
+		}
+		if a.actionCardDecisionKey(card) != lookup.ObservedDecision {
+			a.refreshActionCardDecision(card, draft)
 			return
 		}
 		lookup.Loading = false
 		var view struct {
 			Proposals map[string]struct {
 				CardID  string
+				Turn    *int
 				Action  string
 				Title   string
 				Brief   string
@@ -539,7 +614,7 @@ func (a *desktop) loadActionCardDecision(card actionCard, draft *actionCardDraft
 			return
 		}
 		proposal, found := view.Proposals[card.ID]
-		if !found || proposal.CardID != card.ID || proposal.Action != card.Action ||
+		if !found || proposal.CardID != card.ID || proposal.Turn == nil || *proposal.Turn != card.Turn || proposal.Action != card.Action ||
 			proposal.Title != card.Title || proposal.Brief != card.Brief || !actionCardJSONEqual(proposal.Details, card.Details) {
 			lookup.Problem = "unknown"
 			return
@@ -559,6 +634,7 @@ func (a *desktop) loadActionCardDecision(card actionCard, draft *actionCardDraft
 // runActionCardVerb keeps refusals and unknown outcomes separate from durable
 // decisions. Accepted background work is read back through view and the stream.
 func (a *desktop) runActionCardVerb(card actionCard, draft *actionCardDraft, verb string, payload map[string]any) {
+	a.bindActionCardHost(draft)
 	if draft.Busy {
 		return
 	}
@@ -567,10 +643,18 @@ func (a *desktop) runActionCardVerb(card actionCard, draft *actionCardDraft, ver
 		return
 	}
 	draft.Busy, draft.Pending, draft.Feedback = true, verb, ""
-	// A view begun before this action cannot replace its returned decision.
-	draft.HostView = nil
+	// Card.tsx:137-154 keeps the admitted offer after an uncertain reply.
+	// Discard a lookup that can still complete with the pre-action projection.
+	if view := draft.HostView; !view.matches(a.client, a.sessionID, card) || view.Loading || view.Problem != "" {
+		draft.HostView = nil
+	}
 	session := a.sessionID
+	generation := draft.HostGeneration
+	observed := a.actionCardDecisionKey(card)
 	a.callActionCardHost("actionCards", "act", []any{session, card.ID, verb, payload}, func(raw json.RawMessage, err error) {
+		if draft.HostGeneration != generation || a.client != generation.Client {
+			return
+		}
 		draft.Busy, draft.Pending = false, ""
 		var result struct {
 			Status   string
@@ -592,7 +676,6 @@ func (a *desktop) runActionCardVerb(card actionCard, draft *actionCardDraft, ver
 				draft.Feedback = "transport"
 				return
 			}
-			draft.Decision, draft.DecisionData = result.Decision.Phase, result.Decision.Data
 		case "accepted":
 			// No phase is inferred from acceptance.
 		default:
@@ -600,6 +683,11 @@ func (a *desktop) runActionCardVerb(card actionCard, draft *actionCardDraft, ver
 			return
 		}
 		if a.sessionID == session {
+			if a.actionCardDecisionKey(card) != observed {
+				if decision, ok := a.actionCardRecordedDecision(card); ok {
+					draft.Decision, draft.DecisionData = decision.Phase, decision.Data
+				}
+			}
 			draft.PluginDirectory = nil
 			a.loadActionCardDecision(card, draft)
 		}
@@ -630,6 +718,9 @@ func (a *desktop) actionCardView(c *ui.Context, message transcriptMessage, turn 
 		Border(0.5, officialBorderL2(dark)).Radius(actionCardRadius).
 		Background(officialCardLayer1(dark)).TextColor(c.Theme().Text).Label(card.Title)
 	section.Children(func() {
+		if a.renderNativeActionCard(c, card, frame) {
+			return
+		}
 		if body, ok := officialActionCardBodies[card.Action]; ok {
 			body.Render(a, c, card, frame)
 			return
@@ -642,16 +733,20 @@ func (a *desktop) actionCardView(c *ui.Context, message transcriptMessage, turn 
 // brief, the recorded phase copy or the refusal, and Not now while the card is
 // unstarted.
 func (a *desktop) actionCardFallbackBody(c *ui.Context, card actionCard, draft *actionCardDraft) {
+	// Card.tsx:69-101 admits controls from the Host projection, not a local
+	// fence. Keep an already dispatched dismiss visible but disabled while pending.
+	admitted := (a.client != nil || a.plugins.call != nil) && draft.HostView.matches(a.client, a.sessionID, card) &&
+		!draft.HostView.Loading && draft.HostView.Problem == ""
 	ui.Column(c).FillWidth().Padding(actionCardBodyPadTop, actionCardBodyPadX, actionCardBodyPadBelow, actionCardBodyPadX).
 		Children(func() {
 			a.actionCardSummary(c, card, draft)
 			if draft.Decision == "dismissed" {
-				actionCardStatus(c, actionCardCopy(c, "dismissed"))
+				actionCardStatus(c, actionCardCopy(c, "dismissed")).Role(ui.RoleStatus)
 			}
 			if draft.Feedback != "" {
-				actionCardStatus(c, actionCardCopy(c, draft.Feedback))
+				actionCardStatus(c, actionCardCopy(c, draft.Feedback)).Role(ui.RoleAlert)
 			}
-			if draft.Decision == "" {
+			if draft.Decision == "" && (admitted || draft.Busy) {
 				ui.Row(c).FillWidth().Justify(ui.End).Gap(actionCardFooterGap).
 					Margin(actionCardFooterTop, 0, 0, 0).Children(func() {
 					if actionCardGhostButton(c, actionCardText(c, "暂不需要"), draft.Busy).Clicked() {

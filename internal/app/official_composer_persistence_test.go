@@ -130,6 +130,31 @@ func TestComposerRestoreDoesNotInferReferencesFromText(t *testing.T) {
 	}
 }
 
+func TestComposerStructuredReferenceCodecFieldsSurviveRestart(t *testing.T) {
+	a, statePath := composerPersistenceFixture(t)
+	ref := composerReference{
+		Kind: composerReferenceFolder, ID: "opaque-folder-id", Title: "Reference folder",
+		Source: "compiled-source", ClipboardText: "@folder-copy",
+	}
+	a.insertComposerReference(ref)
+	a.insertComposerDraftText(" ")
+	if !a.flushDraft() {
+		t.Fatal(a.notice)
+	}
+	reopened, err := workspace.Open(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := &desktop{store: reopened, runtimes: map[string]*projectRuntime{a.project.Path: {}}}
+	restored.selectProject(a.project.Path)
+	if got := restored.composerDraftReferences(); !reflect.DeepEqual(got, []composerReference{ref}) {
+		t.Fatalf("structured reference changed after restart: %+v", got)
+	}
+	if got := restored.composerPromptText(); got != "@folder-copy " {
+		t.Fatalf("structured reference clipboard projection=%q", got)
+	}
+}
+
 func TestComposerSemanticDraftSurvivesProjectRestart(t *testing.T) {
 	root := t.TempDir()
 	statePath := filepath.Join(root, "workspace.json")

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,13 +18,41 @@ import (
 
 // sessionQueuedItem is one pending user message in the inbox projection.
 type sessionQueuedItem struct {
-	ID    string
-	Text  string
-	RPCID string
+	ID         string
+	Text       string
+	RPCID      string
+	SourceKind string
+	Pending    bool // local submission or steer, awaiting the Host projection
+	NonText    bool
 	// Images and Files count attachment blocks; the dock shows their count
 	// instead of loading thumbnails, which need the session attachment reader.
 	Images, Files int
 	Names         []string
+	Attachments   []attachmentRecord
+}
+
+func (item sessionQueuedItem) matches(id, rpcID string) bool {
+	return id != "" && item.ID == id || rpcID != "" && item.RPCID == rpcID
+}
+
+func queueContains(rows []sessionQueuedItem, id, rpcID string) bool {
+	return slices.ContainsFunc(rows, func(row sessionQueuedItem) bool { return row.matches(id, rpcID) })
+}
+
+func (item sessionQueuedItem) preview(c *ui.Context) string {
+	if item.Text != "" {
+		return item.Text
+	}
+	if len(item.Names) != 0 {
+		return strings.Join(item.Names, "、")
+	}
+	return officialText(c, "排队消息图片")
+}
+
+// Host edits replace the whole message and accept only text. Even an
+// unfamiliar block must survive, so only plain-text messages can be edited.
+func (item sessionQueuedItem) editable() bool {
+	return item.Text != "" && !item.NonText && item.Images == 0 && item.Files == 0
 }
 
 // sessionInbox is the decoded inbox projection. The dock reads next-turn only,
@@ -39,16 +68,10 @@ type sessionInboxWire struct {
 }
 
 type sessionQueuedWire struct {
-	ID      string `json:"id"`
-	Content []struct {
-		Type       string `json:"type"`
-		Text       string `json:"text"`
-		Attachment *struct {
-			Name  string `json:"name"`
-			Bytes int64  `json:"bytes"`
-		} `json:"attachment"`
-	} `json:"content"`
-	Source struct {
+	ID      string         `json:"id"`
+	RPCID   string         `json:"rpcId"`
+	Content []contentBlock `json:"content"`
+	Source  struct {
 		Kind  string `json:"kind"`
 		RPCID string `json:"rpcId"`
 	} `json:"source"`
@@ -73,21 +96,29 @@ func decodeSessionInbox(raw json.RawMessage) (*sessionInbox, bool) {
 }
 
 func queuedItemFromWire(row sessionQueuedWire) sessionQueuedItem {
-	item := sessionQueuedItem{ID: row.ID, RPCID: row.Source.RPCID}
+	item := sessionQueuedItem{ID: row.ID, RPCID: row.Source.RPCID, SourceKind: row.Source.Kind}
+	if item.RPCID == "" {
+		item.RPCID = row.RPCID
+	}
 	var text strings.Builder
 	for _, block := range row.Content {
+		if block.Type != "text" {
+			item.NonText = true
+		}
 		switch block.Type {
 		case "text":
 			text.WriteString(block.Text)
-		case "image":
-			item.Images++
-			if block.Attachment != nil && block.Attachment.Name != "" {
+		case "image", "file":
+			if block.Type == "image" {
+				item.Images++
+			} else {
+				item.Files++
+			}
+			if block.Attachment.Name != "" {
 				item.Names = append(item.Names, block.Attachment.Name)
 			}
-		case "file":
-			item.Files++
-			if block.Attachment != nil {
-				item.Names = append(item.Names, block.Attachment.Name)
+			if att, ok := block.attachment(nil); ok {
+				item.Attachments = append(item.Attachments, att)
 			}
 		}
 	}
@@ -95,25 +126,144 @@ func queuedItemFromWire(row sessionQueuedWire) sessionQueuedItem {
 	return item
 }
 
-// queueDock is conversation.input.dock: the pending queue strip above the
-// composer card. An empty queue renders nothing.
-func (a *desktop) queueDock(c *ui.Context) {
-	inbox := a.sessionMeta.Inbox
-	if inbox == nil || len(inbox.NextTurn) == 0 {
+// A durable user/message can arrive before the queue removal projection.
+// Remove that occurrence only. Another client may have queued the same text.
+func (m *sessionMeta) retireDeliveredQueueItem(data json.RawMessage) {
+	if m.Inbox == nil || len(m.Inbox.NextTurn)+len(m.Inbox.NextStep) == 0 {
 		return
 	}
-	rows := inbox.NextTurn
-	root := ui.Column(c).Key("queue-dock").FillWidth().Padding(0, 16)
+	var message inboxIdentity
+	if json.Unmarshal(data, &message) != nil || message.Source.Kind != "user" {
+		return
+	}
+	delivered := func(item sessionQueuedItem) bool { return item.matches(message.ID, message.Source.RPCID) }
+	next := *m.Inbox
+	if i := slices.IndexFunc(next.NextTurn, delivered); i >= 0 {
+		next.NextTurn = slices.Delete(slices.Clone(next.NextTurn), i, i+1)
+	} else if i := slices.IndexFunc(next.NextStep, delivered); i >= 0 {
+		next.NextStep = slices.Delete(slices.Clone(next.NextStep), i, i+1)
+	} else {
+		return
+	}
+	m.Inbox = &next
+}
+
+func (t *transcript) forgetSteer(id, rpcID string) bool {
+	for i, item := range t.steering {
+		if item.matches(id, rpcID) {
+			t.steering = slices.Delete(t.steering, i, i+1)
+			return true
+		}
+	}
+	return false
+}
+
+func (t *transcript) admitQueuedEchoes(previous, inbox *sessionInbox) {
+	// A steer removes the next-turn item before inserting it into next-step.
+	// Keep the click visible across that gap. An aborted turn can requeue it.
+	t.steering = slices.DeleteFunc(t.steering, func(item sessionQueuedItem) bool {
+		if queueContains(inbox.NextStep, item.ID, item.RPCID) {
+			return true
+		}
+		return queueContains(inbox.NextTurn, item.ID, item.RPCID) &&
+			(previous == nil || !queueContains(previous.NextTurn, item.ID, item.RPCID))
+	})
+	for i := len(t.echoes) - 1; i >= 0; i-- {
+		echo := t.echoes[i]
+		if index, ok := t.index[echo.id]; !ok || t.rows[index].Kind != "queued" {
+			continue
+		}
+		if queueContains(inbox.NextTurn, "", echo.rpcID) || queueContains(inbox.NextStep, "", echo.rpcID) {
+			t.dropEcho(echo.id)
+		}
+	}
+}
+
+// ChatFlow shows pending user steers after the live step. Keep them separate
+// from the transcript so a streaming answer can still update its tail in place.
+func (a *desktop) pendingSteering() []sessionQueuedItem {
+	t := &a.transcript
+	inbox := a.sessionMeta.Inbox
+	if inbox == nil || len(inbox.NextStep) == 0 {
+		return t.steering
+	}
+	var rows []sessionQueuedItem
+	for _, item := range inbox.NextStep {
+		// A direct composer steer already has a visible submission echo.
+		if item.SourceKind != "user" || slices.ContainsFunc(t.echoes, func(e transcriptEcho) bool {
+			return item.matches("", e.rpcID)
+		}) {
+			continue
+		}
+		rows = append(rows, item)
+	}
+	return append(rows, t.steering...)
+}
+
+// The Host owns ordering and mutations. Until it publishes the occurrence,
+// show the submission in the dock, with no editable Host ID.
+func (a *desktop) queueDockRows() []sessionQueuedItem {
+	var rows []sessionQueuedItem
+	if inbox := a.sessionMeta.Inbox; inbox != nil {
+		rows = inbox.NextTurn
+		rows = rows[:len(rows):len(rows)]
+	}
+	t := &a.transcript
+	if len(t.steering) != 0 && len(rows) != 0 {
+		rows = slices.DeleteFunc(slices.Clone(rows), func(row sessionQueuedItem) bool {
+			return queueContains(t.steering, row.ID, row.RPCID)
+		})
+	}
+	for _, echo := range t.echoes {
+		i, ok := t.index[echo.id]
+		if !ok {
+			continue
+		}
+		if t.rows[i].Kind != "queued" {
+			// An idle send can briefly pass through next-turn too.
+			for j, row := range rows {
+				if row.RPCID == echo.rpcID {
+					rows = slices.Delete(slices.Clone(rows), j, j+1)
+					break
+				}
+			}
+			continue
+		}
+		item := sessionQueuedItem{ID: echo.id, RPCID: echo.rpcID, Text: echo.text, Pending: true}
+		for _, att := range t.rows[i].Attachments {
+			item.Files++
+			item.Names = append(item.Names, att.Name)
+		}
+		rows = append(rows, item)
+	}
+	return rows
+}
+
+func (a *desktop) queueDock(c *ui.Context) {
+	rows := a.queueDockRows()
+	if len(rows) == 0 {
+		return
+	}
+	root := ui.Column(c).Key("queue-dock/"+a.sessionID).FillWidth().Padding(0, 16)
 	state := ui.Local(root, "queue-dock", func() queueDockState {
 		return queueDockState{EditingID: ""}
 	})
 	if state == nil {
 		return
 	}
-	if len(rows) == 1 {
-		state.Expanded = true
+	mutable := a.client != nil && a.sessionID != "" && !a.readOnlySession && a.canManageQueue()
+	if state.EditingID != "" {
+		valid := false
+		for _, item := range rows {
+			if item.ID == state.EditingID && mutable && item.editable() {
+				valid = true
+				break
+			}
+		}
+		if !valid {
+			state.EditingID, state.EditText = "", ""
+		}
 	}
-	mutable := a.client != nil && a.sessionID != ""
 	interacting := state.EditingID != "" || state.Busy != ""
 	expanded := len(rows) == 1 || state.Expanded || interacting
 
@@ -142,54 +292,91 @@ func (a *desktop) queueDock(c *ui.Context) {
 			if !expanded {
 				return
 			}
-			for _, row := range rows {
-				item := row
-				ui.Row(c).Key("queue-row-"+item.ID).FillWidth().MinHeight(36).Padding(4, 5, 4, 12).
-					Gap(10).AlignItems(ui.Center).BorderWidth(.5, 0, 0, 0).BorderColor(c.Theme().Border).Children(func() {
-					if len(rows) == 1 {
-						glyph(c, "queue-outline-regular", 14).TextColor(c.Theme().TextMuted)
+			limit := max(float32(44), min(float32(200), c.Root().Bounds().H/4))
+			ui.Scroll(c).FillWidth().MaxHeight(limit).Children(func() {
+				ui.Column(c).FillWidth().Children(func() {
+					for _, item := range rows {
+						a.queueDockRow(c, state, item, len(rows) == 1, mutable && !item.Pending)
 					}
-					if state.EditingID == item.ID {
-						ui.TextInput(c, &state.EditText).Label(officialText(c, "编辑排队消息")).
-							FillWidth().Height(32).Grow(1).MinWidth(0)
-						actionButton(c, "check-outline-regular", officialText(c, "保存排队消息"), false, func() {
-							if strings.TrimSpace(state.EditText) == "" {
-								return
-							}
-							a.updateQueuedItem(state, item.ID, map[string]any{
-								"kind":    "edit",
-								"content": []any{map[string]any{"type": "text", "text": state.EditText}},
-							}, officialText(c, "保存排队消息"))
-						})
-						actionButton(c, "close-outline-regular", officialText(c, "取消编辑"), false, func() {
-							state.EditingID, state.EditText = "", ""
-						})
-						return
-					}
-					if attachments := item.Images + item.Files; attachments > 0 {
-						glyph(c, "paperclip-outline-regular", 14).TextColor(c.Theme().TextMuted)
-						appText(c, strconv.Itoa(attachments)).FontSize(12).TextColor(c.Theme().TextMuted).Shrink(0)
-					}
-					preview := item.Text
-					if preview == "" {
-						preview = officialText(c, "排队消息图片")
-					}
-					appText(c, preview).FontSize(13).FixedLineHeight(24).TextColor(labelSecondary).
-						Grow(1).MinWidth(0).SingleLine()
-					if !mutable {
-						return
-					}
-					actionButton(c, "edit-outline-regular", officialText(c, "编辑排队消息"), item.Text == "", func() {
-						state.EditingID, state.EditText = item.ID, item.Text
-					})
-					actionButton(c, "trash-outline-regular", officialText(c, "删除排队消息"), false, func() {
-						a.updateQueuedItem(state, item.ID, map[string]any{"kind": "remove"}, officialText(c, "删除排队消息"))
-					})
-					running := a.running[a.sessionID]
-					actionButton(c, "send-outline-regular", officialText(c, "插话发送"), !running, func() {
-						a.updateQueuedItem(state, item.ID, map[string]any{"kind": "steer"}, officialText(c, "插话发送失败，请重试。"))
-					})
 				})
+			})
+		})
+	})
+}
+
+func (a *desktop) queueDockRow(c *ui.Context, state *queueDockState, item sessionQueuedItem, single, mutable bool) {
+	row := ui.Row(c).Key("queue-row-"+item.ID).FillWidth().MinHeight(36).Padding(4, 5, 4, 12).
+		Gap(10).AlignItems(ui.Center)
+	if !single {
+		row.BorderWidth(.5, 0, 0, 0).BorderColor(c.Theme().Border)
+	}
+	row.Children(func() {
+		if single {
+			glyph(c, "queue-outline-regular", 14).TextColor(c.Theme().TextMuted)
+		}
+		if state.EditingID == item.ID {
+			ui.TextInput(c, &state.EditText).Label(officialText(c, "编辑排队消息")).
+				FillWidth().Height(32).Grow(1).MinWidth(0).Disabled(state.Busy != "")
+			actionButton(c, "check-outline-regular", officialText(c, "保存排队消息"), state.Busy != "" || strings.TrimSpace(state.EditText) == "", func() {
+				if !item.editable() || state.Busy != "" || strings.TrimSpace(state.EditText) == "" {
+					return
+				}
+				editingID, editText := state.EditingID, state.EditText
+				a.updateQueuedItem(state, item, map[string]any{
+					"kind":    "edit",
+					"content": []any{map[string]any{"type": "text", "text": state.EditText}},
+				}, officialText(c, "保存排队消息"), editingID, editText, func() {
+					a.transcript.editEcho(item.RPCID, editText)
+				})
+			})
+			actionButton(c, "close-outline-regular", officialText(c, "取消编辑"), state.Busy != "", func() {
+				if state.Busy == "" {
+					state.EditingID, state.EditText = "", ""
+				}
+			})
+			return
+		}
+		if attachments := item.Images + item.Files; attachments > 0 {
+			glyph(c, "paperclip-outline-regular", 14).TextColor(c.Theme().TextMuted)
+			appText(c, strconv.Itoa(attachments)).FontSize(12).TextColor(c.Theme().TextMuted).Shrink(0)
+		}
+		preview := item.preview(c)
+		var reason string
+		if mutable && !item.editable() {
+			reason = localizedText(c, "仅支持编辑纯文字消息", "Only plain text messages can be edited.")
+		}
+		ui.Column(c).Grow(1).MinWidth(0).Children(func() {
+			appText(c, preview).FontSize(13).FixedLineHeight(24).TextColor(labelSecondary).FillWidth().SingleLine()
+			if reason != "" {
+				small(c, reason).FontSize(12).FixedLineHeight(18).TextColor(c.Theme().TextMuted).FillWidth()
+			}
+		})
+		if item.Pending {
+			small(c, localizedText(c, "发送中…", "Sending…")).TextColor(c.Theme().TextMuted).Shrink(0)
+			return
+		}
+		if !mutable {
+			return
+		}
+		edit := actionButton(c, "edit-outline-regular", officialText(c, "编辑排队消息"), !item.editable() || state.Busy != "", func() {
+			if state.Busy != "" {
+				return
+			}
+			state.EditingID, state.EditText = item.ID, item.Text
+		})
+		if reason != "" {
+			edit.Description(reason)
+		}
+		actionButton(c, "trash-outline-regular", officialText(c, "删除排队消息"), state.Busy != "", func() {
+			a.updateQueuedItem(state, item, map[string]any{"kind": "remove"}, officialText(c, "删除排队消息"), "", "", func() {
+				a.transcript.dropQueuedEcho(item.RPCID)
+			})
+		})
+		running := a.running[a.sessionID]
+		actionButton(c, "send-outline-regular", officialText(c, "插话发送"), !running || state.Busy != "", func() {
+			if state.Busy == "" {
+				a.updateQueuedItem(state, item, map[string]any{"kind": "steer"}, officialText(c, "插话发送失败，请重试。"), "", "", nil)
+				c.Invalidate()
 			}
 		})
 	})
@@ -202,33 +389,52 @@ type queueDockState struct {
 	Busy      string
 }
 
-// updateQueuedItem sends one official QueueAction and clears the transient
-// state only after the Host accepts it.
-func (a *desktop) updateQueuedItem(state *queueDockState, id string, action map[string]any, failure string) {
-	client, session := a.client, a.sessionID
-	if client == nil || session == "" || state.Busy != "" {
+func clearQueueEditIfUnchanged(state *queueDockState, editingID, editText string) {
+	if state != nil && state.EditingID == editingID && state.EditText == editText {
+		state.EditingID, state.EditText = "", ""
+	}
+}
+
+// Only move the row visually. The original queued occurrence is steered by
+// one QueueAction and must never be resubmitted as a second prompt.
+func (a *desktop) updateQueuedItem(state *queueDockState, item sessionQueuedItem, action map[string]any, failure, editingID, editText string, onSuccess func()) {
+	client, session, path := a.client, a.sessionID, a.project.Path
+	if client == nil || session == "" || item.ID == "" || state.Busy != "" {
 		return
 	}
-	state.Busy = id
+	steer := action["kind"] == "steer"
+	if steer {
+		a.transcript.ensureInitialized()
+		item.Pending = true
+		a.transcript.steering = append(a.transcript.steering, item)
+		a.timeline.ScrollToEnd()
+	}
+	state.Busy = item.ID
 	go func() {
 		ctx, cancel := context.WithTimeout(a.appContext(), 15*time.Second)
 		defer cancel()
-		err := client.UpdateQueue(ctx, session, id, action)
-		if a.window == nil {
-			return
-		}
-		a.window.Update(func() {
+		err := client.UpdateQueue(ctx, session, item.ID, action)
+		a.updateRuntimeUI(func() {
 			state.Busy = ""
-			if err == nil {
-				state.EditingID, state.EditText = "", ""
+			if a.client != client || a.sessionID != session || a.project.Path != path {
 				return
+			}
+			if err == nil {
+				if onSuccess != nil {
+					onSuccess()
+				}
+				clearQueueEditIfUnchanged(state, editingID, editText)
+				return
+			}
+			if steer && !a.transcript.forgetSteer(item.ID, item.RPCID) {
+				return // Already admitted or delivered before a late failure.
 			}
 			a.notice = failure + "：" + err.Error()
 		})
 	}()
 }
 
-func actionButton(c *ui.Context, icon, label string, disabled bool, action func()) {
+func actionButton(c *ui.Context, icon, label string, disabled bool, action func()) ui.Element {
 	button := ui.ButtonBase(c).Size(28, 28).Center().Shrink(0).Radius(14).
 		Label(label).Tooltip(label).Cursor(ui.CursorPointer).TextColor(labelCaption).Disabled(disabled)
 	if !disabled && button.Hovered() {
@@ -238,4 +444,5 @@ func actionButton(c *ui.Context, icon, label string, disabled bool, action func(
 	if button.Clicked() && !disabled {
 		action()
 	}
+	return button
 }

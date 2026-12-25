@@ -26,6 +26,14 @@ func (p *browserHostTestPage) URL() string {
 	return p.loads[len(p.loads)-1]
 }
 
+// FindInPage and the zoom controls are UI-only in these tests: navigation is
+// what the host cases assert.
+func (*browserHostTestPage) FindInPage(string, mygo.FindOptions) (mygo.FindResult, error) {
+	return mygo.FindResult{}, nil
+}
+func (*browserHostTestPage) StopFindInPage()       {}
+func (*browserHostTestPage) SetZoomFactor(float64) {}
+
 func browserHostTestState(t *testing.T, a *desktop) *browserPanelState {
 	t.Helper()
 	for _, tab := range a.rightbarPanelOwner().tabs {

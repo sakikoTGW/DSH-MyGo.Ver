@@ -35,7 +35,7 @@ func TestComposerReferenceInsertShowsChipAndKeepsDraftText(t *testing.T) {
 				if got, want := run.Attributes.Attachment.Name, "子任务 A"; got != want {
 					t.Fatalf("chip name = %q, want %q", got, want)
 				}
-				if got, want := run.Attributes.Attachment.URL, "dsh-session:session-child"; got != want {
+				if got, want := run.Attributes.Attachment.URL, "dsh-session:InNlc3Npb24tY2hpbGQi"; got != want {
 					t.Fatalf("chip URL = %q, want %q", got, want)
 				}
 			}
@@ -56,7 +56,7 @@ func TestComposerReferenceInsertShowsChipAndKeepsDraftText(t *testing.T) {
 func TestComposerReferenceSendSerializesCanonicalMention(t *testing.T) {
 	a := newComposerChipFixture(t)
 	a.insertComposerDraftText("请看看")
-	if got, want := a.composerPromptText(), "@[子任务 A](dsh-session:session-child) 请看看"; got != want {
+	if got, want := a.composerPromptText(), "@[子任务 A](dsh-session:InNlc3Npb24tY2hpbGQi) 请看看"; got != want {
 		t.Fatalf("prompt = %q, want %q", got, want)
 	}
 	// PlainText is what a naive send would carry: it drops the atom, which is
@@ -106,7 +106,7 @@ func TestComposerReferenceLeavesPlainTextAlone(t *testing.T) {
 	if refs := a.composerDraftReferences(); len(refs) != 1 {
 		t.Fatalf("typing changed the reference count to %d", len(refs))
 	}
-	if got, want := a.composerPromptText(), "@[子任务 A](dsh-session:session-child) 接着写"; got != want {
+	if got, want := a.composerPromptText(), "@[子任务 A](dsh-session:InNlc3Npb24tY2hpbGQi) 接着写"; got != want {
 		t.Fatalf("prompt = %q, want %q", got, want)
 	}
 }
@@ -131,7 +131,7 @@ func TestComposerReferenceClearAfterSendDoesNotHang(t *testing.T) {
 // TestComposerReferenceMentionFallsBackToID pins the official displayTitle ??
 // label fallback for a session without a title.
 func TestComposerReferenceMentionFallsBackToID(t *testing.T) {
-	if got, want := composerReferenceMention(composerReference{Kind: composerReferenceSession, ID: "session-x"}), "@[session-x](dsh-session:session-x)"; got != want {
+	if got, want := composerReferenceMention(composerReference{Kind: composerReferenceSession, ID: "session-x"}), "@[session-x](dsh-session:InNlc3Npb24teCI)"; got != want {
 		t.Fatalf("mention = %q, want %q", got, want)
 	}
 }

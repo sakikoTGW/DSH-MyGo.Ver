@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"dsh-mygo/internal/plugins/kernel/slots"
 	"dsh-mygo/internal/plugins/nativeplugin"
+	"dsh-mygo/internal/plugins/shared/slots"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -95,7 +95,7 @@ func TestNativePluginsLoadAndRender(t *testing.T) {
 	// provides it; the session-log fixture picks its own copy by locale.
 	a.settings.locale = "zh-CN"
 	started := time.Now()
-	runtimes, failures, dirs, err := loadNativePluginsIn(stateDir, a.nativePluginHostServices())
+	runtimes, failures, index, err := loadNativePluginsIn(stateDir, a.nativePluginHostServices())
 	if err != nil {
 		t.Fatalf("loadNativePluginsIn: %v", err)
 	}
@@ -109,12 +109,12 @@ func TestNativePluginsLoadAndRender(t *testing.T) {
 		t.Fatal("the broken plugin's failure carries no message")
 	}
 	for _, runtime := range runtimes {
-		if dirs[runtime] == "" {
+		if index.Dirs[runtime] == "" {
 			t.Fatalf("%s has no directory to reload from", runtime.PluginName())
 		}
 	}
 
-	a.adoptNativePlugins(runtimes, failures, dirs, nil, time.Since(started))
+	a.adoptNativePlugins(runtimes, failures, index, nil, time.Since(started))
 	if !a.nativePlugins.Loaded || a.nativePlugins.Loading {
 		t.Fatalf("adopt left loading=%v loaded=%v", a.nativePlugins.Loading, a.nativePlugins.Loaded)
 	}
@@ -212,7 +212,7 @@ func TestNativePluginsLoadAndRender(t *testing.T) {
 	page := nativePluginTestView(a, 1090, 790)
 	page.Frame()
 	texts := strings.Join(page.Texts(), "\n")
-	for _, want := range []string{"原生插件", "已加载 2", "加载失败 1", "settings.general.item", "shell.overlay", "已加载", "加载失败"} {
+	for _, want := range []string{"已安装插件", "加载失败"} {
 		if !page.HasText(want) {
 			t.Fatalf("plugin page does not show %q; page text:\n%s", want, texts)
 		}
@@ -244,31 +244,56 @@ func TestNativePluginsLoadAndRender(t *testing.T) {
 	if page.HasText("@deepseek-ai/dsh-client-ui-settings-session-log") {
 		t.Fatalf("plugin page still shows the full package name; page text:\n%s", texts)
 	}
-	if !page.HasText("重新加载") {
-		t.Fatalf("plugin card has no reload control; page text:\n%s", texts)
+	if page.HasText("重新加载") || page.HasText("settings.general.item") || page.HasText("shell.overlay") {
+		t.Fatalf("collapsed plugin cards leaked maintenance details; page text:\n%s", texts)
 	}
 
 	// Expanding the failure card shows the loader's error, which is what the
 	// reader needs to fix the plugin.
-	if !a.nativePlugins.Expanded["failure:"+broken+":broken-native-plugin"] {
-		if err := page.Click(nativePluginCardLabel("broken-native-plugin", false)); err != nil {
-			t.Fatalf("click the failure card: %v", err)
-		}
-		page.Frame()
+	const brokenEntry = "原生插件 broken-native-plugin, 加载失败"
+	if err := page.Click(brokenEntry); err != nil {
+		t.Fatalf("click the failure card: %v", err)
 	}
+	page.Frame()
 	if !page.HasText("目录") || !page.HasText("错误") {
 		t.Fatalf("expanded failure card does not show its details; page text:\n%s", strings.Join(page.Texts(), "\n"))
 	}
 
-	// Expanding a loaded card shows its (empty) problem report, so the reader
-	// learns there is nothing to fix rather than finding no panel at all.
-	name := a.nativePlugins.Runtimes[0].PluginName()
-	if err := page.Click(nativePluginCardLabel(name, true)); err != nil {
-		t.Fatalf("click %s: %v", name, err)
+	// Restore the list before opening each loaded plugin: diagnostics and reload
+	// are details of the owning row, not controls competing with its summary.
+	if err := page.Click(brokenEntry); err != nil {
+		t.Fatal(err)
 	}
 	page.Frame()
-	if !page.HasText("没有报告问题") && !page.HasText("缺失图标") && !page.HasText("部分实现的组件") {
-		t.Fatalf("expanded %s card shows no detail body; page text:\n%s", name, strings.Join(page.Texts(), "\n"))
+	for _, runtime := range a.nativePlugins.Runtimes {
+		name := runtime.PluginName()
+		switchLabel := "启用 " + nativePluginDisplayTitle(runtime)
+		if sw, ok := page.AccessByRole(ui.RoleSwitch, switchLabel); !ok || !sw.Checked || sw.Disabled {
+			t.Fatalf("active runtime switch %q missing: %v", switchLabel, page.Texts())
+		}
+		before := runtime.Renders()
+		if err := page.Click("查看 " + nativePluginDisplayTitle(runtime)); err != nil {
+			t.Fatalf("open %s: %v", name, err)
+		}
+		page.Frame()
+		if runtime.Renders() <= before {
+			t.Fatalf("details did not render the registered settings for %s", name)
+		}
+		for _, slot := range runtime.SlotNames() {
+			if !page.HasText(slot) {
+				t.Fatalf("expanded %s omitted extension %q; text:\n%s", name, slot, strings.Join(page.Texts(), "\n"))
+			}
+		}
+		if !page.HasText(nativePluginReloadLabel(nativePluginDisplayTitle(runtime))) {
+			t.Fatalf("expanded %s has no reload control", name)
+		}
+		if !page.HasText("没有报告问题") && !page.HasText("缺失图标") && !page.HasText("部分实现的组件") {
+			t.Fatalf("expanded %s card shows no detail body; page text:\n%s", name, strings.Join(page.Texts(), "\n"))
+		}
+		if err := page.Click("返回插件"); err != nil {
+			t.Fatalf("return from %s detail: %v", name, err)
+		}
+		page.Frame()
 	}
 }
 
@@ -307,14 +332,14 @@ func TestNativePluginSettingsNavShortLabelAndHit(t *testing.T) {
 	bindNativePluginPrimitives()
 	a := nativePluginDialogDesktop(t)
 	a.stateDir = stateDir
-	runtimes, failures, dirs, err := loadNativePluginsIn(stateDir, a.nativePluginHostServices())
+	runtimes, failures, index, err := loadNativePluginsIn(stateDir, a.nativePluginHostServices())
 	if err != nil {
 		t.Fatalf("loadNativePluginsIn: %v", err)
 	}
 	if len(failures) != 0 {
 		t.Fatalf("loading the two fixtures failed: %v", failures)
 	}
-	a.adoptNativePlugins(runtimes, failures, dirs, nil, time.Since(time.Now()))
+	a.adoptNativePlugins(runtimes, failures, index, nil, time.Since(time.Now()))
 	t.Cleanup(func() { a.closeNativePlugins() })
 
 	// The navigation label is whatever the kernel section carries as its Title;
@@ -378,14 +403,14 @@ func TestNativePluginReloadCard(t *testing.T) {
 	bindNativePluginPrimitives()
 	a := nativePluginPageTestDesktop()
 	a.stateDir = stateDir
-	runtimes, failures, dirs, err := loadNativePluginsIn(stateDir, a.nativePluginHostServices())
+	runtimes, failures, index, err := loadNativePluginsIn(stateDir, a.nativePluginHostServices())
 	if err != nil {
 		t.Fatalf("loadNativePluginsIn: %v", err)
 	}
 	if len(runtimes) != 1 || len(failures) != 0 {
 		t.Fatalf("runtimes=%d failures=%d, want the one fixture", len(runtimes), len(failures))
 	}
-	a.adoptNativePlugins(runtimes, failures, dirs, nil, 0)
+	a.adoptNativePlugins(runtimes, failures, index, nil, 0)
 	t.Cleanup(func() { a.closeNativePlugins() })
 	runtime := a.nativePlugins.Runtimes[0]
 	oldName := runtime.PluginName()
@@ -399,8 +424,15 @@ func TestNativePluginReloadCard(t *testing.T) {
 	if oldTitle != "settings-session-log" {
 		t.Fatalf("the card title is %q, want the runtime title settings-session-log", oldTitle)
 	}
+	if page.HasText(nativePluginReloadLabel(oldTitle)) {
+		t.Fatal("a collapsed plugin exposes its maintenance action")
+	}
+	if err := page.Click("查看 " + oldTitle); err != nil {
+		t.Fatalf("open plugin maintenance: %v", err)
+	}
+	page.Frame()
 	if !page.HasText(nativePluginReloadLabel(oldTitle)) {
-		t.Fatalf("the loaded card has no reload control; texts:\n%s", strings.Join(page.Texts(), "\n"))
+		t.Fatalf("the expanded card has no reload control; texts:\n%s", strings.Join(page.Texts(), "\n"))
 	}
 
 	// A reload reads the directory again: rename the package in its IR and the
@@ -436,16 +468,13 @@ func TestNativePluginReloadCard(t *testing.T) {
 	if len(a.nativePlugins.ReloadErrors) != 0 {
 		t.Fatalf("a successful reload reported an error: %v", a.nativePlugins.ReloadErrors)
 	}
-	if a.nativePlugins.Expanded["runtime:"+oldName] {
-		t.Fatal("pressing reload also expanded the card")
-	}
 	page.Frame()
 	newTitle := nativePluginDisplayTitle(runtime)
 	if newTitle != "settings-session-log-reloaded" {
 		t.Fatalf("the card title after reload is %q, want the reloaded package tail", newTitle)
 	}
-	if !page.HasText(newTitle) {
-		t.Fatalf("the card did not refresh after reload; texts:\n%s", strings.Join(page.Texts(), "\n"))
+	if !page.HasText("返回插件") || !page.HasText(newTitle) || !page.HasText(nativePluginReloadLabel(newTitle)) {
+		t.Fatalf("renamed runtime did not remain in its refreshed detail view; texts:\n%s", strings.Join(page.Texts(), "\n"))
 	}
 	newID := newName + ":settings.general.item"
 	if !settingsSectionRegistered(newID) {
@@ -513,18 +542,23 @@ func TestNativePluginReloadCard(t *testing.T) {
 func TestNativePluginStartupWithoutInstall(t *testing.T) {
 	stateDir := t.TempDir()
 	a := nativePluginPageTestDesktop()
-	runtimes, failures, dirs, err := loadNativePluginsIn(stateDir, a.nativePluginHostServices())
+	runtimes, failures, index, err := loadNativePluginsIn(stateDir, a.nativePluginHostServices())
 	if err != nil {
 		t.Fatalf("loadNativePluginsIn: %v", err)
 	}
-	if len(runtimes) != 0 || len(failures) != 0 || len(dirs) != 0 {
-		t.Fatalf("runtimes=%d failures=%d dirs=%d, want none of them", len(runtimes), len(failures), len(dirs))
+	if len(runtimes) != 0 || len(failures) != 0 || len(index.Dirs) != 0 {
+		t.Fatalf("runtimes=%d failures=%d dirs=%d, want none of them", len(runtimes), len(failures), len(index.Dirs))
 	}
-	a.adoptNativePlugins(runtimes, failures, dirs, nil, 0)
+	a.adoptNativePlugins(runtimes, failures, index, nil, 0)
 	page := nativePluginTestView(a, 900, 600)
 	page.Frame()
-	if !page.HasText("原生插件") || !page.HasText("还没有安装原生插件") {
-		t.Fatalf("empty plugin page does not explain itself; text:\n%s", strings.Join(page.Texts(), "\n"))
+	if page.HasText("MyGo 插件") || page.HasText("已安装插件") || page.HasText("还没有安装原生插件") {
+		t.Fatalf("empty native directory rendered an empty section or placeholder; text:\n%s", strings.Join(page.Texts(), "\n"))
+	}
+	for _, forbidden := range []string{"GenUI", "DSH-MyGo", "内置", "@changfenhuang/dsh-genui"} {
+		if page.HasText(forbidden) {
+			t.Fatalf("empty native directory listed %q although the loader loaded nothing; text:\n%s", forbidden, strings.Join(page.Texts(), "\n"))
+		}
 	}
 }
 

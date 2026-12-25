@@ -155,9 +155,30 @@ func (a *desktop) trajectoryRequestInspector(c *ui.Context, state *trajectoryVie
 	trajectoryDetailField(c, officialText(c, "状态"), request.status)
 	trajectoryDetailField(c, officialStreamText(c, "轮次/步骤", "Turn/Step"), fmt.Sprintf("T%d · S%d", request.turn, request.step))
 	a.trajectoryTimestampField(c, state, officialStreamText(c, "开始", "Started"), request.started, true)
+	if duration, ok := trajectoryRequestElapsed(request.started, request.completed); ok {
+		trajectoryDetailField(c, officialText(c, "时长"), durationCompact(float64(duration)))
+	} else {
+		trajectoryDetailField(c, officialText(c, "时长"), officialText(c, "不可用"))
+	}
 	if request.completed > 0 {
 		a.trajectoryTimestampField(c, state, officialStreamText(c, "结束", "Completed"), request.completed, true)
-		trajectoryDetailField(c, officialText(c, "时长"), durationCompact(float64(max(int64(0), request.completed-request.started))))
+	}
+	trajectoryDetailField(c, officialStreamText(c, "重试次数", "Retries"), strconv.Itoa(request.retryCount))
+	if request.retryLimit > 0 {
+		trajectoryDetailField(c, officialStreamText(c, "重试上限", "Retry limit"), strconv.Itoa(request.retryLimit))
+	}
+	if request.retryDelayMS > 0 {
+		trajectoryDetailField(c, officialStreamText(c, "重试延迟", "Retry delay"), durationCompact(float64(request.retryDelayMS)))
+	}
+	if request.lastError != "" {
+		trajectoryDetailField(c, officialStreamText(c, "最后错误", "Last error"), request.lastError)
+	}
+	horizontalRule(c)
+	trajectorySectionLabel(c, officialStreamText(c, "请求用量", "Request usage"))
+	if total, ok := trajectoryRequestTokenTotal(request.usage); ok {
+		trajectoryDetailField(c, "Token", exactTokens(total)+" tok")
+	} else {
+		trajectoryDetailField(c, "Token", officialText(c, "不可用"))
 	}
 	horizontalRule(c)
 	trajectorySectionLabel(c, officialStreamText(c, "请求头", "Request header"))

@@ -5,7 +5,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
-	"dsh-mygo/internal/plugins/nativeplugin/primitives"
+	"dsh-mygo/internal/plugins/shared/primitives"
 )
 
 // PlanReviewProps is everything the plan-review takeover renders

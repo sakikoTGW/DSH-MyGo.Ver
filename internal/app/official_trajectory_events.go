@@ -29,6 +29,10 @@ type trajectoryRequestRecord struct {
 	key, purpose, status               string
 	seq, resultSeq, started, completed int64
 	turn, step                         int
+	retryCount, retryLimit             int
+	retryDelayMS                       int64
+	lastError                          string
+	usage                              json.RawMessage
 	prompt, previous                   json.RawMessage
 	raw                                []json.RawMessage
 }
@@ -76,7 +80,9 @@ func trajectoryRequests(events []trajectoryDurableEvent) []trajectoryRequestReco
 		result[i] = trajectoryRequestRecord{
 			number: request.Number, key: request.Key, purpose: request.Purpose, status: request.Status,
 			seq: request.Seq, resultSeq: request.ResultSeq, started: request.Started, completed: request.Completed,
-			turn: request.Turn, step: request.Step, prompt: request.Prompt, previous: request.Previous, raw: request.Raw,
+			turn: request.Turn, step: request.Step, retryCount: request.RetryCount, retryLimit: request.RetryLimit,
+			retryDelayMS: request.RetryDelayMS, lastError: request.LastError, usage: request.Usage,
+			prompt: request.Prompt, previous: request.Previous, raw: request.Raw,
 		}
 	}
 	return result
@@ -112,7 +118,7 @@ func (a *desktop) trajectorySourceEvents() []trajectoryEvent {
 	if len(durable) > 0 {
 		projected := transcript{}
 		for _, event := range durable {
-			projected.applyDurable(event.raw)
+			projected.applyDurable(trajectoryProjectionRaw(event))
 		}
 		seenIDs := map[string]bool{}
 		merged := append([]transcriptMessage{}, projected.rows...)
@@ -132,9 +138,10 @@ func (a *desktop) trajectorySourceEvents() []trajectoryEvent {
 	for _, event := range durable {
 		bySeq[event.Seq] = event
 		var data struct {
-			CallID  string `json:"callId"`
-			ID      string `json:"id"`
-			Message struct {
+			CallID    string `json:"callId"`
+			SubCallID string `json:"subCallId"`
+			ID        string `json:"id"`
+			Message   struct {
 				CallID     string `json:"callId"`
 				ToolCallID string `json:"toolCallId"`
 				Content    []struct {
@@ -144,7 +151,7 @@ func (a *desktop) trajectorySourceEvents() []trajectoryEvent {
 			} `json:"message"`
 		}
 		_ = json.Unmarshal(event.Data, &data)
-		callID := firstNonempty(data.CallID, data.ID, data.Message.CallID, data.Message.ToolCallID)
+		callID := firstNonempty(data.SubCallID, data.CallID, data.ID, data.Message.CallID, data.Message.ToolCallID)
 		if event.Type == "assistant/message" {
 			for _, block := range data.Message.Content {
 				if block.Type == "tool-call" && block.ID != "" {
@@ -159,6 +166,12 @@ func (a *desktop) trajectorySourceEvents() []trajectoryEvent {
 	result := make([]trajectoryEvent, 0, len(messages)+len(durable))
 	seen := map[int64]bool{}
 	for i, message := range messages {
+		// The system-prompt row is a chat presentation of the request header,
+		// not a durable ledger event: the ledger must not carry a row without a
+		// raw event.
+		if message.System != nil {
+			continue
+		}
 		turn, known := a.sessionMeta.turnOfMessage(message)
 		if !known {
 			turn = -1
@@ -191,11 +204,13 @@ func (a *desktop) trajectorySourceEvents() []trajectoryEvent {
 			continue
 		}
 		text := trajectoryEventMessageText(raw.Data)
-		if text == "" {
+		attachments := trajectoryDurableAttachments(raw)
+		if text == "" && len(attachments) == 0 {
 			text = string(raw.Data)
 		}
 		label := raw.Type
-		message := transcriptMessage{ID: fmt.Sprintf("durable:%d", raw.Seq), Role: "system", Kind: raw.Type, Label: label, Text: text}
+		message := transcriptMessage{ID: fmt.Sprintf("durable:%d", raw.Seq), Role: "system", Kind: raw.Type, Label: label, Text: text,
+			Attachments: attachments}
 		// A superseded message is absent from chat but still belongs to the ledger.
 		if raw.Type == "user/message" || raw.Type == "assistant/message" {
 			message.Role = strings.TrimSuffix(raw.Type, "/message")

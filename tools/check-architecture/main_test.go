@@ -24,6 +24,13 @@ func TestDependencyDirections(t *testing.T) {
 		{"internal/host/dsh/client.go", "dsh-mygo/internal/plugins/nativeplugin", true},
 		{"internal/plugins/nativeplugin/engine.go", "dsh-mygo/internal/features/plugins/recommendations", true},
 		{"internal/plugins/nativeplugin/engine.go", "dsh-mygo/internal/host/dsh", false},
+		{"internal/plugins/nativeplugin/engine.go", "dsh-mygo/internal/plugins/shared/slotsapi", false},
+		{"internal/plugins/nativeplugin/engine.go", "dsh-mygo/internal/plugins/dshclient/reacthost", true},
+		{"internal/plugins/dshclient/reacthost/engine.go", "dsh-mygo/internal/plugins/shared/primitives", false},
+		{"internal/plugins/dshclient/reacthost/engine.go", "dsh-mygo/internal/plugins/nativeplugin", true},
+		{"internal/features/genui/render.go", "dsh-mygo/internal/plugins/shared/primitives", false},
+		{"internal/features/genui/render.go", "dsh-mygo/internal/plugins/nativeplugin", true},
+		{"internal/features/genui/render.go", "dsh-mygo/internal/plugins/dshclient/reacthost", true},
 		{"internal/ui/artwork/icons.go", "dsh-mygo/assets", false},
 	} {
 		t.Run(test.source+"->"+test.target, func(t *testing.T) {
@@ -64,6 +71,37 @@ func TestScannerRejectsMisplacedFilesAndInactiveReverseImports(t *testing.T) {
 	write("internal/core/state/state_plan9.go", "//go:build plan9\n\npackage state\nimport \"dsh-mygo/internal/app\"\n")
 	if err := check(root); err == nil || !strings.Contains(err.Error(), "state_plan9.go -> dsh-mygo/internal/app") {
 		t.Fatalf("inactive reverse import escaped gate: %v", err)
+	}
+	if err := os.Remove(filepath.Join(root, "internal/core/state/state_plan9.go")); err != nil {
+		t.Fatal(err)
+	}
+	for _, directory := range []string{"internal/plugins/shared", "internal/plugins/nativeplugin", "internal/plugins/dshclient/reacthost", "internal/features/genui"} {
+		if err := os.MkdirAll(filepath.Join(root, directory), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("internal/plugins/dshclient/reacthost/bundle.go", "package reacthost\nimport _ \"dsh-mygo/internal/plugins/nativeplugin\"\n")
+	if err := check(root); err == nil || !strings.Contains(err.Error(), "DSH client adapters cannot depend on the native plugin runtime") {
+		t.Fatalf("DSH client adapter dependency escaped gate: %v", err)
+	}
+	write("internal/plugins/dshclient/reacthost/bundle.go", "package reacthost\nimport _ \"dsh-mygo/internal/plugins/shared/primitives\"\n")
+	if err := check(root); err != nil {
+		t.Fatalf("shared primitive import rejected: %v", err)
+	}
+	write("internal/features/genui/render.go", "package genui\nimport _ \"dsh-mygo/internal/plugins/nativeplugin\"\n")
+	if err := check(root); err == nil || !strings.Contains(err.Error(), "MyGo Core features cannot depend on plugin runtimes") {
+		t.Fatalf("MyGo Core feature dependency escaped gate: %v", err)
+	}
+	write("internal/features/genui/render.go", "package genui\nimport _ \"dsh-mygo/internal/plugins/shared/primitives\"\n")
+	if err := check(root); err != nil {
+		t.Fatalf("MyGo Core shared contract import rejected: %v", err)
+	}
+	write("internal/plugins/nativeplugin/engine.go", "package nativeplugin\nimport _ \"dsh-mygo/internal/plugins/dshclient/reacthost\"\n")
+	if err := check(root); err == nil || !strings.Contains(err.Error(), "the native plugin runtime cannot depend on DSH client adapters") {
+		t.Fatalf("native runtime dependency escaped gate: %v", err)
+	}
+	if err := os.Remove(filepath.Join(root, "internal/plugins/nativeplugin/engine.go")); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(root, "unreviewed", "package"), 0700); err != nil {
 		t.Fatal(err)

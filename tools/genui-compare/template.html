@@ -1,0 +1,6 @@
+<!doctype html>
+<html lang="zh-CN" data-mygo-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="dsh-design" content="web"><title>65 项实时对照 · GenUI / MyGo</title><link rel="icon" href="data:,"><link rel="stylesheet" href="tokens.css"><link rel="stylesheet" href="reference.css"><link rel="stylesheet" href="app.css"></head>
+<body><header><div class="eyebrow">DSH GENUI × MYGO</div><h1>65 项，逐项实时对照</h1><p>每行使用同一份 JSON。左侧运行官方 GenUI，右侧运行 Go 编译的 MyGo 插件，可直接操作。</p><div class="runtime"><span id="reference-status">官方渲染器：加载中</span><span id="native-status">MyGo：加载 Go 运行时</span></div><p class="note">MyGo 绘制实际控件；visual 按组件定义运行隔离 HTML 沙箱。离开视口的画布会释放，控件值保留。</p></header>
+<nav aria-label="组件筛选"><label>查找组件<input id="search" type="search" placeholder="名称或类型，例如 slider" autocomplete="off"></label><label>分组<select id="group"><option value="">全部分组</option>{{GROUPS}}</select></label><output id="visible-count">65 / 65 项</output><a href="#row-text">回到第一项</a></nav>
+<main id="catalog">{{ROWS}}</main><footer>完整清单以官方 0.17.0 协议为准：布局 10 · 展示 24 · 图表 4 · 交互 18 · 高级 7 · 社交 2。</footer>
+<script src="wasm_exec.js"></script><script src="boot.js"></script><script defer src="reference.js" onerror="document.getElementById('reference-status').textContent='官方渲染器：加载失败，请查看网络或控制台'"></script></body></html>

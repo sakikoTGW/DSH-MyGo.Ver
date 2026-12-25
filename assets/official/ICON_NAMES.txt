@@ -4,9 +4,9 @@ rightbar-guide-files
 rightbar-guide-terminal
 rightbar-guide-browser
 rightbar-guide-cube
-remotion
 agent-preset-outline-medium
 agent-preset-outline-regular
+arrow-up
 alarm-clock-outline-medium
 alarm-clock-outline-regular
 api-outline-medium
@@ -112,6 +112,8 @@ globe-outline-medium
 globe-outline-regular
 goal-outline-medium
 goal-outline-regular
+hub-outline-medium
+hub-outline-regular
 info-outline-medium
 info-outline-regular
 inspect-outline-medium

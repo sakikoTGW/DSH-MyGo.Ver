@@ -1,7 +1,7 @@
 package nativeplugin
 
 import (
-	"dsh-mygo/internal/plugins/slotsapi"
+	"dsh-mygo/internal/plugins/shared/slotsapi"
 	"fmt"
 	"github.com/dop251/goja"
 )

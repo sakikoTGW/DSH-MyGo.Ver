@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,7 +22,7 @@ func TestComposerDesktopIntakeReferencesPathsAndUploadsOnlyRasterImages(t *testi
 	}
 	stubComposerAttachments(t, nil, "r-image")
 	var uploaded []string
-	composerStageUpload = func(_ *desktop, session, path string) (composerUpload, error) {
+	composerStageUpload = func(_ context.Context, _ *dsh.Client, session, path string) (composerUpload, error) {
 		if session != "s1" {
 			t.Fatalf("upload session = %q, want s1", session)
 		}
@@ -66,7 +67,7 @@ func TestComposerDesktopIntakeRejectsInvalidLaterPathBeforeAnyMutation(t *testin
 	dir, paths := writeComposerTestFiles(t, "good.txt", "shot.png")
 	stubComposerAttachments(t, nil, "must-not-upload")
 	uploads := 0
-	composerStageUpload = func(_ *desktop, _, _ string) (composerUpload, error) {
+	composerStageUpload = func(_ context.Context, _ *dsh.Client, _, _ string) (composerUpload, error) {
 		uploads++
 		return composerUpload{ReceiptID: "must-not-upload"}, nil
 	}

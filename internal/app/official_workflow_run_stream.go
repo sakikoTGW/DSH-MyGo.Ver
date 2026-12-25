@@ -198,8 +198,15 @@ func (t *transcript) projectBridgeError(event dsh.Event) {
 	if event.Text != "" {
 		text = event.Text
 	}
+	label, code := "事件流错误", ""
+	if event.Error != nil && quotaFailure(event.Error.Code) {
+		label, code = "运行失败", event.Error.Code
+	}
+	if _, duplicate := t.lastQuotaFailure(text, code); duplicate {
+		return
+	}
 	t.upsert(transcriptMessage{
 		ID: fmt.Sprintf("bridge-error:%d", t.bridgeErrors), Role: "assistant", Kind: "error",
-		Label: "事件流错误", Text: text,
+		Label: label, Text: text, ErrorCode: code,
 	})
 }

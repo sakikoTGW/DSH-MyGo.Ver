@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -47,29 +46,28 @@ func TestCommandSDKActualModuleApplyAndModelHTTPSelection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bundle := string(bundleBytes)
-	storeStart := regexp.MustCompile(`[,;]([A-Za-z_$][A-Za-z0-9_$]*)={},([A-Za-z_$][A-Za-z0-9_$]*)=[A-Za-z_$][A-Za-z0-9_$]*=>{let [A-Za-z_$][A-Za-z0-9_$]*;const [A-Za-z_$][A-Za-z0-9_$]*=new Set`).FindStringSubmatchIndex(bundle)
-	if storeStart == nil {
-		t.Fatal("official standalone Store dependency span not found")
-	}
-	start := storeStart[0] + 1
-	endRelative := strings.Index(bundle[start:], "createSnapshotStore:")
-	if endRelative < 0 {
-		t.Fatal("Store export not found")
-	}
-	exportEnd := strings.Index(bundle[start+endRelative:], ";function ")
-	if exportEnd < 0 {
-		t.Fatal("Store export boundary missing")
-	}
-	end := start + endRelative + exportEnd + 1
-	exportName := regexp.MustCompile(`const ([A-Za-z_$][A-Za-z0-9_$]*)=Object[.]freeze[(]Object[.]defineProperty[(][{]__proto__:null,createSnapshotStore:`).FindStringSubmatch(bundle[start:end])
-	if len(exportName) != 2 {
-		t.Fatal("Store module export name missing")
-	}
-	store := "const " + bundle[start:end] + "return " + exportName[1] + ";"
+	store := installedStoreBody(t, string(bundleBytes))
 	model := read("@deepseek-ai/dsh-client-ui-model-selection/lib/client.js")
 	loader := "const installedCosmos=(()=>{" + cosmos + "})();const installedCordis=(()=>{" + cordis + "})();const installedStore=(()=>{" + store + "})();" + `globalThis.window={__ModuleLoader__:{load:function(def){globalThis.sdk=def.factory(function(name){if(name==='@deepseek-ai/cordis')return installedCordis;if(name==='@deepseek-ai/dsh-client-store')return installedStore;return {}})}}};`
-	apply := `globalThis.__np={apply:function(ctx){globalThis.ctx=ctx;globalThis.sdkScope=new installedCordis.Context();sdkScope.logger.exporter({export:function(message){ctx.log(message.name+': '+message.args.map(value=>value&&value.stack?value.stack:String(value)).join(' '))}});sdkScope.provide('locale',ctx.locale);sdkScope.provide('commandUi',ctx.commandUi);sdkScope.provide('sessions',ctx.sessions);sdkScope.provide('remote',{$on:function(name,callback){return sdkScope.on('remote/'+name,callback)},session:{modelCatalog:async()=>ctx.get('remote').call('modelCatalog',{}),selectModel:async payload=>ctx.get('remote').call('selectModel',payload)}});sdkScope.provide('remote.session',sdkScope.remote.session);sdk.apply(sdkScope);ctx.effect(()=>()=>sdkScope.dispose(),'official model module');}}`
+	apply := `globalThis.__np={apply:function(ctx){globalThis.ctx=ctx;globalThis.sdkScope=new installedCordis.Context();sdkScope.logger.exporter({export:function(message){ctx.log(message.name+': '+message.args.map(value=>value&&value.stack?value.stack:String(value)).join(' '))}});sdkScope.provide('locale',ctx.locale);sdkScope.provide('commandUi',ctx.commandUi);sdkScope.provide('sessions',ctx.sessions);
+ const remote = {
+   $on: (name, callback) => sdkScope.on('remote/'+name, callback),
+   session: {selectModel: async payload => ctx.get('remote').call('selectModel', payload)}
+ };
+ // Use exactly the namespace requested by the installed model resolver.
+ const catalog = async () => ctx.get('remote').call('modelCatalog', {});
+ if (sdk.inject.includes('remote.models')) remote.models = {catalog};
+ else remote.session.modelCatalog = catalog;
+ if (sdk.inject.includes('remote.subagents')) {
+   remote.subagents = {selectModelByUser(){ throw new Error('main session selected a subagent model') }};
+ }
+ sdkScope.provide('remote', remote);
+ for (const service of ['session', 'models', 'subagents']) {
+   if (remote[service]) sdkScope.provide('remote.' + service, remote[service]);
+ }
+ sdk.apply(sdkScope);
+ ctx.effect(()=>()=>sdkScope.dispose(),'official model module');
+ }}`
 	var mu sync.Mutex
 	var selected map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {

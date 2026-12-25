@@ -126,6 +126,7 @@ type changesSummaryEntry struct {
 	loading bool
 	loaded  bool
 	summary *dsh.ChangesSummary
+	err     string
 }
 
 // changesDiffEntry is one listed file's comparison read state and the cached
@@ -210,11 +211,6 @@ func (index *changesIndex) summaryFor(a *desktop, seq int64) *changesSummaryEntr
 		ctx, cancel := context.WithTimeout(a.appContext(), 20*time.Second)
 		defer cancel()
 		summary, err := client.ChangesSummary(ctx, sessionID, seq)
-		if err != nil {
-			// A failed read is the same "not served" state as a released
-			// Session: the reviewer shows the unavailable message.
-			summary = nil
-		}
 		a.window.Update(func() {
 			if workspaceChanges.session != sessionID {
 				return
@@ -222,6 +218,10 @@ func (index *changesIndex) summaryFor(a *desktop, seq int64) *changesSummaryEntr
 			entry.loading = false
 			entry.loaded = true
 			entry.summary = summary
+			entry.err = ""
+			if err != nil {
+				entry.err = err.Error()
+			}
 			a.window.Invalidate()
 		})
 	}()
@@ -270,7 +270,7 @@ func changedFilesFromSummary(summary *dsh.ChangesSummary) []changedFile {
 		return nil
 	}
 	files := make([]changedFile, 0, len(summary.Files))
-	for _, file := range summary.Files {
+	for originalIndex, file := range summary.Files {
 		path := file.Path
 		if !filepath.IsAbs(path) && summary.CWD != "" {
 			path = filepath.Join(summary.CWD, path)
@@ -279,8 +279,15 @@ func changedFilesFromSummary(summary *dsh.ChangesSummary) []changedFile {
 		if display == "" {
 			display = file.Path
 		}
+		state := ""
+		if file.Binary {
+			state = "binary"
+		} else if file.Oversized {
+			state = "oversized"
+		}
 		files = append(files, changedFile{
 			path: path, display: display, added: file.Added, removed: file.Deleted,
+			binary: file.Binary, oversized: file.Oversized, originalIndex: originalIndex, state: state,
 		})
 	}
 	return files
@@ -383,52 +390,78 @@ func (a *desktop) reviewSelection() (turn int, files []changedFile, index int, o
 	return turn, files, index, true
 }
 
-// reviewChangedFiles is the review tab's file list. A Host summary announcement
-// for the Turn supplies it (the official changed-files projection); otherwise
-// the recorded tool diffs keep the previous merge behavior.
+// reviewChangedFiles is the review tab's row list, projected by the shared
+// Host-first changed-files view.
 func (a *desktop) reviewChangedFiles(turn int) []changedFile {
-	if files, handled := a.turnSubmissionChanges(turn); handled {
-		return files
-	}
-	return a.turnChangedFiles(turn)
+	return a.reviewChangedFilesView(turn).files
 }
 
-// turnSubmissionChanges returns the Host summary's rows for one Turn and
-// whether the announcement addressed it. A handled nil answer is the official
-// "the Host no longer serves this turn" state: the reviewer must show the
-// unavailable message rather than a partial tool-diff view.
-func (a *desktop) turnSubmissionChanges(turn int) ([]changedFile, bool) {
+// turnSubmissionChanges returns the announced Host summary view and whether a
+// workspace/changes announcement addressed this Turn. Pending, missing and
+// failed reads are handled states; none may fall back to partial tool diffs.
+func (a *desktop) turnSubmissionChanges(turn int) (changedFilesView, bool) {
 	index := a.ensureChangesIndex()
 	if index == nil {
-		return nil, false
+		return changedFilesView{}, false
+	}
+	if index.loading || !index.loaded {
+		return changedFilesView{status: changedFilesLoading}, true
+	}
+	if index.err != "" {
+		return changedFilesView{status: changedFilesError}, true
 	}
 	seq, announced := index.byTurn[turn]
 	if !announced {
-		return nil, false
+		return changedFilesView{}, false
 	}
 	entry := index.summaryFor(a, seq)
-	if !entry.loaded {
-		return nil, false
+	view := changedFilesView{seq: seq}
+	if entry.loading || !entry.loaded {
+		view.status = changedFilesLoading
+		return view, true
+	}
+	if entry.err != "" {
+		view.status = changedFilesError
+		return view, true
 	}
 	if entry.summary == nil {
-		return nil, true
+		view.status = changedFilesMissing
+		return view, true
 	}
-	return changedFilesFromSummary(entry.summary), true
+	view.files = changedFilesFromSummary(entry.summary)
+	view.total, view.added, view.deleted = entry.summary.Total, entry.summary.Added, entry.summary.Deleted
+	for i := range view.files {
+		view.files[i].seq = seq
+	}
+	view.status = changedFilesDone
+	return view, true
 }
 
 // turnChangesLoading reports whether the Turn's Host summary read is in
 // flight, so the review tab shows a loading line rather than "unavailable".
 func (a *desktop) turnChangesLoading(turn int) bool {
+	return a.reviewChangedFilesView(turn).status == changedFilesLoading
+}
+
+// retryChangedFiles reloads whichever Host projection failed: the event index
+// or the summary for this Turn.
+func (a *desktop) retryChangedFiles(turn int) {
 	index := a.ensureChangesIndex()
 	if index == nil {
-		return false
+		return
 	}
-	seq, announced := index.byTurn[turn]
-	if !announced {
-		return false
+	if index.err != "" {
+		index.loaded = false
+		index.err = ""
+		index.load(a)
+		return
 	}
-	entry := index.summaries[seq]
-	return entry != nil && entry.loading
+	seq, ok := index.byTurn[turn]
+	if !ok {
+		return
+	}
+	delete(index.summaries, seq)
+	index.summaryFor(a, seq)
 }
 
 // openReviewTab opens the review surface on one Turn's file, the official
@@ -460,14 +493,18 @@ func (a *desktop) reviewIndexFor(turn, cardIndex int) int {
 	if cardIndex <= 0 {
 		cardIndex = 0
 	}
+	view := a.reviewChangedFilesView(turn)
+	if view.status == changedFilesDone && view.seq != 0 && cardIndex < len(view.files) {
+		return view.files[cardIndex].originalIndex
+	}
 	cardFiles := a.turnChangedFiles(turn)
 	if cardIndex >= len(cardFiles) {
 		return cardIndex
 	}
 	target := cardFiles[cardIndex]
-	for at, file := range a.reviewChangedFiles(turn) {
+	for _, file := range view.files {
 		if file.path == target.path || file.display == target.display {
-			return at
+			return file.originalIndex
 		}
 	}
 	return cardIndex
@@ -855,7 +892,7 @@ func (a *desktop) deliveredFileCard(c *ui.Context, file presentedDelivery, dark 
 	card.Children(func() {
 		ui.Box(c).Size(deliveryTile, deliveryTile).Shrink(0).Center().
 			Border(0.5, officialBorderL1(dark)).Radius(10).Background(officialCardTileFill(dark)).Children(func() {
-			fileTypeImage(c, "other", 20).TextColor(c.Theme().Accent)
+			fileTypeIcon(c, file.Path, 20)
 		})
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 			appText(c, name).FontSize(deliveryTitleFont).FixedLineHeight(deliveryTitleLine).
@@ -871,7 +908,7 @@ func (a *desktop) deliveredFileCard(c *ui.Context, file presentedDelivery, dark 
 	}
 	a.nativeFileContextMenu(c, card, file.Path)
 	if card.Clicked() {
-		a.openFilePreview(file.Path)
+		a.openConversationFile(c, file.Path)
 	}
 }
 

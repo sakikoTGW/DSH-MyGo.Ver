@@ -4231,7 +4231,12 @@ var officialEnglishByPackage = map[string]map[string]string{
 		"刷新": "Reload",
 	},
 	"dsh-client-ui-sidebar-files": {
-		"文件": "Files",
+		"文件":                       "Files",
+		"请输入名称或相对路径。":              "Enter a name or relative path.",
+		"路径不能包含 NUL 字符。":           "The path cannot contain a NUL character.",
+		"请使用相对于工作区的路径。":            "Use a path relative to the workspace.",
+		"路径不能包含 . 或 .. 段。":         "The path cannot contain . or .. segments.",
+		"路径不能包含通配符 * ? [ ] { } !。": "The path cannot contain wildcards * ? [ ] { } !.",
 	},
 	"dsh-client-ui-sidebar-terminal": {
 		"不可用": "Unavailable",

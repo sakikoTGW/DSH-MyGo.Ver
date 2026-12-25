@@ -234,11 +234,6 @@ func (r *Registry) OnDismiss(sink func(name string)) { r.dismissSink = sink }
 func (r *Registry) Candidates(hosts []HostCommand, session Session) ([]Candidate, error) {
 	hostNames := make(map[string]struct{}, len(hosts))
 	rows := make([]Candidate, 0, len(hosts)+len(r.order))
-	for _, name := range r.order {
-		if _, collision := hostNames[name]; collision {
-			return nil, fmt.Errorf("%w: %s", ErrHostCollision, name)
-		}
-	}
 	for _, host := range hosts {
 		hostNames[host.Name] = struct{}{}
 	}
@@ -253,11 +248,11 @@ func (r *Registry) Candidates(hosts []HostCommand, session Session) ([]Candidate
 	}
 	for _, name := range r.order {
 		contribution := r.entries[name].contribution
-		if _, collision := hostNames[contribution.Name]; collision {
-			return nil, fmt.Errorf("%w: %s", ErrHostCollision, contribution.Name)
-		}
 		if contribution.Available != nil && !contribution.Available(session) {
 			continue
+		}
+		if _, collision := hostNames[contribution.Name]; collision {
+			return nil, fmt.Errorf("%w: %s", ErrHostCollision, contribution.Name)
 		}
 		label := contribution.Name
 		if contribution.Label != nil {

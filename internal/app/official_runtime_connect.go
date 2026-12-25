@@ -4,13 +4,11 @@ import (
 	"context"
 	"dsh-mygo/internal/host/dsh"
 	"errors"
-	"path/filepath"
-	"time"
 )
 
 // startProjectRuntime runs on the UI owner. Foreground and plugin navigation
 // share this one startup and the existing project runtime table.
-func (a *desktop) startProjectRuntime(path string) (*projectRuntime, error) {
+func (a *desktop) startProjectRuntime(path string, aliases ...string) (*projectRuntime, error) {
 	if path == "" {
 		return nil, errors.New("Workspace directory is required")
 	}
@@ -19,6 +17,28 @@ func (a *desktop) startProjectRuntime(path string) (*projectRuntime, error) {
 	}
 	if runtime := a.runtimes[path]; runtime != nil {
 		return runtime, nil
+	}
+	// Shared mode reuses a Host even during its cold start. An isolated workspace can only
+	// reuse its own runtime, including a startup already in progress.
+	if a.isolateWorkspaces {
+		aliases = nil
+	}
+	var shared *projectRuntime
+	for _, existing := range a.runtimes {
+		if !a.isolateWorkspaces && existing.client != nil {
+			shared = existing
+			break
+		}
+		if !a.isolateWorkspaces && existing.ready != nil {
+			shared = existing
+		}
+	}
+	if shared != nil {
+		a.runtimes[path] = shared
+		for _, alias := range aliases {
+			a.runtimes[alias] = shared
+		}
+		return shared, nil
 	}
 	config, err := loadHostApplicationConfig(a.stateDir)
 	if err != nil {
@@ -38,32 +58,59 @@ func (a *desktop) startProjectRuntime(path string) (*projectRuntime, error) {
 	}
 	runtime := &projectRuntime{active: map[string]struct{}{}, ready: make(chan struct{}), startupErr: context.Canceled}
 	a.runtimes[path] = runtime
-	cfg := dsh.Config{RuntimeRoot: a.runtimeDir, NodePath: a.node, StateDir: runtimeStateDir(a.stateDir, path), ManagementStateDir: filepath.Join(a.stateDir, "admin"), WorkingDirectory: path, InheritProviderCredentials: a.providerEnv, PermissionMode: a.permissionMode, HeapMB: config.HeapMB, ProxyURL: config.ProxyURL}
+	for _, alias := range aliases {
+		a.runtimes[alias] = runtime
+	}
+	cfg := a.workspaceHostConfig(path, false)
+	cfg.HeapMB, cfg.ProxyURL = config.HeapMB, config.ProxyURL
+	cfg.OnStartup = func(progress dsh.StartupProgress) {
+		a.updateRuntimeUI(func() {
+			if a.runtimes[path] == runtime && runtime.client == nil {
+				runtime.startupPhase = progress.Phase
+			}
+		})
+	}
+	missing := a.runtimeMissing()
 	a.hostStarts.Add(1)
 	go func() {
 		defer a.hostStarts.Done()
 		defer close(runtime.ready)
-		ctx, cancel := context.WithTimeout(a.appContext(), 45*time.Second)
+		ctx, cancel := context.WithTimeout(a.appContext(), dsh.StartupTimeout)
 		defer cancel()
-		client, err := dsh.New(ctx, cfg)
+		var client *dsh.Client
+		err := missing
+		if err == nil {
+			client, err = dsh.New(ctx, cfg)
+		}
 		installed := false
 		a.onRuntimeUI(func() {
 			if a.appContext().Err() != nil || a.hostsAreClosing() || a.runtimes[path] != runtime {
 				return
 			}
 			runtime.startupErr = err
+			selected := a.runtimes[a.project.Path] == runtime
 			if err != nil {
-				delete(a.runtimes, path)
-				if a.project.Path == path {
+				a.detachProjectRuntime(runtime)
+				if selected {
 					a.connecting = false
-					a.notice = "DSH 启动失败。" + err.Error()
+					a.failAdministration(err)
+					// Provisioning owns its progress and failure notice. This
+					// startup future may settle after the download already failed.
+					var missing runtimeMissingError
+					if !errors.As(err, &missing) || !missing.provisioning {
+						a.notice = hostStartFailureNotice(err)
+					}
 				}
 			} else {
 				installed = true
 				runtime.client = client
 				go a.follow(path, runtime)
-				if a.project.Path == path {
+				if selected {
 					a.client, a.connecting = client, false
+					// Ask this Host for the real catalog before queuing history and
+					// waiting for the first connected frame to draw the picker.
+					a.loadModelCatalog()
+					a.bindAdministration(client)
 					a.publishNativeRemoteGeneration()
 					a.refreshNativeSessionCatalog()
 					a.loadProject()
@@ -80,6 +127,49 @@ func (a *desktop) startProjectRuntime(path string) (*projectRuntime, error) {
 		}
 	}()
 	return runtime, nil
+}
+
+// detachProjectRuntime removes every workspace binding for this startup or client.
+func (a *desktop) detachProjectRuntime(runtime *projectRuntime) []string {
+	var paths []string
+	for path, owner := range a.runtimes {
+		if owner == runtime {
+			delete(a.runtimes, path)
+			paths = append(paths, path)
+		}
+	}
+	return paths
+}
+
+// runtimeMissingError is the startup failure of a shell that found no kernel:
+// the bare exe copied without the release bundle's runtime folder, on a
+// machine with no installed DSH. Its text tells the user what to download.
+type runtimeMissingError struct {
+	text         string
+	provisioning bool
+}
+
+func (e runtimeMissingError) Error() string { return e.text }
+
+// runtimeMissing runs on the UI owner, where the locale is read.
+func (a *desktop) runtimeMissing() error {
+	if a.runtimeDir != "" {
+		return nil
+	}
+	// A released shell downloads the kernel its channel publishes and restarts
+	// with it; only a build without a feed keeps the manual instructions.
+	if a.startRuntimeProvisioning() {
+		return runtimeMissingError{text: nativeDesktopText(a.nativeLocale(), "runtimePreparing"), provisioning: true}
+	}
+	return runtimeMissingError{text: nativeDesktopText(a.nativeLocale(), "runtimeMissing")}
+}
+
+func hostStartFailureNotice(err error) string {
+	var missing runtimeMissingError
+	if errors.As(err, &missing) {
+		return missing.text
+	}
+	return "DSH 启动失败。" + err.Error()
 }
 
 // prepareNativeWorkspaceHost captures a project-specific future on the UI

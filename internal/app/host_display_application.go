@@ -99,11 +99,16 @@ func (a *desktop) saveHostDisplayPatch(patch hostDisplayPreferencesPatch) (hostD
 
 func (a *desktop) applyHostDisplayPreferences(c *ui.Context) {
 	a.ensureHostDisplayLoaded()
-	preferences := a.hostDisplay
-	if err := applyHostDisplayZoom(c, preferences.Zoom); err != nil {
+	if err := applyHostDisplayZoom(c, a.hostDisplay.Zoom); err != nil {
 		a.hostDisplayError = err.Error()
 		return
 	}
+	a.applyHostDisplayPalette(c)
+}
+
+// Fixed-size tool windows share the palette without zooming past their native bounds.
+func (a *desktop) applyHostDisplayPalette(c *ui.Context) {
+	preferences := a.hostDisplay
 	dark := a.clientTheme() != "light"
 	colors, err := hostDisplayColors(preferences.Palette, dark)
 	if err != nil {
@@ -166,7 +171,12 @@ func (a *desktop) applyHostDisplayPreferences(c *ui.Context) {
 	if colors.Border != "" {
 		theme.Border = ui.Hex(colors.Border)
 	}
-	c.SetTheme(&theme)
+	// SetTheme replaces the default theme, including its desktop accessibility
+	// adjustments. Follow them after palette overrides, keeping the chosen
+	// palette's accent. Explicit per-element font sizes remain component-owned.
+	systemPreferences := c.Preferences()
+	systemPreferences.Accent = ui.Color{}
+	c.SetTheme(theme.WithPreferences(systemPreferences))
 	railBackground = contentPanel
 	railChromeBackground = chromePanel
 	// Session rows, the command palette and the settings navigation all read

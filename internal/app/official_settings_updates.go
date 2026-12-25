@@ -2,10 +2,13 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +24,11 @@ const (
 	updateChannelStable  = "stable"
 	updateChannelNightly = "nightly"
 )
+
+// defaultUpdateChannel is the channel a build prefers before the user picks
+// one. Stable is the default; a nightly build injects "nightly" so its update
+// button follows the prerelease feed without asking the user to switch first.
+var defaultUpdateChannel = updateChannelStable
 
 var runtimeVersionCache struct {
 	sync.Mutex
@@ -54,25 +62,53 @@ func (a *desktop) runtimeVersion() string {
 
 func (a *desktop) updateChannel() string {
 	a.loadClientPreferences()
-	if a.settings.updateChannel == updateChannelNightly {
+	a.ensureUpdateChannelState()
+	if a.updateContract.configurationError != "" {
+		return ""
+	}
+	switch a.settings.updateChannel {
+	case updateChannelNightly:
+		return updateChannelNightly
+	case updateChannelStable:
+		return updateChannelStable
+	}
+	if defaultUpdateChannel == updateChannelNightly {
 		return updateChannelNightly
 	}
 	return updateChannelStable
 }
 
-func (a *desktop) setUpdateChannel(channel string) {
-	if a.appUpdate.downloading || a.appUpdate.installing {
-		return
+func (a *desktop) updateBusy() bool {
+	return a.appUpdate.downloading || a.appUpdate.installing ||
+		a.settings.updateStatus == "downloading" || a.settings.updateStatus == "installing"
+}
+
+func (a *desktop) setUpdateChannel(channel string) error {
+	if a.updateBusy() {
+		return fmt.Errorf("更新进行中，暂时无法切换渠道")
 	}
 	if channel != updateChannelStable && channel != updateChannelNightly {
-		return
+		return fmt.Errorf("无效的更新渠道")
 	}
 	a.loadClientPreferences()
-	if a.settings.updateChannel == channel {
-		return
+	a.ensureUpdateChannelState()
+	if a.settings.updateChannel == channel && a.updateContract.configurationError == "" {
+		return nil
+	}
+	if err := a.saveClientPreferencesWithUpdateChannel(channel); err != nil {
+		return err
 	}
 	a.settings.updateChannel = channel
-	a.saveClientPreferences()
+	a.updateContract.configurationError = ""
+	a.updateContract.channelLoaded = true
+	a.updatePhase("idle")
+	a.updateContract.confirmation, a.updateContract.authorized = nil, nil
+	if a.updateContract.policyCancel != nil {
+		a.updateContract.policyCancel()
+		a.updateContract.policyCancel = nil
+	}
+	a.updateContract.policyGeneration++
+	a.updateContract.policy.Checking = false
 	a.settings.updateStatus, a.settings.updateLatest, a.settings.updateError = "", "", ""
 	a.appUpdate.checkGeneration++
 	a.appUpdate.checking, a.appUpdate.ready, a.appUpdate.show, a.appUpdate.mandatory = false, false, false, false
@@ -81,12 +117,20 @@ func (a *desktop) setUpdateChannel(channel string) {
 	if a.appUpdateURL() != "" {
 		a.checkAppUpdate(false)
 	}
+	return nil
 }
 
 // checkForUpdate resolves the runtime version published on the selected
 // channel; the desktop shell installs runtime updates itself, so this only
 // reports the available version.
 func (a *desktop) checkForUpdate() {
+	if a.updateChannel() == "" {
+		a.failDesktopUpdate("configuration", fmt.Errorf("更新渠道配置无效"))
+		return
+	}
+	if a.updateBusy() {
+		return
+	}
 	if a.appUpdateURL() != "" {
 		a.checkAppUpdate(true)
 		return
@@ -94,31 +138,44 @@ func (a *desktop) checkForUpdate() {
 	if a.settings.updateStatus == "checking" {
 		return
 	}
-	a.settings.updateStatus, a.settings.updateError = "checking", ""
+	a.settings.updateStatus, a.settings.updateLatest, a.settings.updateError = "checking", "", ""
 	if a.window != nil {
 		a.window.Update(func() {})
 	}
 	channel := a.updateChannel()
+	generation := a.appUpdate.checkGeneration
 	go func() {
 		latest, err := fetchPublishedRuntimeVersion(channel)
 		if a.window == nil {
 			return
 		}
-		a.window.Update(func() {
-			if err != nil {
-				a.settings.updateStatus = "failed"
-				a.settings.updateError = err.Error()
-				return
-			}
-			if current := a.runtimeVersion(); current != "" && current != latest {
-				a.settings.updateStatus = "available"
-				a.settings.updateLatest = latest
-				return
-			}
-			a.settings.updateStatus = "latest"
-			a.settings.updateLatest = latest
-		})
+		a.window.Update(func() { a.completeRuntimeUpdateCheck(generation, latest, err) })
 	}()
+}
+
+func (a *desktop) completeRuntimeUpdateCheck(generation uint64, latest string, err error) {
+	if a.appUpdate.checkGeneration != generation {
+		return
+	}
+	if err == nil {
+		err = validatePublishedRuntimeVersion(latest)
+	}
+	current := a.runtimeVersion()
+	if err == nil && validatePublishedRuntimeVersion(current) != nil {
+		err = errors.New("无法确定当前 DSH 内核版本")
+	}
+	if err != nil {
+		a.settings.updateStatus = "failed"
+		a.settings.updateLatest = ""
+		a.settings.updateError = err.Error()
+		return
+	}
+	a.settings.updateLatest, a.settings.updateError = latest, ""
+	if compareAppVersions(latest, current) > 0 {
+		a.settings.updateStatus = "available"
+		return
+	}
+	a.settings.updateStatus = "latest"
 }
 
 // fetchPublishedRuntimeVersion reads the dist-tag matching the update channel.
@@ -136,13 +193,41 @@ func fetchPublishedRuntimeVersion(channel string) (string, error) {
 	if response.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("检查更新失败，请稍后重试。")
 	}
+	version, err := decodePublishedRuntimeVersion(response.Body)
+	if err != nil {
+		return "", fmt.Errorf("检查更新失败，请稍后重试。")
+	}
+	return version, nil
+}
+
+func decodePublishedRuntimeVersion(body io.Reader) (string, error) {
 	var published struct {
 		Version string `json:"version"`
 	}
-	if json.NewDecoder(response.Body).Decode(&published) != nil || published.Version == "" {
-		return "", fmt.Errorf("检查更新失败，请稍后重试。")
+	if err := json.NewDecoder(body).Decode(&published); err != nil {
+		return "", fmt.Errorf("invalid runtime version response: %w", err)
+	}
+	if err := validatePublishedRuntimeVersion(published.Version); err != nil {
+		return "", err
 	}
 	return published.Version, nil
+}
+
+// Only compare concrete npm versions. A dist-tag or a range cannot tell us
+// whether installing it would actually upgrade this runtime.
+const (
+	runtimeNumber = `(?:0|[1-9][0-9]*)`
+	runtimePreID  = `(?:` + runtimeNumber + `|[0-9]*[A-Za-z-][0-9A-Za-z-]*)`
+)
+
+var runtimeSemver = regexp.MustCompile(`^` + runtimeNumber + `\.` + runtimeNumber + `\.` + runtimeNumber +
+	`(?:-` + runtimePreID + `(?:\.` + runtimePreID + `)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
+
+func validatePublishedRuntimeVersion(version string) error {
+	if !runtimeSemver.MatchString(version) {
+		return fmt.Errorf("invalid runtime version")
+	}
+	return nil
 }
 
 // settingsDesktopRows renders the desktop-owned General rows: update channel,
@@ -150,6 +235,48 @@ func fetchPublishedRuntimeVersion(channel string) (string, error) {
 func (a *desktop) settingsDesktopRows(c *ui.Context) {
 	a.settingsChannelRow(c)
 	a.settingsVersionRow(c)
+	a.settingsMandatoryPolicyRow(c)
+}
+
+func (a *desktop) settingsMandatoryPolicyRow(c *ui.Context) {
+	a.loadMandatoryPolicyConfig()
+	source := officialText(c, "未配置")
+	switch a.updateContract.policyConfigSource {
+	case "preferences":
+		source = officialText(c, "本机偏好")
+	case "environment":
+		source = officialText(c, "环境变量覆盖")
+	}
+	description := officialText(c, "可在 client-preferences.json 的 mandatoryUpdatePolicy 字段配置强制更新策略。来源：") + source
+	if a.updateContract.policyConfigError != "" {
+		description = officialText(c, "强制更新策略配置无效：") + a.updateContract.policyConfigError
+	}
+	settingsDesktopRow(c, "general-mandatory-update-policy", officialText(c, "强制更新策略"), description, func() {
+		button := ui.Button(c, officialText(c, "打开策略配置")).Height(36).MinWidth(120)
+		if button.Clicked() {
+			a.openMandatoryPolicyConfiguration()
+		}
+	})
+}
+
+func (a *desktop) openMandatoryPolicyConfiguration() {
+	path := a.preferencesPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		a.settings.error = "无法打开策略配置：" + err.Error()
+		return
+	}
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		if err := writeStateFile(path, []byte("{}\n"), 0o600); err != nil {
+			a.settings.error = "无法保存策略配置：" + err.Error()
+			return
+		}
+	} else if err != nil {
+		a.settings.error = "无法读取策略配置：" + err.Error()
+		return
+	}
+	if err := openExternalPath(path); err != nil {
+		a.settings.error = "无法打开策略配置：" + err.Error()
+	}
 }
 
 // settingsDesktopRow is the shared PreferenceRow frame: a 14/22 title, a 12/18
@@ -180,14 +307,19 @@ func (a *desktop) settingsChannelRow(c *ui.Context) {
 		officialText(c, "正式版适合日常使用；开发版可提前体验新功能，但可能不稳定。"), func() {
 			labels := []string{officialText(c, "正式版"), officialText(c, "开发版")}
 			selector := ui.Select(c, &selected, labels).Label(officialText(c, "更新渠道")).MinWidth(90).Height(36).Shrink(0).
-				Padding(0, 14).Radius(12).BorderWidth(0).Background(surfaceSelector(c.Theme().Dark))
+				Padding(0, 14).Radius(12).BorderWidth(0).Background(surfaceSelector(c.Theme().Dark)).
+				Disabled(a.updateBusy())
 			if selector.Changed() {
+				channel := updateChannelStable
 				if selected == labels[1] {
-					a.setUpdateChannel(updateChannelNightly)
-				} else {
-					a.setUpdateChannel(updateChannelStable)
+					channel = updateChannelNightly
 				}
-				a.settings.notice = officialText(c, "更新渠道已切换")
+				if err := a.setUpdateChannel(channel); err != nil {
+					a.settings.error = err.Error()
+					a.settings.notice = ""
+				} else {
+					a.settings.notice = officialText(c, "更新渠道已切换")
+				}
 			}
 		})
 }
@@ -198,14 +330,16 @@ func (a *desktop) settingsChannelRow(c *ui.Context) {
 // (DesktopUpdateIndicator.tsx:62-87), so this row carries no action.
 func (a *desktop) settingsVersionRow(c *ui.Context) {
 	version := appVersion
-	if version == "" || version == "dev" {
-		if runtime := a.runtimeVersion(); runtime != "" {
-			version = runtime
-		}
+	if version == "" {
+		version = "dev"
 	}
-	label := strings.ReplaceAll(officialText(c, "当前版本：{version}"), "{version}", version)
+	label := "MyGo " + version
+	if runtime := a.runtimeVersion(); runtime != "" {
+		label += " · DSH " + runtime
+	}
+	label = strings.ReplaceAll(officialText(c, "当前版本：{version}"), "{version}", label)
 	ui.Row(c.Key("general-current-version")).FillWidth().Padding(16, 0).AlignItems(ui.Center).Children(func() {
-		appText(c, label).FontSize(14).FixedLineHeight(22).TextColor(c.Theme().Text)
+		appText(c, label).FontSize(14).FixedLineHeight(22).TextColor(c.Theme().Text).FillWidth()
 	})
 }
 
@@ -233,6 +367,8 @@ func (a *desktop) settingsHeaderUpdateIndicator(c *ui.Context) {
 		label = officialText(c, "重启应用")
 	case "failed":
 		label = officialText(c, "重试")
+	case "latest", "current":
+		label = localizedText(c, "已是最新版本", "Up to date")
 	}
 	brand := c.Theme().Accent
 	button := ui.ButtonBase(c).Row().Height(28).Padding(0, 8).Gap(4).Radius(8).AlignItems(ui.Center).
@@ -247,10 +383,13 @@ func (a *desktop) settingsHeaderUpdateIndicator(c *ui.Context) {
 	if button.Clicked() {
 		switch status {
 		case "available":
-			if a.pendingAppUpdate != nil {
+			switch {
+			case a.pendingAppUpdate != nil:
 				a.appUpdate.show = true
 				a.startAppUpdateDownload()
-			} else {
+			case a.appUpdateURL() != "":
+				a.checkAppUpdate(true)
+			default:
 				a.installRuntimeUpdate()
 			}
 		case "ready":
@@ -272,10 +411,8 @@ func (a *desktop) settingsDeveloperToolsRow(c *ui.Context) {
 			toggle := ui.Switch(c, &on).Label(officialText(c, "开发者工具"))
 			if toggle.Changed() {
 				a.settings.developerTools = on
-				if !on && a.activeTab == "trajectory" {
-					// Trajectory is developer-only; leaving the setting must return the
-					// resident conversation to the public view before the next frame.
-					a.activeTab = ""
+				if !a.codeViewEnabled() && a.activeTab == "trajectory" {
+					a.activeTab, a.trajectoryFocus = "", ""
 				}
 				a.saveClientPreferences()
 			}

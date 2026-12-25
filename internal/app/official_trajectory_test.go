@@ -209,7 +209,7 @@ func TestTrajectoryInspectorShowsTurnUsageAndDuration(t *testing.T) {
 		t.Fatalf("select the first assistant row: %v", err)
 	}
 	view.Frame()
-	for _, want := range []string{"事件详情", "seq", "role", "第 1 轮", "用量", "总时长", "1,536 tok", "1m23s"} {
+	for _, want := range []string{"事件详情", "seq", "role", "第 1 轮", "用量", "Token", "不可用", "时长"} {
 		if !view.HasText(want) {
 			t.Fatalf("inspector is missing %q: %v", want, view.Texts())
 		}

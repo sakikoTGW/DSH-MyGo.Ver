@@ -12,29 +12,17 @@ import (
 // assets/official/brand-wordmark.svg (the mark plus the name) and
 // assets/official/brand-wordmark-name.svg (name only, 156x24).
 //
-// The wordmark keeps its colors in CSS custom properties
-// (`var(--dsw-alias-label-primary-inverted)` for the HARNESS badge letters), which
-// a native SVG renderer cannot resolve, so each file is materialized per theme
-// with the design platform's static values substituted.
+// The embedded artwork references a CSS property defined outside the SVG.
+// Resolve the complete var() expression for the HARNESS letters in one pass:
+// replacing just the property name would leave an invalid var(#...) fill.
 const (
 	fishLogoAspect    = 17.04 / 23.16
 	brandWordmarkWide = 182.0 / 24.0
+	brandBadgeFill    = "var(--dsw-alias-label-primary-inverted)"
 )
 
-// brandThemeValues maps the wordmark's design tokens to each theme's value
-// (ui-theme/src/styles/design-platform.css, welcome.css's alias table).
-var brandThemeValues = [2]map[string]string{
-	// dark
-	{
-		"var(--dsw-alias-label-primary-inverted)": "#353638",
-		"--dsw-alias-label-primary-inverted":      "#353638",
-	},
-	// light
-	{
-		"var(--dsw-alias-label-primary-inverted)": "#ffffff",
-		"--dsw-alias-label-primary-inverted":      "#ffffff",
-	},
-}
+// Inverted primary label in dark and light themes (design-platform.css).
+var brandBadgeInk = [2]string{"#353638", "#ffffff"}
 
 var brandVariants = map[string][2]*ui.SVG{}
 
@@ -79,11 +67,8 @@ func brandVariant(name string, index int) *ui.SVG {
 	data, err := officialArtwork.ReadFile("official/" + name + ".svg")
 	if err == nil {
 		text := string(data)
-		for theme, values := range brandThemeValues {
-			themed := text
-			for token, value := range values {
-				themed = strings.ReplaceAll(themed, token, value)
-			}
+		for theme, ink := range brandBadgeInk {
+			themed := strings.ReplaceAll(text, brandBadgeFill, ink)
 			if svg, parseErr := ui.ParseSVG([]byte(themed)); parseErr == nil {
 				variants[theme] = svg
 			}

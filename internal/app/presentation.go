@@ -18,15 +18,47 @@ type transcriptMessage struct {
 	// keyed by (packages/feedback/message-feedback/src/types.ts:20-22,
 	// packages/feedback/message-feedback/src/index.ts:172-175). A live stream row
 	// or a flat fallback has none until its durable assistant/message event arrives.
-	MessageID   string
-	Live        bool
-	Tool        *toolRecord
-	WorkflowRun *workflowRunData
-	Attachments []attachmentRecord
+	MessageID string
+	Live      bool
+	// replyCopy is the original Markdown of a multi-block assistant message.
+	// Only its last displayed reply row owns the footer. The other rows keep
+	// their individual text for rendering, selection and the trajectory.
+	replyCopy string
+	// Interrupted preserves the durable assistant/message flag: its partial
+	// answer stays visible but cannot offer an action card (projection.ts:113).
+	Interrupted bool
+	// ActionCardInherited excludes proposals copied into a fork's exact runtime
+	// prefix, while keeping their answer text visible (projection.ts:104).
+	ActionCardInherited bool
+	Tool                *toolRecord
+	WorkflowRun         *workflowRunData
+	Attachments         []attachmentRecord
+	// Compaction is set on the compacted-history marker a compression commits.
+	Compaction *compactionRecord
+	// Retry is set on a model-request retry chain's row.
+	Retry *retryRecord
+	// System is set on a system prompt card.
+	System *systemPromptRecord
+	// Context is set on a logged non-user context message.
+	Context *contextMessageRecord
+	// ErrorCode is the runtime error code of a failed turn, shown beside its
+	// message (MessageItem.tsx:132-146).
+	ErrorCode string
+	// StoppedTurn ties a manual stop notice to its own process header.
+	StoppedTurn int
+	// Command is set on a /command row.
+	Command *commandRecord
+	// TurnTrigger is a non-user input row: the compact retry continuation.
+	TurnTrigger *turnTriggerRecord
+	// Inherited marks a forked session's inherited-history divider.
+	Inherited *inheritedRecord
 	// CardPhase is the latest recorded decision phase of the action card whose
 	// id is this assistant message's id (action-cards/decision). Empty means the
 	// card has no decision yet.
 	CardPhase string
+	// CardDecision is the whole recorded decision record, kept as the official
+	// client replaces it (projection.ts:85-90).
+	CardDecision json.RawMessage
 }
 
 type toolRecord struct {
@@ -45,13 +77,36 @@ type fileDiff struct {
 
 type attachmentRecord struct {
 	ID, Name, MediaType, Path string
+	Type                      string
 	Width, Height             int
 	Bytes                     int64
+	BytesKnown                bool
 	Offloaded                 bool
 }
 
 type taskRecord struct{ Content, Status string }
-type goalRecord struct{ Objective, Phase string }
+
+type goalBlockReason struct{ Code, Message string }
+
+type goalRecord struct {
+	ID            string           `json:"id"`
+	Revision      int64            `json:"revision"`
+	Objective     string           `json:"objective"`
+	Phase         string           `json:"phase"`
+	MaxGoalRounds int              `json:"maxGoalRounds"`
+	BlockedReason *goalBlockReason `json:"blockedReason,omitempty"`
+	// Activation is process-local and never inferred from the durable phase.
+	Activation        string `json:"-"`
+	activationVersion uint64
+	activationOwner   *dsh.Client
+}
+
+func (t *transcript) replaceGoal(goal *goalRecord, seq int64) {
+	if old := t.goal; old != nil && goal != nil && old.ID == goal.ID && old.Revision == goal.Revision {
+		goal.Activation, goal.activationVersion, goal.activationOwner = old.Activation, old.activationVersion, old.activationOwner
+	}
+	t.goal, t.goalThrough = goal, seq
+}
 
 // sessionEvent is the SessionWireEvent envelope. Only the bridge-owned path
 // sidecar is local to MyGo; the persisted event data is unchanged.
@@ -67,6 +122,19 @@ func (e sessionEvent) appendsSurface() bool {
 	return len(e.SurfaceOp) == 0 || string(e.SurfaceOp) == `"append"`
 }
 
+type wireMessageSource struct {
+	Kind            string            `json:"kind"`
+	RPCID           string            `json:"rpcId"`
+	CallID          string            `json:"callId"`
+	CompactionID    string            `json:"compactionId"`
+	SourceCommandID string            `json:"sourceCommandId"`
+	Name            json.RawMessage   `json:"name"`
+	Form            json.RawMessage   `json:"form"`
+	Summary         json.RawMessage   `json:"summary"`
+	Changes         []json.RawMessage `json:"changes"`
+	References      []json.RawMessage `json:"references"`
+}
+
 type wireMessage struct {
 	// ID is the producer-owned message identity (AssistantMessage.id); a
 	// user or tool message carries one too, but only assistant messages are
@@ -75,10 +143,7 @@ type wireMessage struct {
 	Content    []json.RawMessage `json:"content"`
 	IsError    bool              `json:"isError"`
 	ToolCallID string            `json:"toolCallId"`
-	Source     struct {
-		Kind   string `json:"kind"`
-		CallID string `json:"callId"`
-	} `json:"source"`
+	Source     wireMessageSource `json:"source"`
 }
 
 type contentBlock struct {
@@ -94,7 +159,7 @@ type contentBlock struct {
 		MediaType string `json:"mediaType"`
 		Width     int    `json:"width"`
 		Height    int    `json:"height"`
-		Bytes     int64  `json:"bytes"`
+		Bytes     *int64 `json:"bytes"`
 	} `json:"attachment"`
 }
 
@@ -103,14 +168,14 @@ func (b contentBlock) attachment(paths map[string]string) (attachmentRecord, boo
 	if ref.ID == "" {
 		return attachmentRecord{}, false
 	}
-	name := ref.Name
-	if name == "" {
-		name = "图片"
+	att := attachmentRecord{
+		ID: ref.ID, Type: b.Type, Name: ref.Name, MediaType: ref.MediaType, Path: paths[ref.ID+"/"+ref.Name],
+		Width: ref.Width, Height: ref.Height, Offloaded: b.Offloaded,
 	}
-	return attachmentRecord{
-		ID: ref.ID, Name: name, MediaType: ref.MediaType, Path: paths[ref.ID+"/"+ref.Name],
-		Width: ref.Width, Height: ref.Height, Bytes: ref.Bytes, Offloaded: b.Offloaded,
-	}, true
+	if ref.Bytes != nil {
+		att.Bytes, att.BytesKnown = *ref.Bytes, true
+	}
+	return att, true
 }
 
 func (t *transcript) applyHistory(m dsh.Message) {
@@ -159,12 +224,19 @@ func (t *transcript) applyFlat(id, role, text, tool, status string) {
 // applyDurable consumes the same event variants in history and follow. The
 // opening follow window can overlap inspect history by hundreds of records.
 func (t *transcript) applyDurable(raw json.RawMessage) bool {
+	return t.applyDurableAfter(raw, nil)
+}
+
+func (t *transcript) applyDurableAfter(raw json.RawMessage, through *int64) bool {
 	var event sessionEvent
 	if json.Unmarshal(raw, &event) != nil || event.Seq == nil || event.Type == "" || len(event.Data) == 0 {
 		return false
 	}
-	t.ensureInitialized()
 	seq := *event.Seq
+	if through != nil && seq <= *through {
+		return true
+	}
+	t.ensureInitialized()
 	if _, seen := t.seen[seq]; seen {
 		return true
 	}
@@ -173,24 +245,84 @@ func (t *transcript) applyDurable(raw json.RawMessage) bool {
 	switch event.Type {
 	case "user/message":
 		var msg wireMessage
-		if event.appendsSurface() && json.Unmarshal(event.Data, &msg) == nil && msg.Source.Kind == "user" {
+		parsed := json.Unmarshal(event.Data, &msg) == nil
+		// A compaction's checkpoint is a user/message the compaction wrote with
+		// a replace surface op, not a person's message: it commits the
+		// compacted marker (checkpoint.ts:18-40).
+		if parsed && msg.Source.Kind == "compact-checkpoint" {
+			t.applyCompactionCheckpoint(event, msg)
+			break
+		}
+		if parsed && msg.Source.Kind == "action-cards" {
+			// The status notice is model-facing bookkeeping: the Host folds its
+			// through to acknowledge decisions (projection.ts:106-109); it is
+			// not a visible conversation row.
+			break
+		}
+		if event.appendsSurface() && parsed && msg.Source.Kind == "user" {
 			row := transcriptMessage{ID: id, Role: "user", Kind: "text"}
 			row.Text, row.Attachments = combineContent(msg.Content, event.AttachmentPaths)
+			t.forgetSteer(msg.ID, msg.Source.RPCID)
 			if strings.TrimSpace(row.Text) != "" || len(row.Attachments) != 0 {
+				// The durable record replaces the local echo the send put up.
+				if msg.Source.RPCID != "" {
+					// Another client can submit identical text to this Session.
+					t.dropQueuedEcho(msg.Source.RPCID)
+				} else {
+					t.settleEcho(row.Text)
+				}
 				t.upsert(row)
 			}
 		}
+		// Every other source kind is logged context, not a person's message.
+		if parsed && msg.Source.Kind != "" && msg.Source.Kind != "user" {
+			// An empty retry continuation is the compact trigger row
+			// (message.ts:140-156), not a context line.
+			if msg.Source.Kind == "retry" && turnTriggerCompactText(msg) {
+				t.applyTurnTrigger(event, msg)
+				break
+			}
+			// A message the next-turn Inbox claim took wakes a new turn, and it
+			// renders as the trigger row instead of logged context
+			// (message.ts:96-111, :144-157).
+			if t.inboxClaimed("next-turn", msg.ID) {
+				t.applyTurnTrigger(event, msg)
+				break
+			}
+			var contextSource struct {
+				Source json.RawMessage `json:"source"`
+			}
+			_ = json.Unmarshal(event.Data, &contextSource)
+			t.applyContextMessage(event, msg, contextSource.Source)
+		}
 	case "assistant/message", "assistant/attempt":
 		var data struct {
-			Turn    *int
-			Step    *int
-			Message wireMessage
+			Turn        *int
+			Step        *int
+			Message     wireMessage
+			Interrupted bool
 		}
 		if json.Unmarshal(event.Data, &data) == nil {
 			t.commitAttempt(seq, data.Turn, data.Step)
 			if event.Type == "assistant/message" && event.appendsSurface() {
+				var text []string
+				lastReply := -1
 				for i, block := range data.Message.Content {
-					t.projectBlock(blockID(id, i), block, event.AttachmentPaths, false, data.Message.ID)
+					rowID := blockID(id, i)
+					part := t.projectBlock(rowID, block, event.AttachmentPaths, false, data.Message.ID)
+					if len(data.Message.Content) > 1 && part != "" {
+						text = append(text, part)
+					}
+					if rowIndex, exists := t.index[rowID]; exists {
+						if t.rows[rowIndex].Kind == "text" {
+							lastReply = rowIndex
+						}
+						t.rows[rowIndex].Interrupted = data.Interrupted
+						t.rows[rowIndex].ActionCardInherited = seq < t.actionCardInheritedEventCount
+					}
+				}
+				if lastReply >= 0 && len(text) > 0 {
+					t.rows[lastReply].replyCopy = strings.Join(text, "")
 				}
 			}
 		}
@@ -207,21 +339,48 @@ func (t *transcript) applyDurable(raw json.RawMessage) bool {
 		}
 	case "tool-workflow/run-start", "tool-workflow/agent-start", "tool-workflow/agent-end", "tool-workflow/run-end":
 		t.applyWorkflowEvent(event)
-	case "action-cards/decision":
-		var decision struct{ CardID, Action, Phase string }
-		if json.Unmarshal(event.Data, &decision) == nil {
-			t.setCardPhase(decision.CardID, decision.Phase)
-		}
+	case "compaction/start":
+		t.applyCompactionStart(event)
+	case "compaction/summary":
+		t.applyCompactionSummary(event)
+	case "compaction/end":
+		t.applyCompactionEnd(event)
+	case "llm/retry":
+		t.applyModelRetry(event)
+	case "llm/retry-started":
+		t.applyRetryStarted(event)
+	case "system/message":
+		t.applySystemMessage(event)
+	case "developer/message":
+		t.applyDeveloperMessage(event)
+	case "action-cards/decision", "plugin:action-cards/decision":
+		t.applyCardDecision(event)
+	case "command/run":
+		t.applyCommandRun(event)
+	case "command/done":
+		t.applyCommandDone(event)
+	case "session/end-seed":
+		t.applyInheritedHistory(event)
+	case "agent/inbox/spliced":
+		t.applyInboxSplice(event)
 	case "turn/start":
 		t.applyWorkflowTurnStart(event)
 		t.applyDockEvent(event)
 	case "step/start":
 		t.applyWorkflowStepStart(event)
 	case "step/end":
+		var step struct{ Turn, Step int }
+		if json.Unmarshal(event.Data, &step) == nil {
+			t.cancelRetries(step.Turn, step.Step)
+		}
 		t.applyWorkflowStepEnd(event)
 	case "todo/write", "goal/change":
 		t.applyDockEvent(event)
 	case "turn/end":
+		var turn struct{ Turn int }
+		if json.Unmarshal(event.Data, &turn) == nil {
+			t.cancelRetries(turn.Turn, -1)
+		}
 		t.applyWorkflowTurnEnd(event)
 		t.closeTools()
 		t.projectTurnEnd(id, event.Data)
@@ -240,18 +399,24 @@ func blockID(id string, index int) string {
 // event seq (with a block suffix when the message has several blocks); messageID
 // is the durable AssistantMessage.id the feedback Remote addresses, empty for
 // live stream blocks that have no durable message yet.
-func (t *transcript) projectBlock(id string, raw json.RawMessage, paths map[string]string, live bool, messageID string) {
+// Return only literal text, including whitespace-only separators which have
+// no row of their own (ui-chat/chat/turn-assistant.ts).
+func (t *transcript) projectBlock(id string, raw json.RawMessage, paths map[string]string, live bool, messageID string) string {
 	row := transcriptMessage{ID: id, Role: "assistant", Kind: "text", Live: live, MessageID: messageID}
 	var block contentBlock
 	if json.Unmarshal(raw, &block) != nil {
 		row.Text, row.Label = prettyJSON(raw), "内容"
 		t.upsert(row)
-		return
+		return ""
 	}
+	var text string
 	switch block.Type {
 	case "text", "reasoning":
+		if block.Type == "text" {
+			text = block.Text
+		}
 		if strings.TrimSpace(block.Text) == "" && !live {
-			return
+			return text
 		}
 		row.Kind, row.Text = block.Type, block.Text
 		if block.Type == "reasoning" {
@@ -259,7 +424,7 @@ func (t *transcript) projectBlock(id string, raw json.RawMessage, paths map[stri
 		}
 	case "tool-call":
 		t.projectCall(block.ID, block.Name, block.Arguments, "preparing")
-		return
+		return ""
 	case "image", "file":
 		if ref, ok := block.attachment(paths); ok {
 			row.Attachments = []attachmentRecord{ref}
@@ -270,6 +435,7 @@ func (t *transcript) projectBlock(id string, raw json.RawMessage, paths map[stri
 		row.Text, row.Label = prettyJSON(raw), "内容 · "+block.Type
 	}
 	t.upsert(row)
+	return text
 }
 
 func combineContent(content []json.RawMessage, paths map[string]string) (string, []attachmentRecord) {
@@ -328,6 +494,17 @@ func (t *transcript) projectCall(callID, name, arguments, status string, parentC
 	if len(parentCallID) > 0 {
 		tool.ParentCallID = parentCallID[0]
 	}
+	previousParent := ""
+	if i, ok := t.index[id]; ok && t.rows[i].Tool != nil {
+		previousParent = t.rows[i].Tool.ParentCallID
+	}
+	// A todo_write call's row diffs against the plan it started from; the call
+	// event arrives before the todo/write it produces.
+	if shortToolName(name) == "todo_write" {
+		if _, exists := t.index[id]; !exists {
+			t.recordTodoBaseline(callID)
+		}
+	}
 	if i, ok := t.index[id]; ok && t.rows[i].Tool != nil {
 		row = t.rows[i]
 		previous := row.Tool
@@ -353,6 +530,15 @@ func (t *transcript) projectCall(callID, name, arguments, status string, parentC
 		tool.Status, tool.Detail = "pending", reason
 	}
 	populateToolContext(&tool)
+	// Keep the direct-subcall count that decides whether a call renders as a
+	// tree root (ToolCallTree.tsx:62-103).
+	if tool.ParentCallID != "" && tool.ParentCallID != previousParent {
+		t.ensureToolParents()
+		t.toolParents[tool.ParentCallID]++
+		if previousParent != "" && t.toolParents[previousParent] > 0 {
+			t.toolParents[previousParent]--
+		}
+	}
 	row.Label, row.Tool = name, &tool
 	row.Live = tool.Status == "running" || tool.Status == "preparing" || tool.Status == "pending"
 	t.upsert(row)
@@ -385,6 +571,7 @@ func (t *transcript) setToolWait(callID, reason string, waiting bool) {
 	} else if !waiting && tool.Status == "pending" {
 		tool.Status, tool.Detail = "running", ""
 	}
+	t.chat = nil
 	t.rows[i].Tool = &tool
 }
 
@@ -404,6 +591,7 @@ func (t *transcript) closeTools() {
 			continue
 		}
 		tool.Status, tool.Detail = "error", "工具调用已中断"
+		t.chat = nil
 		t.rows[i].Tool, t.rows[i].Live = &tool, false
 	}
 	t.dropRows(preparing)
@@ -484,7 +672,15 @@ func populateToolContext(tool *toolRecord) {
 		tool.Path = args.Path
 	}
 	tool.Summary = firstNonempty(tool.Path, args.Command, args.Pattern)
-	if tool.Status != "done" || (tool.Name != "write" && tool.Name != "edit") {
+	if tool.Status != "done" {
+		return
+	}
+	// file-mutation-row.tsx:14-28 registers apply_patch, edit and write; the
+	// applied diff comes from the result's meta.diffs for all of them, and a
+	// str_replace_editor call records the same metadata.
+	switch tool.Name {
+	case "write", "edit", "apply_patch", "str_replace_editor":
+	default:
 		return
 	}
 	tool.Added, tool.Removed = 0, 0
@@ -578,7 +774,7 @@ func (t *transcript) applyDockEvent(event sessionEvent) {
 			Goal      *goalRecord
 		}
 		if json.Unmarshal(event.Data, &data) == nil && (data.Operation == "clear" || data.Goal != nil) {
-			t.goal, t.goalThrough = data.Goal, seq
+			t.replaceGoal(data.Goal, seq)
 		}
 	}
 }
@@ -593,13 +789,29 @@ func (t *transcript) setCardPhase(cardID, phase string) {
 	}
 	for i := range t.rows {
 		if t.rows[i].MessageID == cardID && t.rows[i].WorkflowRun == nil {
+			t.chat = nil
 			t.rows[i].CardPhase = phase
 		}
 	}
 }
 
+// DSH may send the same provider failure as a live error and as the
+// durable turn ending, in either order. Keep the durable ID and code.
+func quotaFailure(code string) bool {
+	return code == "ACCOUNT_QUOTA" || code == "QUOTA"
+}
+
+func (t *transcript) lastQuotaFailure(text, code string) (transcriptMessage, bool) {
+	if len(t.rows) > 0 {
+		last := t.rows[len(t.rows)-1]
+		return last, last.Kind == "error" && last.Text == text && (quotaFailure(code) || quotaFailure(last.ErrorCode))
+	}
+	return transcriptMessage{}, false
+}
+
 func (t *transcript) projectTurnEnd(id string, raw json.RawMessage) {
 	var end struct {
+		Turn   int
 		Reason struct {
 			Kind  string
 			Error struct{ Code, Message string }
@@ -612,12 +824,15 @@ func (t *transcript) projectTurnEnd(id string, raw json.RawMessage) {
 	case "error":
 		text := firstNonempty(end.Reason.Error.Message, end.Reason.Error.Code)
 		if text != "" {
-			t.upsert(transcriptMessage{ID: id, Role: "assistant", Kind: "error", Text: text, Label: "运行失败"})
+			if prev, ok := t.lastQuotaFailure(text, end.Reason.Error.Code); ok && strings.HasPrefix(prev.ID, "bridge-error:") {
+				t.dropRows(map[string]struct{}{prev.ID: {}})
+			}
+			t.upsert(transcriptMessage{ID: id, Role: "assistant", Kind: "error", Text: text, Label: "运行失败", ErrorCode: end.Reason.Error.Code})
 		}
 	case "interrupted":
 		t.upsert(transcriptMessage{ID: id, Role: "assistant", Kind: "error", Text: "DSH 在本轮完成前退出。", Label: "运行中断"})
 	case "aborted":
-		t.upsert(transcriptMessage{ID: id, Role: "assistant", Kind: "error", Text: "已停止", Label: "已停止"})
+		t.upsert(transcriptMessage{ID: id, Role: "assistant", Kind: "error", Text: "已停止", Label: "已停止", StoppedTurn: end.Turn})
 	}
 }
 
@@ -642,7 +857,9 @@ func (t *transcript) applySnapshot(raw json.RawMessage) {
 	}
 	t.ensureInitialized()
 	for _, record := range snap.Records {
-		t.applyDurable(record.Event)
+		// Older records stay in the history pager, even when the follow
+		// opening covers a larger window than the desktop's first render.
+		t.applyDurableAfter(record.Event, t.historyThrough)
 	}
 	seq, values := snap.Projections.AsOfSeq, snap.Projections.Values
 	if raw, ok := values["todos"]; ok && seq >= t.tasksThrough && json.Unmarshal(raw, &t.tasks) == nil {
@@ -651,7 +868,7 @@ func (t *transcript) applySnapshot(raw json.RawMessage) {
 	if raw, ok := values["goal"]; ok && seq >= t.goalThrough {
 		var view struct{ Goal *goalRecord }
 		if json.Unmarshal(raw, &view) == nil {
-			t.goal, t.goalThrough = view.Goal, seq
+			t.replaceGoal(view.Goal, seq)
 		}
 	}
 	if stream := snap.AssistantStream; stream != nil && stream.Revision >= t.streamRevision {

@@ -1,0 +1,1019 @@
+{
+  "source": "official npm dependencies installed with @deepseek-ai/dsh-client-ui-primitives",
+  "officialRendererSHA256": "6e52c633c75e408d79d01754606aa7bd2f470eff720197862fb9f777076867a7",
+  "packages": [
+    {
+      "name": "@shikijs/core",
+      "version": "4.5.0",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "licenseSHA256": "7a9d8d01038aeacf9e5bcdabbddf2a7815200dce9fc1118468cc553e00ae3eee",
+      "repository": {
+        "type": "git",
+        "url": "git+https://github.com/shikijs/shiki.git",
+        "directory": "packages/core"
+      }
+    },
+    {
+      "name": "@shikijs/engine-javascript",
+      "version": "4.5.0",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "licenseSHA256": "7a9d8d01038aeacf9e5bcdabbddf2a7815200dce9fc1118468cc553e00ae3eee",
+      "repository": {
+        "type": "git",
+        "url": "git+https://github.com/shikijs/shiki.git",
+        "directory": "packages/engine-javascript"
+      }
+    },
+    {
+      "name": "@shikijs/langs",
+      "version": "4.5.0",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "licenseSHA256": "7a9d8d01038aeacf9e5bcdabbddf2a7815200dce9fc1118468cc553e00ae3eee",
+      "repository": {
+        "type": "git",
+        "url": "git+https://github.com/shikijs/shiki.git",
+        "directory": "packages/langs"
+      }
+    },
+    {
+      "name": "@shikijs/primitive",
+      "version": "4.5.0",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "licenseSHA256": "7a9d8d01038aeacf9e5bcdabbddf2a7815200dce9fc1118468cc553e00ae3eee",
+      "repository": {
+        "type": "git",
+        "url": "git+https://github.com/shikijs/shiki.git",
+        "directory": "packages/primitive"
+      }
+    },
+    {
+      "name": "@shikijs/types",
+      "version": "4.5.0",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "licenseSHA256": "7a9d8d01038aeacf9e5bcdabbddf2a7815200dce9fc1118468cc553e00ae3eee",
+      "repository": {
+        "type": "git",
+        "url": "git+https://github.com/shikijs/shiki.git",
+        "directory": "packages/types"
+      }
+    },
+    {
+      "name": "@shikijs/vscode-textmate",
+      "version": "10.0.2",
+      "license": "MIT",
+      "licenseFile": "LICENSE.md",
+      "licenseSHA256": "b5cb7ff7859e7d282d98fc43ab081b0dda5dc659dc3385cf65740c759a7e6a6c",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/shikijs/vscode-textmate"
+      }
+    },
+    {
+      "name": "ccount",
+      "version": "2.0.1",
+      "license": "MIT",
+      "licenseFile": "license",
+      "licenseSHA256": "63cb98b3f6abfb3c3592c16f88253c1bdc834087bf52671e8ce5609e4eb693cf",
+      "repository": "wooorm/ccount"
+    },
+    {
+      "name": "character-entities-html4",
+      "version": "2.1.0",
+      "license": "MIT",
+      "licenseFile": "license",
+      "licenseSHA256": "63cb98b3f6abfb3c3592c16f88253c1bdc834087bf52671e8ce5609e4eb693cf",
+      "repository": "wooorm/character-entities-html4"
+    },
+    {
+      "name": "character-entities-legacy",
+      "version": "3.0.0",
+      "license": "MIT",
+      "licenseFile": "license",
+      "licenseSHA256": "63cb98b3f6abfb3c3592c16f88253c1bdc834087bf52671e8ce5609e4eb693cf",
+      "repository": "wooorm/character-entities-legacy"
+    },
+    {
+      "name": "comma-separated-tokens",
+      "version": "2.0.3",
+      "license": "MIT",
+      "licenseFile": "license",
+      "licenseSHA256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
+      "repository": "wooorm/comma-separated-tokens"
+    },
+    {
+      "name": "hast-util-to-html",
+      "version": "9.0.5",
+      "license": "MIT",
+      "licenseFile": "license",
+      "licenseSHA256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
+      "repository": "syntax-tree/hast-util-to-html"
+    },
+    {
+      "name": "hast-util-whitespace",
+      "version": "3.0.0",
+      "license": "MIT",
+      "licenseFile": "license",
+      "licenseSHA256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
+      "repository": "syntax-tree/hast-util-whitespace"
+    },
+    {
+      "name": "html-void-elements",
+      "version": "3.0.0",
+      "license": "MIT",
+      "licenseFile": "license",
+      "licenseSHA256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
+      "repository": "wooorm/html-void-elements"
+    },
+    {
+      "name": "oniguruma-parser",
+      "version": "0.12.2",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "licenseSHA256": "5fe78c91b36c6147ed0b6ab1631ce731165b7dd5e00482be1f027d46d12a8082",
+      "repository": {
+        "type": "git",
+        "url": "git+https://github.com/slevithan/oniguruma-parser.git"
+      }
+    },
+    {
+      "name": "oniguruma-to-es",
+      "version": "4.3.6",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "licenseSHA256": "c1a5a1ebc88f3e0f3caa04c0af52bf8f3a5405a467337a09594ae1ad149cec83",
+      "repository": {
+        "type": "git",
+        "url": "git+https://github.com/slevithan/oniguruma-to-es.git"
+      }
+    },
+    {
+      "name": "property-information",
+      "version": "7.2.0",
+      "license": "MIT",
+      "licenseFile": "license",
+      "licenseSHA256": "5d0698266086f217bb11ea0499d33453e401fe479fb9126ad04e625e63d3557b",
+      "repository": "wooorm/property-information"
+    },
+    {
+      "name": "regenerate",
+      "version": "1.5.0",
+      "license": "MIT",
+      "licenseFile": "LICENSE-MIT.txt",
+      "licenseSHA256": "483acb265f182907d1caf6cff9c16c96f31325ed23792832cc5d8b12d5f88c8a",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/mathiasbynens/regenerate.git"
+      }
+    },
+    {
+      "name": "regenerate-unicode-properties",
+      "version": "10.3.0",
+      "license": "MIT",
+      "licenseFile": "LICENSE-MIT.txt",
+      "licenseSHA256": "483acb265f182907d1caf6cff9c16c96f31325ed23792832cc5d8b12d5f88c8a",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/mathiasbynens/regenerate-unicode-properties.git"
+      }
+    },
+    {
+      "name": "regex",
+      "version": "6.1.0",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "licenseSHA256": "3d19c2b6246b3072547af2bd05e6b4c09bd3d15955590f1f1e1d20382c919a49",
+      "repository": {
+        "type": "git",
+        "url": "git+https://github.com/slevithan/regex.git"
+      }
+    },
+    {
+      "name": "regex-recursion",
+      "version": "6.0.2",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "licenseSHA256": "3d19c2b6246b3072547af2bd05e6b4c09bd3d15955590f1f1e1d20382c919a49",
+      "repository": {
+        "type": "git",
+        "url": "git+https://github.com/slevithan/regex-recursion.git"
+      }
+    },
+    {
+      "name": "regex-utilities",
+      "version": "2.3.0",
+      "license": "MIT",
+      "licenseFile": "LICENSE",
+      "licenseSHA256": "8ca7af4f6c753e5ab8388e1078d94ce4650723bba4b0d4dfe562fbd45fb4a4e6",
+      "repository": {
+        "type": "git",
+        "url": "git+https://github.com/slevithan/regex-utilities.git"
+      }
+    },
+    {
+      "name": "regexpu-core",
+      "version": "6.4.0",
+      "license": "MIT",
+      "licenseFile": "LICENSE-MIT.txt",
+      "licenseSHA256": "483acb265f182907d1caf6cff9c16c96f31325ed23792832cc5d8b12d5f88c8a",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/mathiasbynens/regexpu-core.git"
+      }
+    },
+    {
+      "name": "regjsgen",
+      "version": "0.8.0",
+      "license": "MIT",
+      "licenseFile": "LICENSE-MIT.txt",
+      "licenseSHA256": "21edea5565f8e8d4a0e548fe741b16f7d642afd8dadafa9dbab4232115abe0ec",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/bnjmnt4n/regjsgen.git"
+      }
+    },
+    {
+      "name": "regjsparser",
+      "version": "0.13.4",
+      "license": "BSD-2-Clause",
+      "licenseFile": "LICENSE.BSD",
+      "licenseSHA256": "2d65cdba6e67bd7fa9c59070eb3ef5b65490cf1644560eb30c931a1d364009c2",
+      "repository": {
+        "type": "git",
+        "url": "git+ssh://git@github.com/jviereck/regjsparser.git"
+      }
+    },
+    {
+      "name": "space-separated-tokens",
+      "version": "2.0.2",
+      "license": "MIT",
+      "licenseFile": "license",
+      "licenseSHA256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
+      "repository": "wooorm/space-separated-tokens"
+    },
+    {
+      "name": "stringify-entities",
+      "version": "4.0.4",
+      "license": "MIT",
+      "licenseFile": "license",
+      "licenseSHA256": "9f084fac69d8cf1e6ce983ba5a3499c7695ed74a26ec625c38f0fd19fddd5e10",
+      "repository": "wooorm/stringify-entities"
+    },
+    {
+      "name": "unicode-canonical-property-names-ecmascript",
+      "version": "2.0.1",
+      "license": "MIT",
+      "licenseFile": "LICENSE-MIT.txt",
+      "licenseSHA256": "483acb265f182907d1caf6cff9c16c96f31325ed23792832cc5d8b12d5f88c8a",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/mathiasbynens/unicode-canonical-property-names-ecmascript.git"
+      }
+    },
+    {
+      "name": "unicode-match-property-ecmascript",
+      "version": "2.0.0",
+      "license": "MIT",
+      "licenseFile": "LICENSE-MIT.txt",
+      "licenseSHA256": "483acb265f182907d1caf6cff9c16c96f31325ed23792832cc5d8b12d5f88c8a",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/mathiasbynens/unicode-match-property-ecmascript.git"
+      }
+    },
+    {
+      "name": "unicode-match-property-value-ecmascript",
+      "version": "2.2.1",
+      "license": "MIT",
+      "licenseFile": "LICENSE-MIT.txt",
+      "licenseSHA256": "483acb265f182907d1caf6cff9c16c96f31325ed23792832cc5d8b12d5f88c8a",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/mathiasbynens/unicode-match-property-value-ecmascript.git"
+      }
+    },
+    {
+      "name": "unicode-property-aliases-ecmascript",
+      "version": "2.2.0",
+      "license": "MIT",
+      "licenseFile": "LICENSE-MIT.txt",
+      "licenseSHA256": "483acb265f182907d1caf6cff9c16c96f31325ed23792832cc5d8b12d5f88c8a",
+      "repository": {
+        "type": "git",
+        "url": "https://github.com/mathiasbynens/unicode-property-aliases-ecmascript.git"
+      }
+    },
+    {
+      "name": "zwitch",
+      "version": "2.0.4",
+      "license": "MIT",
+      "licenseFile": "license",
+      "licenseSHA256": "ca4662cb5d1b738fbe5350c0d5485ba11773b4b7208974082ae6e129a52d631d",
+      "repository": "wooorm/zwitch"
+    }
+  ],
+  "grammars": [
+    {
+      "name": "typescript",
+      "sourceModules": [
+        "@shikijs/langs/graphql",
+        "@shikijs/langs/http",
+        "@shikijs/langs/rst",
+        "@shikijs/langs/ruby",
+        "@shikijs/langs/svelte",
+        "@shikijs/langs/typescript",
+        "@shikijs/langs/vue"
+      ],
+      "grammarSHA256": "e4fac5af22dfc3b05cda262151f3d163f4eb0cd6c4c2d599be686e9c617b564b",
+      "compiledSHA256": "40ba8054b5827ac7d60d6081aeb4091534746409f9c653a33a93b5d8f2e27011"
+    },
+    {
+      "name": "shellscript",
+      "sourceModules": [
+        "@shikijs/langs/bash",
+        "@shikijs/langs/http",
+        "@shikijs/langs/rst",
+        "@shikijs/langs/ruby"
+      ],
+      "grammarSHA256": "9261d28a7a40077bd4af281c9e1cdaca5861eda3b70584436551e05b72a995e4",
+      "compiledSHA256": "0bf48efec0f8da0179c2004b933dbc4bcecf4d38d367f79bd68ee3df171f8ec2"
+    },
+    {
+      "name": "json",
+      "sourceModules": [
+        "@shikijs/langs/http",
+        "@shikijs/langs/json",
+        "@shikijs/langs/php",
+        "@shikijs/langs/vue"
+      ],
+      "grammarSHA256": "265030d70a20a2d86ce3110c80f2e3499b9a6f7ad1ea3daeb11f89897c7bdb06",
+      "compiledSHA256": "41e8b6766a4e3f6c9ef34d738e91819d7a8d4290a34934214a3c634f1640cbe3"
+    },
+    {
+      "name": "python",
+      "sourceModules": [
+        "@shikijs/langs/julia",
+        "@shikijs/langs/python",
+        "@shikijs/langs/rst"
+      ],
+      "grammarSHA256": "c5ee757de40010f44f5f1f88872baafa3b91f696ed3d61d88572a22c8feb7141",
+      "compiledSHA256": "6c44dc8350275fd7d544c2c247463940b29cd0ec8d93fd4834576dc6bcd2df3c"
+    },
+    {
+      "name": "javascript",
+      "sourceModules": [
+        "@shikijs/langs/elixir",
+        "@shikijs/langs/graphql",
+        "@shikijs/langs/html",
+        "@shikijs/langs/http",
+        "@shikijs/langs/julia",
+        "@shikijs/langs/perl",
+        "@shikijs/langs/php",
+        "@shikijs/langs/rst",
+        "@shikijs/langs/ruby",
+        "@shikijs/langs/svelte",
+        "@shikijs/langs/vue"
+      ],
+      "grammarSHA256": "61b3cc25da815da1f8625bffdb3282f48a561f6c2fca3457e477765bffb24eef",
+      "compiledSHA256": "c8c52dab4e56838109d3940c6950851ad2103800920730a396396e16b8b0fb4a"
+    },
+    {
+      "name": "css",
+      "sourceModules": [
+        "@shikijs/langs/css",
+        "@shikijs/langs/elixir",
+        "@shikijs/langs/html",
+        "@shikijs/langs/perl",
+        "@shikijs/langs/php",
+        "@shikijs/langs/rst",
+        "@shikijs/langs/ruby",
+        "@shikijs/langs/scss",
+        "@shikijs/langs/svelte",
+        "@shikijs/langs/vue"
+      ],
+      "grammarSHA256": "dce1afad9906604954c8fa1f7c7f6079e784dd2c0e5a4682dad8b185bc18c6f6",
+      "compiledSHA256": "359becf62dbb758d496651558b1eaececc65414139c2310dbff6fff8bd02fd89"
+    },
+    {
+      "name": "html",
+      "sourceModules": [
+        "@shikijs/langs/elixir",
+        "@shikijs/langs/html",
+        "@shikijs/langs/perl",
+        "@shikijs/langs/php",
+        "@shikijs/langs/rst",
+        "@shikijs/langs/ruby",
+        "@shikijs/langs/vue"
+      ],
+      "grammarSHA256": "2d1c727fefade4b057b2ce0f00b13206fc413800b15964393b69c2abc42d84e0",
+      "compiledSHA256": "022d74ca56c0bffd1f7fe6baa3fe17339ff4ab21f0a59276c340cd44a68f3f0f"
+    },
+    {
+      "name": "haml",
+      "sourceModules": [
+        "@shikijs/langs/rst",
+        "@shikijs/langs/ruby"
+      ],
+      "grammarSHA256": "2f2492f5baaa719e29fb08acb116c2b71f19a4b42f9b5bc64bbbf163b6e2b33a",
+      "compiledSHA256": "febd2f8148dd9ef66e0677d05fbc90d62d641e0102f8baf0777c25810b300edd"
+    },
+    {
+      "name": "java",
+      "sourceModules": [
+        "@shikijs/langs/http",
+        "@shikijs/langs/java",
+        "@shikijs/langs/perl",
+        "@shikijs/langs/php",
+        "@shikijs/langs/rst",
+        "@shikijs/langs/ruby",
+        "@shikijs/langs/xml"
+      ],
+      "grammarSHA256": "e80b07bc37436b92c451766b708fc30b7fb2e631511dc0837a093b5a90798fcd",
+      "compiledSHA256": "4d5ec2ab6a4eb7a5acbdbede0a6df8b39f09f5e937099b9e4eb7a37b3ff3902f"
+    },
+    {
+      "name": "xml",
+      "sourceModules": [
+        "@shikijs/langs/http",
+        "@shikijs/langs/perl",
+        "@shikijs/langs/php",
+        "@shikijs/langs/rst",
+        "@shikijs/langs/ruby",
+        "@shikijs/langs/xml"
+      ],
+      "grammarSHA256": "5b8c33883759c41d4b058d38d3c212f3b021a65cacbdae81742e0203687dcce0",
+      "compiledSHA256": "4e8dc89afc91cec6263ff22ba89b642d8bd9a3e6f23c620f5e9866c621e02013"
+    },
+    {
+      "name": "sql",
+      "sourceModules": [
+        "@shikijs/langs/julia",
+        "@shikijs/langs/perl",
+        "@shikijs/langs/php",
+        "@shikijs/langs/rst",
+        "@shikijs/langs/ruby",
+        "@shikijs/langs/sql"
+      ],
+      "grammarSHA256": "f127be2a6d334ce76c8d87914de431bb4fe893091d44fc6827cf57ee52f854c7",
+      "compiledSHA256": "b79047abd5a46422f7ba6a27a4ae7db54ed6a50ce1d7d6fc922bcaa82a4fd719"
+    },
+    {
+      "name": "jsx",
+      "sourceModules": [
+        "@shikijs/langs/graphql",
+        "@shikijs/langs/http",
+        "@shikijs/langs/rst",
+        "@shikijs/langs/ruby"
+      ],
+      "grammarSHA256": "08dc208c4b63a1976fb3820fc24df4edad273b48973403a53d0cb1031481f1b8",
+      "compiledSHA256": "c8c52dab4e56838109d3940c6950851ad2103800920730a396396e16b8b0fb4a"
+    },
+    {
+      "name": "tsx",
+      "sourceModules": [
+        "@shikijs/langs/graphql",
+        "@shikijs/langs/http",
+        "@shikijs/langs/rst",
+        "@shikijs/langs/ruby"
+      ],
+      "grammarSHA256": "1fc9566ecdf9c6f079896d18d633fcfb1062fd4e194772b671fc840cf790e991",
+      "compiledSHA256": "c8c52dab4e56838109d3940c6950851ad2103800920730a396396e16b8b0fb4a"
+    },
+    {
+      "name": "graphql",
+      "sourceModules": [
+        "@shikijs/langs/graphql",
+        "@shikijs/langs/http",
+        "@shikijs/langs/rst",
+        "@shikijs/langs/ruby"
+      ],
+      "grammarSHA256": "3aab32e38a90adf4ca55d4ce90a9d9e107e228f72f2d46bf82cc6197504d05f7",
+      "compiledSHA256": "dc7a5f98d52bfc54b7b3e0aa1ebd2c3395b6413adc59ee889c1b2ac1906f72b9"
+    },
+    {
+      "name": "regexp",
+      "sourceModules": [
+        "@shikijs/langs/cpp",
+        "@shikijs/langs/julia",
+        "@shikijs/langs/rst",
+        "@shikijs/langs/ruby"
+      ],
+      "grammarSHA256": "9953773b204f33129756b734be26eef27731144af84b51ee8a3f65ea2ae19429",
+      "compiledSHA256": "cc098d3599744d823bc226019ef7f181169acadd536abe524d112dd2b0e6255f"
+    },
+    {
+      "name": "c",
+      "sourceModules": [
+        "@shikijs/langs/c",
+        "@shikijs/langs/cpp",
+        "@shikijs/langs/julia",
+        "@shikijs/langs/lua",
+        "@shikijs/langs/rst",
+        "@shikijs/langs/ruby"
+      ],
+      "grammarSHA256": "201258d55162d9df1ba96254f77bfe69729ed78257aabf7ef854668eb4d6591d",
+      "compiledSHA256": "cb672132ad3b0ec8c8031d56198f88b27757a7e44abdeb392f0b5bef284d8c89"
+    },
+    {
+      "name": "glsl",
+      "sourceModules": [
+        "@shikijs/langs/cpp",
+        "@shikijs/langs/julia",
+        "@shikijs/langs/rst",
+        "@shikijs/langs/ruby"
+      ],
+      "grammarSHA256": "176e2c12edd0837b591a9ea387503e63470a89c9c42e6b3b1d8b529ed05af4ef",
+      "compiledSHA256": "98e6f81c0041e2ead95d593dd4ba615034802a26f7a67fb59fcd8ae45313b45f"
+    },
+    {
+      "name": "cpp-macro",
+      "sourceModules": [
+        "@shikijs/langs/cpp",
+        "@shikijs/langs/julia",
+        "@shikijs/langs/rst",
+        "@shikijs/langs/ruby"
+      ],
+      "grammarSHA256": "48cbcd37a9781fae1e5f1e48b8472559d04056498b42bfa79bb72c17caee2bde",
+      "compiledSHA256": "112354ead6354091e15da490c4473ef4f30db2a6cd3d77653bb6f2ab7c537fea"
+    },
+    {
+      "name": "cpp",
+      "sourceModules": [
+        "@shikijs/langs/cpp",
+        "@shikijs/langs/julia",
+        "@shikijs/langs/rst",
+        "@shikijs/langs/ruby"
+      ],
+      "grammarSHA256": "9d88fed8670455ceb4bb7325a16052096c585897dee82764a73a4520dc2bbad8",
+      "compiledSHA256": "d310c5325a2e013a78b63fc7bc6a95d27acd9aa8b45ce6693b31ad006e0cd003"
+    },
+    {
+      "name": "lua",
+      "sourceModules": [
+        "@shikijs/langs/lua",
+        "@shikijs/langs/rst",
+        "@shikijs/langs/ruby"
+      ],
+      "grammarSHA256": "b651788ac65f1c0a469b47442e886917274af421011da8ab4f3c1af632182e8a",
+      "compiledSHA256": "711443b8e9eba016c316d508de0ad317a8fc789471d808e5ea0abcaae54a0817"
+    },
+    {
+      "name": "yaml",
+      "sourceModules": [
+        "@shikijs/langs/rst",
+        "@shikijs/langs/ruby",
+        "@shikijs/langs/yaml"
+      ],
+      "grammarSHA256": "cea61ca61948d6af1b38b82886ce4b698a7c9e23fe545d3a1f376c7fa2f7f995",
+      "compiledSHA256": "a1a5085834e71717a287740f4e3503f969ddd164385ae2ad293b54b7686a5644"
+    },
+    {
+      "name": "ruby",
+      "sourceModules": [
+        "@shikijs/langs/rst",
+        "@shikijs/langs/ruby"
+      ],
+      "grammarSHA256": "5a75c0fb3ad2d46c6cc57c25600e05ad635cd663de4556a34dcddf785a4bf522",
+      "compiledSHA256": "8411ba0e1087a8a9858cc5e6e86e5b919b5daa4b08494d46871e5f7775514f94"
+    },
+    {
+      "name": "go",
+      "sourceModules": [
+        "@shikijs/langs/go"
+      ],
+      "grammarSHA256": "4f5d671acb3e3a85795ca1e808ca6f49faa65addedc71b6a7abee9e93775a762",
+      "compiledSHA256": "bf359b14377e94ab724826709e1360c23a5551865adf888e0a908735aca6b668"
+    },
+    {
+      "name": "rust",
+      "sourceModules": [
+        "@shikijs/langs/rust"
+      ],
+      "grammarSHA256": "862dac43a3a9117c43f5d33271feaf05a3f3dd7739098ca660834f00700811b7",
+      "compiledSHA256": "64db7abc858d1525ca67791f181bc37dc432d6ce4f2f9dcf7feb00be94386e70"
+    },
+    {
+      "name": "csharp",
+      "sourceModules": [
+        "@shikijs/langs/csharp"
+      ],
+      "grammarSHA256": "33b9b41ef2aea7e6040f5efe30e151af460eac387be0b9e3f79d12c40a0eaec4",
+      "compiledSHA256": "840713274a267e6ea0ee88aefc1a6a015c1e41fe7adb498315502663d316bfac"
+    },
+    {
+      "name": "kotlin",
+      "sourceModules": [
+        "@shikijs/langs/kotlin"
+      ],
+      "grammarSHA256": "aba5b51c1ccea953a0b68ffe443ae972cee239d4d7b7b85df57dec7d696546ab",
+      "compiledSHA256": "0c83c1cb870387c261354de47a7a4186106ba8940e7c4beccd8724f312fea8e4"
+    },
+    {
+      "name": "swift",
+      "sourceModules": [
+        "@shikijs/langs/swift"
+      ],
+      "grammarSHA256": "908a09ebf0e42d8bc19f64310791ec8cfd5b2103b117613db3fa1cebcbab505f",
+      "compiledSHA256": "edf507b0360c1a9772c2d82c801f60ff6793bc0abe1912af8df2adc94a2c37b0"
+    },
+    {
+      "name": "php",
+      "sourceModules": [
+        "@shikijs/langs/php"
+      ],
+      "grammarSHA256": "13e390a6eb9ac05c0f1cfed92a5d3a21cce9554f754182670dcec119459e58b0",
+      "compiledSHA256": "28acc7d6e29088347653c4725ff4a7a4541e6f6a32a1016a4b80c3cb7389e7f9"
+    },
+    {
+      "name": "toml",
+      "sourceModules": [
+        "@shikijs/langs/toml"
+      ],
+      "grammarSHA256": "b534839b4f9fb78c307cc2d61798c2f8eb3878d224e36fd7f725d37a9c19fc29",
+      "compiledSHA256": "c4e60659f071b8eb0c5e876a34f9bf6d652f4ae8ec40952c15e3db67736f376f"
+    },
+    {
+      "name": "ini",
+      "sourceModules": [
+        "@shikijs/langs/ini"
+      ],
+      "grammarSHA256": "684d90650a6073371d2b1855e6d1c87847a3dec4377a986c49f9a0ddf7c2aff1",
+      "compiledSHA256": "180f7254034a08126c33593ce7113611d3712d6e9972af3bdc7a3f3b2302591c"
+    },
+    {
+      "name": "markdown",
+      "sourceModules": [
+        "@shikijs/langs/erlang",
+        "@shikijs/langs/fsharp",
+        "@shikijs/langs/markdown"
+      ],
+      "grammarSHA256": "25ab9696f0b1cd4dee3d24373a3c561db567f2cf2a641590f422d473777a4734",
+      "compiledSHA256": "cb836874a0788f8e023ac6ff4cf3f1f7f8f8410b3d7ca377a513e9bbd49fc3f0"
+    },
+    {
+      "name": "mdx",
+      "sourceModules": [
+        "@shikijs/langs/mdx"
+      ],
+      "grammarSHA256": "836974c4ffb91235d3f84fd73780f3cbb84ed6597669179dfc0623d69edae298",
+      "compiledSHA256": "b1046ad8f3943832afaaaf240ea26dd921e4e1b45112e26c44e90fd4645304d6"
+    },
+    {
+      "name": "scss",
+      "sourceModules": [
+        "@shikijs/langs/scss"
+      ],
+      "grammarSHA256": "c59595d6e2966a47fd6e9c6076b717b19dec310d83ac485e4c1ed409b817fb4b",
+      "compiledSHA256": "9cb8cd09d04b7bc2f527e6951592fc08f5483086cf2fd954ef214c7e084aeec9"
+    },
+    {
+      "name": "less",
+      "sourceModules": [
+        "@shikijs/langs/less"
+      ],
+      "grammarSHA256": "1352728043f6c8906ec76468bfc3a897f81e7f8d2829436ab4af4eed186fe4eb",
+      "compiledSHA256": "f61e34cd30304591cd50ae1599b51a2d0bc8a17230e62a8af8c0d062af4f8560"
+    },
+    {
+      "name": "bat",
+      "sourceModules": [
+        "@shikijs/langs/bat"
+      ],
+      "grammarSHA256": "791741ec8a95092c4663fa2753e25c39639a4b2a9564446db83e35511bb21374",
+      "compiledSHA256": "c7ad12a9f5df991906038e15179fb6ae2277007db62f109b928e48a65900e56b"
+    },
+    {
+      "name": "powershell",
+      "sourceModules": [
+        "@shikijs/langs/powershell"
+      ],
+      "grammarSHA256": "81d734905e49a670bf128db97864625b52bebc40d55737e59d21545510e1d8d9",
+      "compiledSHA256": "824b23698d2ddbe6fa3a730cf6ff7bdb7bb38d61a02d12254b0ef5961128c2f3"
+    },
+    {
+      "name": "fish",
+      "sourceModules": [
+        "@shikijs/langs/fish"
+      ],
+      "grammarSHA256": "dc072382dd838cd5da87a628f401778adbcf11c602ab3c7a822d2dd611457449",
+      "compiledSHA256": "813b923d7f0da3eb42811d4efa7f8bf557c2d5cfa102aca02cf9eaf7cb7fed50"
+    },
+    {
+      "name": "dotenv",
+      "sourceModules": [
+        "@shikijs/langs/dotenv"
+      ],
+      "grammarSHA256": "7889d0239fbff47d959252fad73c9e6ff6ead7ed65e0ce7cd23fa59610c8b6eb",
+      "compiledSHA256": "e04b8cd4bcb6e78d2780c135c715ef4326b6cc697d1cc5b9e0933476e698e939"
+    },
+    {
+      "name": "log",
+      "sourceModules": [
+        "@shikijs/langs/log"
+      ],
+      "grammarSHA256": "bb2c7ba798400f5749b1a758d54cd899b417e17fc7f21c7d03126ab21387ad66",
+      "compiledSHA256": "49ef5a2153a69e9a365eefa7fec30c8142b550b502ea4b1349fa7a34459230b1"
+    },
+    {
+      "name": "csv",
+      "sourceModules": [
+        "@shikijs/langs/csv"
+      ],
+      "grammarSHA256": "63c544120e90176a2d9c3531f17e39011058427d12a69967ee760d492771e5d6",
+      "compiledSHA256": "4631d91434ca213bd82f2c5dadd74ec6539c6d5b0e66d0e7722d5b5933347a19"
+    },
+    {
+      "name": "diff",
+      "sourceModules": [
+        "@shikijs/langs/diff"
+      ],
+      "grammarSHA256": "256843a66b11cd0193a0cf34425474bce6f773a14e29beb6e87fba251701f8fd",
+      "compiledSHA256": "dc68fdd4f4b556f096afc44a124af0f848190e1e6567e92bfffb9d5f91608208"
+    },
+    {
+      "name": "http",
+      "sourceModules": [
+        "@shikijs/langs/http"
+      ],
+      "grammarSHA256": "7409b483e834ac1d5821577b2f1f554c3b5d2b7cb2c7986f51a783d8daea18be",
+      "compiledSHA256": "04882dec383dcfdbdedbe6ff82a42134a76865cdfedfcf3d87cb4f4c4eab1a2f"
+    },
+    {
+      "name": "html-derivative",
+      "sourceModules": [
+        "@shikijs/langs/rst",
+        "@shikijs/langs/vue"
+      ],
+      "grammarSHA256": "4c6ebc8b6b6fc841f61ad883c0b8d8bbf90bb322c15e9b79b4dd658434277056",
+      "compiledSHA256": "12c6a983add829750839a5f2f363bcdd6c4cd9773eccd6df151fb75744438de7"
+    },
+    {
+      "name": "cmake",
+      "sourceModules": [
+        "@shikijs/langs/cmake",
+        "@shikijs/langs/rst"
+      ],
+      "grammarSHA256": "01eb7724425d8e0d5758e0c67947583dc9a1bcb7c3d52311affcbad71b42d3f2",
+      "compiledSHA256": "7b6d4a22fd2e6e29c205ae801c9ebc5b8e8e743eaf077f239d250530b35b29f5"
+    },
+    {
+      "name": "rst",
+      "sourceModules": [
+        "@shikijs/langs/rst"
+      ],
+      "grammarSHA256": "9f01d69187acb66fa55646cf1fb90dfa3c73ff997b57ebbec768808c66a8edd7",
+      "compiledSHA256": "e2866340f925c62f3f7e4cd123c06c66ae81f5bf0bff0edb0267a01cd5d4a035"
+    },
+    {
+      "name": "r",
+      "sourceModules": [
+        "@shikijs/langs/julia",
+        "@shikijs/langs/latex",
+        "@shikijs/langs/r"
+      ],
+      "grammarSHA256": "991165f248a644a0ace8f7cda1c2c0f2405cbbc6bac2fb2c2c18b49697a7d6bf",
+      "compiledSHA256": "2ef1f8a66ff1ed678893f6e3367bef42e1165651c8170bd25cfbbc81ce9ceedc"
+    },
+    {
+      "name": "tex",
+      "sourceModules": [
+        "@shikijs/langs/latex"
+      ],
+      "grammarSHA256": "def6acbb19575187365f6566cda7c29bb859e608d9a8b529b01186a6941b4c5c",
+      "compiledSHA256": "c8b1ec938238830b6942b210331f4f9331def03b05df084a55c77501b543d890"
+    },
+    {
+      "name": "latex",
+      "sourceModules": [
+        "@shikijs/langs/latex"
+      ],
+      "grammarSHA256": "b13782d736be85d166ec505598cf5da7ed7ea75bbf6a5c0cd6a1842c836fe632",
+      "compiledSHA256": "12de9f06a144645cf681e9b3e04c94a417d5788140ff9965cf8b97e34a9fe1ed"
+    },
+    {
+      "name": "bibtex",
+      "sourceModules": [
+        "@shikijs/langs/bibtex"
+      ],
+      "grammarSHA256": "34c6d78b13fac6712f116116dfd34ca947c2cb7bd428440828ff05d29a7c4479",
+      "compiledSHA256": "ab122146770565928570cc0b24eed9d7b1811dee255bced63e1bfeb2492143cd"
+    },
+    {
+      "name": "asciidoc",
+      "sourceModules": [
+        "@shikijs/langs/asciidoc"
+      ],
+      "grammarSHA256": "b2939bccbd0188034a583360fe3735b78f5d88d0c53989c6e454b682d3ea93cd",
+      "compiledSHA256": "278b99f39ad03792cdbae7fffcad35b1d97b7a289961b841f7e322b6f2291d88"
+    },
+    {
+      "name": "julia",
+      "sourceModules": [
+        "@shikijs/langs/julia"
+      ],
+      "grammarSHA256": "263da39321a6d2ca10ea1a6829cf2cbe9738eac13f19ff1b64b75dfab2337886",
+      "compiledSHA256": "867c8892832136025b7aa0e0a3334b8c3318da0cb67c1784875633b385a5a614"
+    },
+    {
+      "name": "dart",
+      "sourceModules": [
+        "@shikijs/langs/dart"
+      ],
+      "grammarSHA256": "6bf87552e8254430261139201fed92d97e9b11419c4967967ceb19e9aa4776eb",
+      "compiledSHA256": "f3f8325903d087777057be7d52e232179aa4c010c02a74b8eb92036b0f21d8a9"
+    },
+    {
+      "name": "scala",
+      "sourceModules": [
+        "@shikijs/langs/scala"
+      ],
+      "grammarSHA256": "39933ac1abade6852b7f4d49c596400e399f0e0f4b15d45fe21f0aeeeaddd3ad",
+      "compiledSHA256": "863bdbd31e9574798ba02503c963abbd7c4eb2b171a56545cb381c69c3bc2329"
+    },
+    {
+      "name": "clojure",
+      "sourceModules": [
+        "@shikijs/langs/clojure"
+      ],
+      "grammarSHA256": "bbea3e9c2c1a11ff2eec234da30c7b7e8ee3e6b52819cad63d10ce08bc8e37c4",
+      "compiledSHA256": "4a1750ee51964a0b37e1e8927ca966d84a34d3c31c516311991b2b32535f731e"
+    },
+    {
+      "name": "erlang",
+      "sourceModules": [
+        "@shikijs/langs/erlang"
+      ],
+      "grammarSHA256": "d71cb918ed96994d35c4a0fa9f1b0d457ad2369bf1dd0e22cb8dab0d49727de0",
+      "compiledSHA256": "e3c4d53f9851384568c9bb6ae13b081ac59cd872613b364d32355e11f6961494"
+    },
+    {
+      "name": "elixir",
+      "sourceModules": [
+        "@shikijs/langs/elixir"
+      ],
+      "grammarSHA256": "2f27283269254d5cec105e6bc4f064250f0efd04a2adef6e9a61d09a5eb64424",
+      "compiledSHA256": "6021ddeb4d2f580759e872559ce8604d084244f4c2c46998fff47b5bec00cc26"
+    },
+    {
+      "name": "haskell",
+      "sourceModules": [
+        "@shikijs/langs/haskell"
+      ],
+      "grammarSHA256": "2aeaad0b701be7cc5fbbe9620010edf77c84e812c1a69f1b9eb3c23a9cadfb16",
+      "compiledSHA256": "1cd19d41e0f999e7c25c3b91c2c2b8457fbfeb7f971870b8d3941bd872077306"
+    },
+    {
+      "name": "fsharp",
+      "sourceModules": [
+        "@shikijs/langs/fsharp"
+      ],
+      "grammarSHA256": "116c6a78d261d5e3e05f2ff35838fba502253ac62915e16a8e5236e965a05fd3",
+      "compiledSHA256": "9adec9841cf169166bc9916102335f3128354a1584efb3a060e56f5150c20cd0"
+    },
+    {
+      "name": "vb",
+      "sourceModules": [
+        "@shikijs/langs/vb"
+      ],
+      "grammarSHA256": "b38624a5d85e06ea6781d56905cea074d303ecc00a294b462fd66fe53894b19a",
+      "compiledSHA256": "809111807e7e862f906bbe8ad84863ebb1ca21c6244dad8645b7e35beb3180c4"
+    },
+    {
+      "name": "perl",
+      "sourceModules": [
+        "@shikijs/langs/perl"
+      ],
+      "grammarSHA256": "7663d022dba8fb03597fb5a61ce780fe1dbf7d57fcad4749ee57a001a14e2bf4",
+      "compiledSHA256": "a1643813ff1ce6cdc613ea473a90bc5aebad1861ebe5831bce949c27f6a71fec"
+    },
+    {
+      "name": "verilog",
+      "sourceModules": [
+        "@shikijs/langs/verilog"
+      ],
+      "grammarSHA256": "7edf552c89f9f09b7b16128dadca6fba42ed5ca371037889c45a7ead8ecaacdd",
+      "compiledSHA256": "97df653d84d1106ae46a226b4b9c167ab5963886a5e159815980b2e1c1602828"
+    },
+    {
+      "name": "system-verilog",
+      "sourceModules": [
+        "@shikijs/langs/system-verilog"
+      ],
+      "grammarSHA256": "35058cf7b47f9913d8ffa0ee119ee1b48eba48293d1b099d0fef40aca372a1f1",
+      "compiledSHA256": "267ec8474e2dda4ba0b7878b090e8525fae1ec7648aeaf7d7f414020036a90fc"
+    },
+    {
+      "name": "proto",
+      "sourceModules": [
+        "@shikijs/langs/proto"
+      ],
+      "grammarSHA256": "1528ff1380b7da83f4f6b02c16cba648b31c558092c7b9809c43515bdcb82375",
+      "compiledSHA256": "8785043dd2dcaffcdb19fb8a2d6cfcdb670d0add7ff8802c2ea422620d5096f9"
+    },
+    {
+      "name": "hcl",
+      "sourceModules": [
+        "@shikijs/langs/hcl"
+      ],
+      "grammarSHA256": "d534ba88d85acfc9a7adc3eb367d3759409d4e522040b139e3a8d8177daa0ecb",
+      "compiledSHA256": "b06fa914f39d952c184eec1f7bfb6908da65600645fbdfcab1fe60e4b28a5e9c"
+    },
+    {
+      "name": "markdown-nix",
+      "sourceModules": [
+        "@shikijs/langs/nix"
+      ],
+      "grammarSHA256": "df6ae4f31dd46b779ad8fcb5e634962a9ff1108268b5f18f60cf2248bd150d23",
+      "compiledSHA256": "91e28a281c2e55aace311e65f61fb78ef906317edb16ff6c6739ccbcdb474a94"
+    },
+    {
+      "name": "nix",
+      "sourceModules": [
+        "@shikijs/langs/nix"
+      ],
+      "grammarSHA256": "1638d8f96381e18b4f267a7d2f6a8e06aeabbb5654cb258b2713fd9c398bd955",
+      "compiledSHA256": "8aafb5eb3e2d5bae3200fb781e3e552e7b38864ba4f3b474b84aee6c77040a7f"
+    },
+    {
+      "name": "markdown-vue",
+      "sourceModules": [
+        "@shikijs/langs/vue"
+      ],
+      "grammarSHA256": "aab94514da0c813986566897b9434d460bf9114362439fe048155f760f1c15ee",
+      "compiledSHA256": "a8d1506779801e42c2b78286d1998da5dd4f03ae917c37fd27cbb711adca757a"
+    },
+    {
+      "name": "vue-directives",
+      "sourceModules": [
+        "@shikijs/langs/vue"
+      ],
+      "grammarSHA256": "213f56eba72efdab2d82b2b337f9bafd311e6cd5bdc222c350b4749ff07bef20",
+      "compiledSHA256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    {
+      "name": "vue-interpolations",
+      "sourceModules": [
+        "@shikijs/langs/vue"
+      ],
+      "grammarSHA256": "f67793a5f891a2f31eb0245f6bf708458cc497bdca65511dfe0c9eb6cddbf0d8",
+      "compiledSHA256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    {
+      "name": "vue-sfc-style-variable-injection",
+      "sourceModules": [
+        "@shikijs/langs/vue"
+      ],
+      "grammarSHA256": "aee46818802998522891d437464f88ded76c41bad441ea4178cc219627942b78",
+      "compiledSHA256": "a54c1260d618b6b280c3a855815502eeaf1cde5524498d153cb7df780f0a3d8e"
+    },
+    {
+      "name": "vue",
+      "sourceModules": [
+        "@shikijs/langs/vue"
+      ],
+      "grammarSHA256": "7af7076066993ab88c7a94f9ce6bd36b6be56f607687b2b1d270faedcdc31a4a",
+      "compiledSHA256": "e8ecca96cfe74ae0308ff913759908e197e2463dab4fd4ccedfdab201a5a412f"
+    },
+    {
+      "name": "postcss",
+      "sourceModules": [
+        "@shikijs/langs/svelte"
+      ],
+      "grammarSHA256": "25d475645626325e3a7a982684fecbdb5458fe86db79d144387ea67a9c04fd82",
+      "compiledSHA256": "80b752d240d92bd4a5e5723022b2c0f282960b4129efd2f94f6fd1e70011f273"
+    },
+    {
+      "name": "svelte",
+      "sourceModules": [
+        "@shikijs/langs/svelte"
+      ],
+      "grammarSHA256": "5b836c8b1347a7e42013a727a03c36675a627cc1f1314975d9ef32438b0f182f",
+      "compiledSHA256": "3b5840e9e7878d39a51bb425e886e66c3a1e7ca7ef49d37cffd94b85d87ea29a"
+    },
+    {
+      "name": "make",
+      "sourceModules": [
+        "@shikijs/langs/make"
+      ],
+      "grammarSHA256": "a71587d3d69c764f684d722e9da6e957983a2ea23bef2b6c5c749fdb23cdeeb8",
+      "compiledSHA256": "5df51528198a766f26c7bd02150d49d3eb8072d76e55b62a3e31b73396ad3171"
+    },
+    {
+      "name": "groovy",
+      "sourceModules": [
+        "@shikijs/langs/groovy"
+      ],
+      "grammarSHA256": "78ae6be76d00601a6b3f91b22052b402a2fe58dc241778dcbee77837c4cf25e5",
+      "compiledSHA256": "d1eaab716fb5363a397822858db9b89df6a087095aff1bd4d61e22a14ed0b464"
+    }
+  ],
+  "notes": [
+    "Original grammar registration JSON including metadata is retained unchanged.",
+    "Package notices are preserved; this is not an independent audit of every grammar upstream repository.",
+    "Compiled regex data is generated by official oniguruma-to-es modern target and regexpu-core Unicode-set/modifier lowering."
+  ]
+}

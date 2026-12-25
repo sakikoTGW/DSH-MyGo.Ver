@@ -163,6 +163,43 @@ function tempPackage(cssText, body = '<div className={css.x}>a</div>') {
   return { dir, outDir: path.join(dir, 'out') }
 }
 
+test('attachment remove control keeps its desktop opacity under a touch-only media list', () => {
+  // dsh-client-ui-attachment: AttachmentRail.module.css and ComposerAttachments.module.css.
+  const { dir, outDir } = tempPackage(`
+    .remove { opacity: 0; }
+    .remove:focus-visible { opacity: 1; }
+    @media (hover: none), (pointer: coarse) {
+      .remove { opacity: 1; }
+    }
+  `, '<button className={css.remove}>Remove</button>')
+  const result = runCli(['compile', dir, '-o', outDir])
+  assert.equal(result.status, 0, result.stderr)
+  const style = Object.values(readJson(path.join(outDir, 'plugin.ir.json')).styles)[0]
+  assert.equal(style.opacity, 0)
+  assert.equal(style.states['focus-visible'].opacity, 1)
+})
+
+test('pointer media lists match any branch and require every condition within it', () => {
+  const { dir, outDir } = tempPackage(`
+    .x { width: 10px; height: 10px; }
+    @media (hover: none), (any-hover: hover) and (pointer: fine) { .x { width: 20px; } }
+    @media (hover: hover), (pointer: coarse) { .x { height: 30px; } }
+    @media (hover: hover) and (any-pointer: coarse), (hover: none) { .x { width: 40px; } }
+  `)
+  const result = runCli(['compile', dir, '-o', outDir])
+  assert.equal(result.status, 0, result.stderr)
+  const style = Object.values(readJson(path.join(outDir, 'plugin.ir.json')).styles)[0]
+  assert.equal(style.width, 20)
+  assert.equal(style.height, 30)
+})
+
+test('a matching pointer branch does not hide unsupported media queries', () => {
+  const { dir, outDir } = tempPackage('@media (hover: hover), (orientation: portrait) { .x { opacity: 1; } }')
+  const result = runCli(['compile', dir, '-o', outDir])
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /Bad\.module\.css:1:1: error: @media .*orientation.* is not lowered/)
+})
+
 test('box-sizing: content-box refuses a percentage size it cannot convert', () => {
   const { dir, outDir } = tempPackage('.x {\n  box-sizing: content-box;\n  width: 100%;\n  padding: 8px;\n}\n')
   const result = runCli(['compile', dir, '-o', outDir])

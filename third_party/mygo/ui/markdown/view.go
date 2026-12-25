@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/internal/l10n"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
@@ -29,6 +30,10 @@ type Options struct {
 	// All to it. Links to #a-heading, footnote references and a link
 	// whose destination is still coming keep the menu around them.
 	LinkMenu func(m *ui.Menu, url string)
+	// LinkTarget lets the app attach behavior to individual links, such
+	// as a file menu and drag source for local paths only. It receives the
+	// link element for this frame. Pending links and anchors are skipped.
+	LinkTarget func(c *ui.Context, link ui.Element, dest string)
 	// OnLink, when set, handles a click on a link, given its destination.
 	// Without it, links to http, https and mailto addresses open as a
 	// ui.Link opens them, a path without a scheme goes there in the
@@ -99,6 +104,13 @@ type Options struct {
 	// languages it lists, as "mermaid", in place of either.
 	CodeBlock func(c *ui.Context, b *CodeBlockView)
 	Code      map[string]func(c *ui.Context, b *CodeBlockView)
+	// LanguageNamed resolves the language of a code fence. When nil, the
+	// built-in editor.LanguageNamed tokenizers highlight as before. When
+	// set, the returned language's Highlighter, or else its Tokenizer,
+	// highlights the code; nil leaves it plain. Return the same Language
+	// while its definition stays the same. A Highlighter's invalidate
+	// callback may be called from any goroutine to show completed work.
+	LanguageNamed func(string) *editor.Language
 	// WrapCode wraps the lines of code blocks rather than scrolling them
 	// sideways.
 	WrapCode bool
@@ -342,7 +354,7 @@ func build(c *ui.Context, src string, o *Options, streaming bool) ui.Element {
 		root.Selectable()
 		root.CopyData(st.copyData)
 		root.ContextMenu(func(m *ui.Menu) {
-			m.EditItems()
+			m.EditItemsWithCopyAll()
 			if m.Item(l10n.In(c.Locale()).CopyAsMarkdown()).Chosen() {
 				c.Services().WriteClipboardData(markdownData(st.copyMarkdown(root.SelectedTexts())))
 			}
@@ -721,8 +733,13 @@ func (st *viewState) link(c *ui.Context, in *parser.Inline, children func()) {
 	default:
 		l = ui.Link(c, "", "")
 	}
-	if st.o.LinkMenu != nil && !in.Pending && dest != "" && !strings.HasPrefix(dest, "#") {
-		l.ContextMenu(func(m *ui.Menu) { st.o.LinkMenu(m, dest) })
+	if !in.Pending && dest != "" && !strings.HasPrefix(dest, "#") {
+		if st.o.LinkMenu != nil {
+			l.ContextMenu(func(m *ui.Menu) { st.o.LinkMenu(m, dest) })
+		}
+		if st.o.LinkTarget != nil {
+			st.o.LinkTarget(c, l, dest)
+		}
 	}
 	l.TextColor(st.th.Link)
 	l.Children(children)

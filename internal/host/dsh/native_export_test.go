@@ -12,10 +12,8 @@ import (
 	"testing"
 )
 
-func TestInstalledSDKNativeExportUsesOwningProject(t *testing.T) {
-	ctx, cfg := sdkTestConfig(t)
-	cfg.Administration = false
-	cfg.InheritProviderCredentials = true
+func localConversationModel(t *testing.T) {
+	t.Helper()
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages" {
 			http.NotFound(w, r)
@@ -48,9 +46,16 @@ func TestInstalledSDKNativeExportUsesOwningProject(t *testing.T) {
 		emit("message_delta", map[string]any{"delta": map[string]any{"stop_reason": "end_turn", "stop_sequence": nil}, "usage": map[string]int{"output_tokens": 1}})
 		emit("message_stop", map[string]any{})
 	}))
-	defer model.Close()
+	t.Cleanup(model.Close)
 	t.Setenv("DEEPSEEK_BASE_URL", model.URL)
 	t.Setenv("DEEPSEEK_API_KEY", "local-native-export-fixture")
+}
+
+func TestInstalledSDKNativeExportUsesOwningProject(t *testing.T) {
+	ctx, cfg := sdkTestConfig(t)
+	cfg.Administration = false
+	cfg.InheritProviderCredentials = true
+	localConversationModel(t)
 	client := sdkTestClient(t, ctx, cfg)
 	session, err := client.Create(ctx, cfg.WorkingDirectory)
 	if err != nil {

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"sort"
 
-	"dsh-mygo/internal/plugins/slotsapi"
+	"dsh-mygo/internal/plugins/shared/slotsapi"
 )
 
 // slot_dispatch.go implements the runtime semantics of the five official slot

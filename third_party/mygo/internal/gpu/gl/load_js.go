@@ -26,17 +26,17 @@ type Context struct {
 	// to read, grown as needed.
 	scratch js.Value
 	size    int
+	// Objects belong to this context, including uniform locations. Keeping
+	// them globally would retain closed canvases and their GPU contexts.
+	objects   map[uint32]js.Value
+	locations []js.Value
 }
 
 var (
 	// cur is the current context.
-	cur *Context
-	// objects are the WebGL objects by their numbers, which their
-	// property objectKey holds too; locations the uniform locations.
-	objects   = map[uint32]js.Value{}
-	locations = []js.Value{}
-	lastName  uint32
-	lastID    uintptr
+	cur      *Context
+	lastName uint32
+	lastID   uintptr
 	// errLoad is load's error on Linux; the browser has nothing to load.
 	errLoad error
 )
@@ -72,6 +72,26 @@ func (c *Context) Renew() {
 	c.id = lastID
 	c.dual = !c.v.Call("getExtension", "WEBGL_blend_func_extended").IsNull()
 	c.unpackAlign, c.unpackRow = 4, 0
+	c.objects = map[uint32]js.Value{}
+	c.locations = nil
+}
+
+// Close releases the canvas's context and all Go-held WebGL references.
+// Removing a canvas alone leaves its context active until garbage collection,
+// which is too late for apps that repeatedly open and close windows.
+func (c *Context) Close() {
+	if c.v.IsUndefined() || c.v.IsNull() {
+		return
+	}
+	if ext := c.v.Call("getExtension", "WEBGL_lose_context"); !ext.IsNull() && !ext.IsUndefined() {
+		ext.Call("loseContext")
+	}
+	if cur == c {
+		cur = nil
+	}
+	c.v, c.scratch = js.Undefined(), js.Undefined()
+	c.objects, c.locations = nil, nil
+	c.id, c.size = 0, 0
 }
 
 // ID returns the context's number, which changes with Renew.
@@ -130,7 +150,7 @@ func name(v js.Value) uint32 {
 		return 0
 	}
 	lastName++
-	objects[lastName] = v
+	cur.objects[lastName] = v
 	v.Set(objectKey, lastName)
 	return lastName
 }
@@ -140,7 +160,7 @@ func object(n uint32) js.Value {
 	if n == 0 {
 		return js.Null()
 	}
-	if v, ok := objects[n]; ok {
+	if v, ok := cur.objects[n]; ok {
 		return v
 	}
 	return js.Null()
@@ -156,9 +176,9 @@ func number(v js.Value) uint32 {
 
 func deleteObjects(fn string, n int32, names *uint32) {
 	for _, k := range unsafe.Slice(names, n) {
-		if v, ok := objects[k]; ok {
+		if v, ok := cur.objects[k]; ok {
 			call(fn, v)
-			delete(objects, k)
+			delete(cur.objects, k)
 		}
 	}
 }
@@ -242,8 +262,8 @@ func glGetUniformLocation(program uint32, uniform string) int32 {
 	if v.IsNull() {
 		return -1
 	}
-	locations = append(locations, v)
-	return int32(len(locations) - 1)
+	cur.locations = append(cur.locations, v)
+	return int32(len(cur.locations) - 1)
 }
 
 func glGetUniformBlockIndex(program uint32, block string) uint32 {
@@ -259,10 +279,10 @@ func glBindBufferBase(target, index, buffer uint32) {
 }
 
 func location(l int32) js.Value {
-	if l < 0 || int(l) >= len(locations) {
+	if l < 0 || int(l) >= len(cur.locations) {
 		return js.Null()
 	}
-	return locations[l]
+	return cur.locations[l]
 }
 
 func glUniform1i(l, v int32)            { call("uniform1i", location(l), v) }

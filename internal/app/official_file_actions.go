@@ -13,6 +13,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -37,8 +38,18 @@ func fileActionText(c *ui.Context, text string) string {
 // fileActionSource is FileActionSource (types.ts:8-16) reduced to a local
 // source path and the menu surface's image identity.
 type fileActionSource struct {
-	// Path is absolute, or relative to the current workspace.
-	Path string
+	// Path is absolute, or relative to the current workspace. URL inputs are
+	// retained as URLs rather than joined to the workspace.
+	Path                       string
+	URL, Name, OutputExtension string
+	// A non-nil Bytes value includes an intentionally empty original file.
+	Bytes           []byte
+	Blob            func(context.Context, string) (fileSourceBytes, error)
+	ResourceAddress string
+	ResolveResource func(context.Context, string) (fileAuthorizedResource, error)
+	Size            *int64
+	SHA256          string
+	lifetime        context.Context
 	// MediaType is the source MIME, empty when unknown.
 	MediaType string
 	// ImageTarget selects the image surface's menu even when MIME is unknown.
@@ -172,11 +183,21 @@ func (a *desktop) mountFileActionMenu(c *ui.Context, target ui.Element, source f
 	if source.ProjectPath == "" {
 		source.ProjectPath = a.project.Path
 	}
-	source.Path = a.fileActionAbsolute(source)
+	source = a.fileSourceSurface(target, source)
+	if !fileActionHasOriginal(source) {
+		source.Path = a.fileActionAbsolute(source)
+	}
 	if source.MediaType == "" {
 		source.MediaType = mime.TypeByExtension(strings.ToLower(filepath.Ext(source.Path)))
 	}
 	waitUntil := ui.Local(target, "file-menu-first-answer", func() time.Time { return time.Time{} })
+	if a.stateDir != "" && !source.ImageTarget {
+		if fileActionHasOriginal(source) && !shelfWebLink(source) {
+			a.mountOriginalFileDrag(c, target, source)
+		} else {
+			a.shelfFileSource(target, source)
+		}
+	}
 	pluginMenus := ui.Local(target, "plugin-file-menu", func() nativeFileMenuOccurrence { return nativeFileMenuOccurrence{} })
 	menuBuilt := false
 	target.ContextMenu(func(m *ui.Menu) {
@@ -204,7 +225,8 @@ func (a *desktop) mountFileActionMenu(c *ui.Context, target ui.Element, source f
 				return
 			}
 		}
-		for index, item := range a.fileMenuItems(c, source, available) {
+		actionAvailable := available || fileActionHasOriginal(source)
+		for index, item := range a.fileMenuItems(c, source, actionAvailable) {
 			if index > 0 && item.SeparatorBefore {
 				m.Separator()
 			}
@@ -216,6 +238,7 @@ func (a *desktop) mountFileActionMenu(c *ui.Context, target ui.Element, source f
 				c.Invalidate()
 			}
 		}
+		a.shelfFileMenu(c, m, source, actionAvailable)
 	})
 	if !menuBuilt && !c.HasOpenPopover() {
 		_ = pluginMenus.Close()
@@ -228,7 +251,7 @@ func (a *desktop) fileActionsCanSaveAs() bool { return true }
 
 // fileActionAbsolute captures a Host path even when its source is unavailable.
 func (a *desktop) fileActionAbsolute(source fileActionSource) string {
-	if source.Path == "" {
+	if fileActionHasOriginal(source) || source.Path == "" {
 		return ""
 	}
 	path := filepath.FromSlash(source.Path)
@@ -263,6 +286,10 @@ func (a *desktop) fileActionPath(source fileActionSource) (string, bool) {
 // the PNG on the clipboard (files.ts:65-89).
 func (a *desktop) runFileAction(c *ui.Context, source fileActionSource, id string) {
 	a.fileActions.saved = nil
+	if fileActionHasOriginal(source) {
+		a.runOriginalFileAction(c, source, id)
+		return
+	}
 	path, ok := a.fileActionPath(source)
 	failure := "无法保存文件，请检查源文件和目标位置后重试"
 	if id == "copyImage" {
@@ -303,12 +330,16 @@ func (a *desktop) runFileAction(c *ui.Context, source fileActionSource, id strin
 		if directory, err := a.fileActionDownloadsDir(); err == nil && directory != "" {
 			name = filepath.Join(directory, name)
 		}
-		saved, err := mygo.Dialog.SaveCopy(path, name)
+		saved, err := mygo.Dialog.Save(mygo.SaveDialogOptions{DefaultPath: name})
 		if err != nil {
 			a.notice = fileActionText(c, failure)
 			return
 		}
 		if saved == "" {
+			return
+		}
+		if err := saveExportAtomically(path, saved, io.Copy, replaceOfficialShortcutFile); err != nil {
+			a.notice = fileActionText(c, failure)
 			return
 		}
 		a.fileActionSaved(c, saved, "已保存")
@@ -354,6 +385,11 @@ func fileActionDownload(from, directory, name string) (string, error) {
 			continue
 		}
 		if err != nil {
+			// Windows can return access denied for an existing directory.
+			// Skip any occupied name; OpenFile still reserves new names exclusively.
+			if _, statErr := os.Lstat(path); statErr == nil {
+				continue
+			}
 			return "", err
 		}
 		_, copyErr := io.Copy(destination, source)

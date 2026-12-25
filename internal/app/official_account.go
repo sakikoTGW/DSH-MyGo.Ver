@@ -8,6 +8,8 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -49,9 +51,11 @@ type accountState struct {
 	balances                         *accountBalances
 	loading, loaded, busy            bool
 	menuOpen, loginOpen, signOutOpen bool
+	quotaCode                        string
 	signOutImpact                    string
 	error, copied                    string
 	browserError                     string // survives polling while authorization is pending
+	openedAttempt                    string // attempt whose authorize URL was handed to the browser
 	timer                            *time.Timer
 	avatar                           ui.ImageSource
 	avatarURL                        string
@@ -130,21 +134,40 @@ func (a *desktop) acceptAccount(raw json.RawMessage) {
 		a.account.error = "account/protocol: invalid account state"
 		return
 	}
-	changed := a.account.view == nil || a.account.view.Status != view.Status || update.Type == "credentials-changed" || view.UpdateType == "credentials-changed"
+	initializeModel := view.Status == "credential-stored" && view.Attempt != nil && view.Attempt.Phase == "succeeded" &&
+		(a.account.view == nil || a.account.view.Attempt == nil || a.account.view.Attempt.Phase != "succeeded")
+	credentialsChanged := update.Type == "credentials-changed" || view.UpdateType == "credentials-changed"
+	initialSnapshot := a.account.view == nil && !credentialsChanged
+	changed := a.account.view == nil || a.account.view.Status != view.Status || credentialsChanged
 	reset := changed || a.account.notifications.streamFailure != "" || a.nativeAccountUI().failed() || a.account.streamGeneration != a.admin.epoch
 	a.account.streamGeneration = a.admin.epoch
 	a.account.notifications.streamFailure = ""
+	if a.accountSignedIn() && (view.Status != "credential-stored" || credentialsChanged) {
+		a.account.quotaCode = ""
+	}
 	a.account.view = &view
+	// A sign-in attempt can be created in "initializing" and only publish its
+	// authorize URL on a later state update; open the browser when it arrives.
+	openAuthorize := view.Attempt != nil && view.Attempt.AuthorizeURL != "" && a.account.loginOpen && view.Attempt.ID != a.account.openedAttempt
 	if changed || !accountAttemptActive(&view) {
 		a.account.browserError = ""
 	}
 	a.account.error = a.account.browserError
+	if openAuthorize {
+		a.account.openedAttempt = view.Attempt.ID
+		a.debugSignIn("authorize url arrived phase=" + view.Attempt.Phase)
+		a.openAccountURL(view.Attempt.AuthorizeURL)
+	}
 	if changed {
 		a.account.detailsGeneration++
 		a.account.profile, a.account.balances = nil, nil
 		a.account.avatar, a.account.avatarURL = nil, ""
 		a.resetAccountNotifications()
-		a.invalidateModelCatalog()
+		// The first snapshot describes the same credentials used by the
+		// startup request. Login, logout and credential changes still refresh it.
+		if !initialSnapshot || a.client == nil || a.settings.modelsClient != a.client || a.settings.modelsError != "" {
+			a.invalidateModelCatalog()
+		}
 	}
 	if view.Status == "credential-stored" {
 		a.account.notifications.sessionExpired = false
@@ -156,6 +179,7 @@ func (a *desktop) acceptAccount(raw json.RawMessage) {
 			a.refreshAccountNotifications()
 		}
 	} else {
+		a.settings.modelsInitializePending = false
 		if changed {
 			a.resetAccountBonuses()
 		}
@@ -165,6 +189,9 @@ func (a *desktop) acceptAccount(raw json.RawMessage) {
 		a.account.avatarURL = ""
 	}
 	a.publishAccountUI(reset)
+	if initializeModel {
+		a.requestAccountDefaultModel()
+	}
 	if accountAttemptActive(&view) {
 		a.pollAccount()
 	}
@@ -254,21 +281,57 @@ func (a *desktop) beginSignIn() {
 	a.startSignInAttempt()
 }
 
+// debugSignIn appends a temporary trace used to diagnose a stuck account login.
+// Messages must not include account payloads, authorization URLs or credentials.
+func (a *desktop) debugSignIn(message string) {
+	f, err := os.OpenFile(filepath.Join(a.stateDir, "signin-debug.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, "%s %s\n", time.Now().Format(time.RFC3339Nano), message)
+}
+
 func (a *desktop) startSignInAttempt() {
 	a.account.busy = true
 	a.account.error, a.account.browserError = "", ""
+	a.debugSignIn("startSignIn begin")
 	a.accountCall("account", "startSignIn", []any{a.accountMetadata()}, func(raw json.RawMessage, err error) {
+		a.debugSignIn("startSignIn completed")
 		a.account.busy = false
 		if err != nil {
 			a.account.error = err.Error()
 			return
 		}
 		a.acceptAccount(raw)
-		if view := a.account.view; view != nil && view.Attempt != nil && view.Attempt.AuthorizeURL != "" {
-			a.openAccountURL(view.Attempt.AuthorizeURL)
-		}
+		a.scheduleAccountSignInTimeout()
 	})
 }
+
+// scheduleAccountSignInTimeout turns a sign-in attempt that never publishes an
+// authorize URL into a visible error instead of an endless spinner.
+func (a *desktop) scheduleAccountSignInTimeout() {
+	view := a.account.view
+	if view == nil || view.Attempt == nil || view.Attempt.AuthorizeURL != "" || a.window == nil {
+		return
+	}
+	attemptID := view.Attempt.ID
+	time.AfterFunc(15*time.Second, func() {
+		if a.ctx.Err() != nil {
+			return
+		}
+		a.window.Update(func() {
+			view := a.account.view
+			if view == nil || view.Attempt == nil || view.Attempt.ID != attemptID || view.Attempt.AuthorizeURL != "" || !accountAttemptActive(view) {
+				return
+			}
+			a.debugSignIn("signIn attempt stuck phase=" + view.Attempt.Phase)
+			a.account.browserError = "登录服务没有返回授权地址，请重试"
+			a.account.error = a.account.browserError
+		})
+	})
+}
+
 func (a *desktop) cancelSignIn(closeDialog bool) {
 	view := a.account.view
 	if view == nil || view.Attempt == nil || !accountAttemptActive(view) {
@@ -297,7 +360,7 @@ func (a *desktop) accountClients() map[*dsh.Client]struct{} {
 		clients[a.client] = struct{}{}
 	}
 	for _, runtime := range a.runtimes {
-		if runtime != nil && runtime.client != nil {
+		if !a.isolateWorkspaces && runtime != nil && runtime.client != nil {
 			clients[runtime.client] = struct{}{}
 		}
 	}
@@ -357,6 +420,7 @@ func (a *desktop) signOut() {
 	// signed-out hook. Ask each runtime to stop that work first, but keep the
 	// request bounded: a slow transport must not hold the confirmation dialog
 	// open. This is not a native owner-access revocation.
+	generation := a.workspaceGeneration
 	remaining := len(clients)
 	for client := range clients {
 		go func(client *dsh.Client) {
@@ -366,7 +430,11 @@ func (a *desktop) signOut() {
 			if a.ctx.Err() != nil {
 				return
 			}
-			a.window.Update(func() {
+			a.updateRuntimeUI(func() {
+				// Waiting for the old Host must never sign out a new workspace.
+				if generation != a.workspaceGeneration {
+					return
+				}
 				remaining--
 				if remaining == 0 {
 					a.issueSignOut()
@@ -430,13 +498,16 @@ func (a *desktop) accountTopUpURL() string {
 // openAccountURL opens a Host-provided account destination in the system browser.
 // It passes no app credentials; the browser uses its own login session and cookies.
 func (a *desktop) openAccountURL(target string) {
+	a.debugSignIn("openAccountURL requested")
 	parsed, err := url.Parse(target)
 	if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "https" && parsed.Scheme != "http") {
 		a.account.browserError = "登录地址不可用"
 	} else if err := openExternalURL(target); err != nil {
+		a.debugSignIn("openExternalURL failed")
 		a.account.browserError = "无法自动打开浏览器，请点“复制登录链接”手动打开。"
 	} else {
 		a.account.browserError = ""
+		a.debugSignIn("openExternalURL ok")
 	}
 	a.account.error = a.account.browserError
 	if a.account.browserError != "" {
@@ -581,7 +652,7 @@ func (a *desktop) accountFooter(c *ui.Context, wide bool) {
 			}
 			if row("paper-plane-medium", "意见反馈").Clicked() {
 				a.account.menuOpen = false
-				a.openAccountURL("https://trtgsjkv6r.feishu.cn/share/base/form/shrcnlCoGElW7MQznGy9r3YYXcg?hide_uid=1&hide_device_info=1&hide_harness_version=1")
+				a.openAccountURL(feedbackQuestionnaireURL(readFeedbackDeviceInfo()))
 			}
 			if signedIn {
 				if row("logout", "退出登录").Disabled(a.account.busy).Clicked() {
@@ -974,6 +1045,7 @@ func (a *desktop) accountSignInPrompt(c *ui.Context, authorizeURL string) {
 }
 
 func (a *desktop) accountDialogs(c *ui.Context) {
+	a.quotaNotice(c, a.openPlatformPage)
 	viewportWidth, _ := c.Size()
 	if a.account.loginOpen && !a.welcomeActive() {
 		open := true

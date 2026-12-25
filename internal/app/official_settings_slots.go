@@ -3,7 +3,7 @@ package app
 import (
 	"github.com/egoist/mygo/ui"
 
-	"dsh-mygo/internal/plugins/kernel/slots"
+	"dsh-mygo/internal/plugins/shared/slots"
 )
 
 // settingsModelsFooter is the native counterpart of the installed shell's

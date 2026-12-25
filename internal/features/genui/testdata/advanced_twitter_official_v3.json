@@ -1,0 +1,1722 @@
+[
+  {
+    "text": "",
+    "limit": 280,
+    "weightedLength": 0,
+    "valid": false,
+    "permillage": 0,
+    "urls": []
+  },
+  {
+    "text": "hello",
+    "limit": 280,
+    "weightedLength": 5,
+    "valid": true,
+    "permillage": 17,
+    "urls": []
+  },
+  {
+    "text": "你好",
+    "limit": 280,
+    "weightedLength": 4,
+    "valid": true,
+    "permillage": 14,
+    "urls": []
+  },
+  {
+    "text": "é",
+    "limit": 280,
+    "weightedLength": 1,
+    "valid": true,
+    "permillage": 3,
+    "urls": []
+  },
+  {
+    "text": "é",
+    "limit": 280,
+    "weightedLength": 1,
+    "valid": true,
+    "permillage": 3,
+    "urls": []
+  },
+  {
+    "text": "﻿",
+    "limit": 280,
+    "weightedLength": 2,
+    "valid": false,
+    "permillage": 7,
+    "urls": []
+  },
+  {
+    "text": "￾",
+    "limit": 280,
+    "weightedLength": 2,
+    "valid": false,
+    "permillage": 7,
+    "urls": []
+  },
+  {
+    "text": "￿",
+    "limit": 280,
+    "weightedLength": 2,
+    "valid": false,
+    "permillage": 7,
+    "urls": []
+  },
+  {
+    "text": "\u0000",
+    "limit": 280,
+    "weightedLength": 1,
+    "valid": true,
+    "permillage": 3,
+    "urls": []
+  },
+  {
+    "text": "  ",
+    "limit": 280,
+    "weightedLength": 4,
+    "valid": true,
+    "permillage": 14,
+    "urls": []
+  },
+  {
+    "text": "‍",
+    "limit": 280,
+    "weightedLength": 1,
+    "valid": true,
+    "permillage": 3,
+    "urls": []
+  },
+  {
+    "text": "  　",
+    "limit": 280,
+    "weightedLength": 5,
+    "valid": true,
+    "permillage": 17,
+    "urls": []
+  },
+  {
+    "text": "󰀽󰑩",
+    "limit": 280,
+    "weightedLength": 4,
+    "valid": true,
+    "permillage": 14,
+    "urls": []
+  },
+  {
+    "text": "�",
+    "limit": 280,
+    "weightedLength": 6,
+    "valid": true,
+    "permillage": 21,
+    "urls": []
+  },
+  {
+    "text": "􏿽",
+    "limit": 280,
+    "weightedLength": 2,
+    "valid": true,
+    "permillage": 7,
+    "urls": []
+  },
+  {
+    "text": "􏿿",
+    "limit": 280,
+    "weightedLength": 2,
+    "valid": true,
+    "permillage": 7,
+    "urls": []
+  },
+  {
+    "text": "퟿",
+    "limit": 280,
+    "weightedLength": 4,
+    "valid": true,
+    "permillage": 14,
+    "urls": []
+  },
+  {
+    "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "limit": 280,
+    "weightedLength": 279,
+    "valid": true,
+    "permillage": 996,
+    "urls": []
+  },
+  {
+    "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "limit": 280,
+    "weightedLength": 280,
+    "valid": true,
+    "permillage": 1000,
+    "urls": []
+  },
+  {
+    "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "limit": 280,
+    "weightedLength": 281,
+    "valid": false,
+    "permillage": 1003,
+    "urls": []
+  },
+  {
+    "text": "你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好你好",
+    "limit": 280,
+    "weightedLength": 284,
+    "valid": false,
+    "permillage": 1014,
+    "urls": []
+  },
+  {
+    "text": "👩‍💻",
+    "limit": 280,
+    "weightedLength": 2,
+    "valid": true,
+    "permillage": 7,
+    "urls": []
+  },
+  {
+    "text": "a👩‍💻b",
+    "limit": 280,
+    "weightedLength": 4,
+    "valid": true,
+    "permillage": 14,
+    "urls": []
+  },
+  {
+    "text": "👩‍💻 https://example.com/👩‍💻",
+    "limit": 280,
+    "weightedLength": 28,
+    "valid": true,
+    "permillage": 100,
+    "urls": [
+      {
+        "url": "https://example.com/",
+        "indices": [
+          6,
+          26
+        ]
+      }
+    ]
+  },
+  {
+    "text": "👩‍💻👩‍💻👩‍💻",
+    "limit": 280,
+    "weightedLength": 6,
+    "valid": true,
+    "permillage": 21,
+    "urls": []
+  },
+  {
+    "text": "👨‍👩‍👧‍👦",
+    "limit": 280,
+    "weightedLength": 2,
+    "valid": true,
+    "permillage": 7,
+    "urls": []
+  },
+  {
+    "text": "a👨‍👩‍👧‍👦b",
+    "limit": 280,
+    "weightedLength": 4,
+    "valid": true,
+    "permillage": 14,
+    "urls": []
+  },
+  {
+    "text": "👨‍👩‍👧‍👦 https://example.com/👨‍👩‍👧‍👦",
+    "limit": 280,
+    "weightedLength": 28,
+    "valid": true,
+    "permillage": 100,
+    "urls": [
+      {
+        "url": "https://example.com/",
+        "indices": [
+          12,
+          32
+        ]
+      }
+    ]
+  },
+  {
+    "text": "👨‍👩‍👧‍👦👨‍👩‍👧‍👦👨‍👩‍👧‍👦",
+    "limit": 280,
+    "weightedLength": 6,
+    "valid": true,
+    "permillage": 21,
+    "urls": []
+  },
+  {
+    "text": "🇨🇳",
+    "limit": 280,
+    "weightedLength": 2,
+    "valid": true,
+    "permillage": 7,
+    "urls": []
+  },
+  {
+    "text": "a🇨🇳b",
+    "limit": 280,
+    "weightedLength": 4,
+    "valid": true,
+    "permillage": 14,
+    "urls": []
+  },
+  {
+    "text": "🇨🇳 https://example.com/🇨🇳",
+    "limit": 280,
+    "weightedLength": 28,
+    "valid": true,
+    "permillage": 100,
+    "urls": [
+      {
+        "url": "https://example.com/",
+        "indices": [
+          5,
+          25
+        ]
+      }
+    ]
+  },
+  {
+    "text": "🇨🇳🇨🇳🇨🇳",
+    "limit": 280,
+    "weightedLength": 6,
+    "valid": true,
+    "permillage": 21,
+    "urls": []
+  },
+  {
+    "text": "🇺🇸",
+    "limit": 280,
+    "weightedLength": 2,
+    "valid": true,
+    "permillage": 7,
+    "urls": []
+  },
+  {
+    "text": "a🇺🇸b",
+    "limit": 280,
+    "weightedLength": 4,
+    "valid": true,
+    "permillage": 14,
+    "urls": []
+  },
+  {
+    "text": "🇺🇸 https://example.com/🇺🇸",
+    "limit": 280,
+    "weightedLength": 28,
+    "valid": true,
+    "permillage": 100,
+    "urls": [
+      {
+        "url": "https://example.com/",
+        "indices": [
+          5,
+          25
+        ]
+      }
+    ]
+  },
+  {
+    "text": "🇺🇸🇺🇸🇺🇸",
+    "limit": 280,
+    "weightedLength": 6,
+    "valid": true,
+    "permillage": 21,
+    "urls": []
+  },
+  {
+    "text": "👩🏽‍💻",
+    "limit": 280,
+    "weightedLength": 2,
+    "valid": true,
+    "permillage": 7,
+    "urls": []
+  },
+  {
+    "text": "a👩🏽‍💻b",
+    "limit": 280,
+    "weightedLength": 4,
+    "valid": true,
+    "permillage": 14,
+    "urls": []
+  },
+  {
+    "text": "👩🏽‍💻 https://example.com/👩🏽‍💻",
+    "limit": 280,
+    "weightedLength": 28,
+    "valid": true,
+    "permillage": 100,
+    "urls": [
+      {
+        "url": "https://example.com/",
+        "indices": [
+          8,
+          28
+        ]
+      }
+    ]
+  },
+  {
+    "text": "👩🏽‍💻👩🏽‍💻👩🏽‍💻",
+    "limit": 280,
+    "weightedLength": 6,
+    "valid": true,
+    "permillage": 21,
+    "urls": []
+  },
+  {
+    "text": "🏳️‍🌈",
+    "limit": 280,
+    "weightedLength": 2,
+    "valid": true,
+    "permillage": 7,
+    "urls": []
+  },
+  {
+    "text": "a🏳️‍🌈b",
+    "limit": 280,
+    "weightedLength": 4,
+    "valid": true,
+    "permillage": 14,
+    "urls": []
+  },
+  {
+    "text": "🏳️‍🌈 https://example.com/🏳️‍🌈",
+    "limit": 280,
+    "weightedLength": 28,
+    "valid": true,
+    "permillage": 100,
+    "urls": [
+      {
+        "url": "https://example.com/",
+        "indices": [
+          7,
+          27
+        ]
+      }
+    ]
+  },
+  {
+    "text": "🏳️‍🌈🏳️‍🌈🏳️‍🌈",
+    "limit": 280,
+    "weightedLength": 6,
+    "valid": true,
+    "permillage": 21,
+    "urls": []
+  },
+  {
+    "text": "👩‍❤️‍💋‍👩",
+    "limit": 280,
+    "weightedLength": 2,
+    "valid": true,
+    "permillage": 7,
+    "urls": []
+  },
+  {
+    "text": "a👩‍❤️‍💋‍👩b",
+    "limit": 280,
+    "weightedLength": 4,
+    "valid": true,
+    "permillage": 14,
+    "urls": []
+  },
+  {
+    "text": "👩‍❤️‍💋‍👩 https://example.com/👩‍❤️‍💋‍👩",
+    "limit": 280,
+    "weightedLength": 28,
+    "valid": true,
+    "permillage": 100,
+    "urls": [
+      {
+        "url": "https://example.com/",
+        "indices": [
+          12,
+          32
+        ]
+      }
+    ]
+  },
+  {
+    "text": "👩‍❤️‍💋‍👩👩‍❤️‍💋‍👩👩‍❤️‍💋‍👩",
+    "limit": 280,
+    "weightedLength": 6,
+    "valid": true,
+    "permillage": 21,
+    "urls": []
+  },
+  {
+    "text": "1️⃣",
+    "limit": 280,
+    "weightedLength": 2,
+    "valid": true,
+    "permillage": 7,
+    "urls": []
+  },
+  {
+    "text": "a1️⃣b",
+    "limit": 280,
+    "weightedLength": 4,
+    "valid": true,
+    "permillage": 14,
+    "urls": []
+  },
+  {
+    "text": "1️⃣ https://example.com/1️⃣",
+    "limit": 280,
+    "weightedLength": 30,
+    "valid": true,
+    "permillage": 107,
+    "urls": [
+      {
+        "url": "https://example.com/1",
+        "indices": [
+          4,
+          25
+        ]
+      }
+    ]
+  },
+  {
+    "text": "1️⃣1️⃣1️⃣",
+    "limit": 280,
+    "weightedLength": 6,
+    "valid": true,
+    "permillage": 21,
+    "urls": []
+  },
+  {
+    "text": "#️⃣",
+    "limit": 280,
+    "weightedLength": 2,
+    "valid": true,
+    "permillage": 7,
+    "urls": []
+  },
+  {
+    "text": "a#️⃣b",
+    "limit": 280,
+    "weightedLength": 4,
+    "valid": true,
+    "permillage": 14,
+    "urls": []
+  },
+  {
+    "text": "#️⃣ https://example.com/#️⃣",
+    "limit": 280,
+    "weightedLength": 30,
+    "valid": true,
+    "permillage": 107,
+    "urls": [
+      {
+        "url": "https://example.com/#",
+        "indices": [
+          4,
+          25
+        ]
+      }
+    ]
+  },
+  {
+    "text": "#️⃣#️⃣#️⃣",
+    "limit": 280,
+    "weightedLength": 6,
+    "valid": true,
+    "permillage": 21,
+    "urls": []
+  },
+  {
+    "text": "*️⃣",
+    "limit": 280,
+    "weightedLength": 2,
+    "valid": true,
+    "permillage": 7,
+    "urls": []
+  },
+  {
+    "text": "a*️⃣b",
+    "limit": 280,
+    "weightedLength": 4,
+    "valid": true,
+    "permillage": 14,
+    "urls": []
+  },
+  {
+    "text": "*️⃣ https://example.com/*️⃣",
+    "limit": 280,
+    "weightedLength": 28,
+    "valid": true,
+    "permillage": 100,
+    "urls": [
+      {
+        "url": "https://example.com/",
+        "indices": [
+          4,
+          24
+        ]
+      }
+    ]
+  },
+  {
+    "text": "*️⃣*️⃣*️⃣",
+    "limit": 280,
+    "weightedLength": 6,
+    "valid": true,
+    "permillage": 21,
+    "urls": []
+  },
+  {
+    "text": "©️",
+    "limit": 280,
+    "weightedLength": 2,
+    "valid": true,
+    "permillage": 7,
+    "urls": []
+  },
+  {
+    "text": "a©️b",
+    "limit": 280,
+    "weightedLength": 4,
+    "valid": true,
+    "permillage": 14,
+    "urls": []
+  },
+  {
+    "text": "©️ https://example.com/©️",
+    "limit": 280,
+    "weightedLength": 28,
+    "valid": true,
+    "permillage": 100,
+    "urls": [
+      {
+        "url": "https://example.com/",
+        "indices": [
+          3,
+          23
+        ]
+      }
+    ]
+  },
+  {
+    "text": "©️©️©️",
+    "limit": 280,
+    "weightedLength": 6,
+    "valid": true,
+    "permillage": 21,
+    "urls": []
+  },
+  {
+    "text": "☺️",
+    "limit": 280,
+    "weightedLength": 2,
+    "valid": true,
+    "permillage": 7,
+    "urls": []
+  },
+  {
+    "text": "a☺️b",
+    "limit": 280,
+    "weightedLength": 4,
+    "valid": true,
+    "permillage": 14,
+    "urls": []
+  },
+  {
+    "text": "☺️ https://example.com/☺️",
+    "limit": 280,
+    "weightedLength": 28,
+    "valid": true,
+    "permillage": 100,
+    "urls": [
+      {
+        "url": "https://example.com/",
+        "indices": [
+          3,
+          23
+        ]
+      }
+    ]
+  },
+  {
+    "text": "☺️☺️☺️",
+    "limit": 280,
+    "weightedLength": 6,
+    "valid": true,
+    "permillage": 21,
+    "urls": []
+  },
+  {
+    "text": "🤦🏿‍♂️",
+    "limit": 280,
+    "weightedLength": 2,
+    "valid": true,
+    "permillage": 7,
+    "urls": []
+  },
+  {
+    "text": "a🤦🏿‍♂️b",
+    "limit": 280,
+    "weightedLength": 4,
+    "valid": true,
+    "permillage": 14,
+    "urls": []
+  },
+  {
+    "text": "🤦🏿‍♂️ https://example.com/🤦🏿‍♂️",
+    "limit": 280,
+    "weightedLength": 28,
+    "valid": true,
+    "permillage": 100,
+    "urls": [
+      {
+        "url": "https://example.com/",
+        "indices": [
+          8,
+          28
+        ]
+      }
+    ]
+  },
+  {
+    "text": "🤦🏿‍♂️🤦🏿‍♂️🤦🏿‍♂️",
+    "limit": 280,
+    "weightedLength": 6,
+    "valid": true,
+    "permillage": 21,
+    "urls": []
+  },
+  {
+    "text": "🏴󠁧󠁢󠁳󠁣󠁴󠁿",
+    "limit": 280,
+    "weightedLength": 2,
+    "valid": true,
+    "permillage": 7,
+    "urls": []
+  },
+  {
+    "text": "a🏴󠁧󠁢󠁳󠁣󠁴󠁿b",
+    "limit": 280,
+    "weightedLength": 4,
+    "valid": true,
+    "permillage": 14,
+    "urls": []
+  },
+  {
+    "text": "🏴󠁧󠁢󠁳󠁣󠁴󠁿 https://example.com/🏴󠁧󠁢󠁳󠁣󠁴󠁿",
+    "limit": 280,
+    "weightedLength": 28,
+    "valid": true,
+    "permillage": 100,
+    "urls": [
+      {
+        "url": "https://example.com/",
+        "indices": [
+          15,
+          35
+        ]
+      }
+    ]
+  },
+  {
+    "text": "🏴󠁧󠁢󠁳󠁣󠁴󠁿🏴󠁧󠁢󠁳󠁣󠁴󠁿🏴󠁧󠁢󠁳󠁣󠁴󠁿",
+    "limit": 280,
+    "weightedLength": 6,
+    "valid": true,
+    "permillage": 21,
+    "urls": []
+  },
+  {
+    "text": "🧑‍🚀",
+    "limit": 280,
+    "weightedLength": 5,
+    "valid": true,
+    "permillage": 17,
+    "urls": []
+  },
+  {
+    "text": "a🧑‍🚀b",
+    "limit": 280,
+    "weightedLength": 7,
+    "valid": true,
+    "permillage": 25,
+    "urls": []
+  },
+  {
+    "text": "🧑‍🚀 https://example.com/🧑‍🚀",
+    "limit": 280,
+    "weightedLength": 34,
+    "valid": true,
+    "permillage": 121,
+    "urls": [
+      {
+        "url": "https://example.com/",
+        "indices": [
+          6,
+          26
+        ]
+      }
+    ]
+  },
+  {
+    "text": "🧑‍🚀🧑‍🚀🧑‍🚀",
+    "limit": 280,
+    "weightedLength": 15,
+    "valid": true,
+    "permillage": 53,
+    "urls": []
+  },
+  {
+    "text": "🫠",
+    "limit": 280,
+    "weightedLength": 2,
+    "valid": true,
+    "permillage": 7,
+    "urls": []
+  },
+  {
+    "text": "a🫠b",
+    "limit": 280,
+    "weightedLength": 4,
+    "valid": true,
+    "permillage": 14,
+    "urls": []
+  },
+  {
+    "text": "🫠 https://example.com/🫠",
+    "limit": 280,
+    "weightedLength": 28,
+    "valid": true,
+    "permillage": 100,
+    "urls": [
+      {
+        "url": "https://example.com/",
+        "indices": [
+          3,
+          23
+        ]
+      }
+    ]
+  },
+  {
+    "text": "🫠🫠🫠",
+    "limit": 280,
+    "weightedLength": 6,
+    "valid": true,
+    "permillage": 21,
+    "urls": []
+  },
+  {
+    "text": "🇦",
+    "limit": 280,
+    "weightedLength": 2,
+    "valid": true,
+    "permillage": 7,
+    "urls": []
+  },
+  {
+    "text": "a🇦b",
+    "limit": 280,
+    "weightedLength": 4,
+    "valid": true,
+    "permillage": 14,
+    "urls": []
+  },
+  {
+    "text": "🇦 https://example.com/🇦",
+    "limit": 280,
+    "weightedLength": 28,
+    "valid": true,
+    "permillage": 100,
+    "urls": [
+      {
+        "url": "https://example.com/",
+        "indices": [
+          3,
+          23
+        ]
+      }
+    ]
+  },
+  {
+    "text": "🇦🇦🇦",
+    "limit": 280,
+    "weightedLength": 6,
+    "valid": true,
+    "permillage": 21,
+    "urls": []
+  },
+  {
+    "text": "🏴‍☠️",
+    "limit": 280,
+    "weightedLength": 2,
+    "valid": true,
+    "permillage": 7,
+    "urls": []
+  },
+  {
+    "text": "a🏴‍☠️b",
+    "limit": 280,
+    "weightedLength": 4,
+    "valid": true,
+    "permillage": 14,
+    "urls": []
+  },
+  {
+    "text": "🏴‍☠️ https://example.com/🏴‍☠️",
+    "limit": 280,
+    "weightedLength": 28,
+    "valid": true,
+    "permillage": 100,
+    "urls": [
+      {
+        "url": "https://example.com/",
+        "indices": [
+          6,
+          26
+        ]
+      }
+    ]
+  },
+  {
+    "text": "🏴‍☠️🏴‍☠️🏴‍☠️",
+    "limit": 280,
+    "weightedLength": 6,
+    "valid": true,
+    "permillage": 21,
+    "urls": []
+  },
+  {
+    "text": "👨🏻‍🤝‍👨🏿",
+    "limit": 280,
+    "weightedLength": 8,
+    "valid": true,
+    "permillage": 28,
+    "urls": []
+  },
+  {
+    "text": "a👨🏻‍🤝‍👨🏿b",
+    "limit": 280,
+    "weightedLength": 10,
+    "valid": true,
+    "permillage": 35,
+    "urls": []
+  },
+  {
+    "text": "👨🏻‍🤝‍👨🏿 https://example.com/👨🏻‍🤝‍👨🏿",
+    "limit": 280,
+    "weightedLength": 40,
+    "valid": true,
+    "permillage": 142,
+    "urls": [
+      {
+        "url": "https://example.com/",
+        "indices": [
+          13,
+          33
+        ]
+      }
+    ]
+  },
+  {
+    "text": "👨🏻‍🤝‍👨🏿👨🏻‍🤝‍👨🏿👨🏻‍🤝‍👨🏿",
+    "limit": 280,
+    "weightedLength": 24,
+    "valid": true,
+    "permillage": 85,
+    "urls": []
+  },
+  {
+    "text": "⚕️",
+    "limit": 280,
+    "weightedLength": 2,
+    "valid": true,
+    "permillage": 7,
+    "urls": []
+  },
+  {
+    "text": "a⚕️b",
+    "limit": 280,
+    "weightedLength": 4,
+    "valid": true,
+    "permillage": 14,
+    "urls": []
+  },
+  {
+    "text": "⚕️ https://example.com/⚕️",
+    "limit": 280,
+    "weightedLength": 28,
+    "valid": true,
+    "permillage": 100,
+    "urls": [
+      {
+        "url": "https://example.com/",
+        "indices": [
+          3,
+          23
+        ]
+      }
+    ]
+  },
+  {
+    "text": "⚕️⚕️⚕️",
+    "limit": 280,
+    "weightedLength": 6,
+    "valid": true,
+    "permillage": 21,
+    "urls": []
+  },
+  {
+    "text": "https://example.com/a-very-long-link",
+    "limit": 280,
+    "weightedLength": 23,
+    "valid": true,
+    "permillage": 82,
+    "urls": [
+      {
+        "url": "https://example.com/a-very-long-link",
+        "indices": [
+          0,
+          36
+        ]
+      }
+    ]
+  },
+  {
+    "text": "👩‍💻 https://example.com/a-very-long-link 你好",
+    "limit": 280,
+    "weightedLength": 31,
+    "valid": true,
+    "permillage": 110,
+    "urls": [
+      {
+        "url": "https://example.com/a-very-long-link",
+        "indices": [
+          6,
+          42
+        ]
+      }
+    ]
+  },
+  {
+    "text": "example.com",
+    "limit": 280,
+    "weightedLength": 23,
+    "valid": true,
+    "permillage": 82,
+    "urls": [
+      {
+        "url": "example.com",
+        "indices": [
+          0,
+          11
+        ]
+      }
+    ]
+  },
+  {
+    "text": "👩‍💻 example.com 你好",
+    "limit": 280,
+    "weightedLength": 31,
+    "valid": true,
+    "permillage": 110,
+    "urls": [
+      {
+        "url": "example.com",
+        "indices": [
+          6,
+          17
+        ]
+      }
+    ]
+  },
+  {
+    "text": "https://en.wikipedia.org/wiki/Foo_(bar).",
+    "limit": 280,
+    "weightedLength": 24,
+    "valid": true,
+    "permillage": 85,
+    "urls": [
+      {
+        "url": "https://en.wikipedia.org/wiki/Foo_(bar)",
+        "indices": [
+          0,
+          39
+        ]
+      }
+    ]
+  },
+  {
+    "text": "👩‍💻 https://en.wikipedia.org/wiki/Foo_(bar). 你好",
+    "limit": 280,
+    "weightedLength": 32,
+    "valid": true,
+    "permillage": 114,
+    "urls": [
+      {
+        "url": "https://en.wikipedia.org/wiki/Foo_(bar)",
+        "indices": [
+          6,
+          45
+        ]
+      }
+    ]
+  },
+  {
+    "text": "foo@example.com",
+    "limit": 280,
+    "weightedLength": 15,
+    "valid": true,
+    "permillage": 53,
+    "urls": []
+  },
+  {
+    "text": "👩‍💻 foo@example.com 你好",
+    "limit": 280,
+    "weightedLength": 23,
+    "valid": true,
+    "permillage": 82,
+    "urls": []
+  },
+  {
+    "text": "https://例子.中国/👩‍💻",
+    "limit": 280,
+    "weightedLength": 25,
+    "valid": true,
+    "permillage": 89,
+    "urls": [
+      {
+        "url": "https://例子.中国/",
+        "indices": [
+          0,
+          14
+        ]
+      }
+    ]
+  },
+  {
+    "text": "👩‍💻 https://例子.中国/👩‍💻 你好",
+    "limit": 280,
+    "weightedLength": 33,
+    "valid": true,
+    "permillage": 117,
+    "urls": [
+      {
+        "url": "https://例子.中国/",
+        "indices": [
+          6,
+          20
+        ]
+      }
+    ]
+  },
+  {
+    "text": "HTTPS://EXAMPLE.COM/AbC",
+    "limit": 280,
+    "weightedLength": 23,
+    "valid": true,
+    "permillage": 82,
+    "urls": [
+      {
+        "url": "HTTPS://EXAMPLE.COM/AbC",
+        "indices": [
+          0,
+          23
+        ]
+      }
+    ]
+  },
+  {
+    "text": "👩‍💻 HTTPS://EXAMPLE.COM/AbC 你好",
+    "limit": 280,
+    "weightedLength": 31,
+    "valid": true,
+    "permillage": 110,
+    "urls": [
+      {
+        "url": "HTTPS://EXAMPLE.COM/AbC",
+        "indices": [
+          6,
+          29
+        ]
+      }
+    ]
+  },
+  {
+    "text": "https://пример.рф/путь",
+    "limit": 280,
+    "weightedLength": 23,
+    "valid": true,
+    "permillage": 82,
+    "urls": [
+      {
+        "url": "https://пример.рф/путь",
+        "indices": [
+          0,
+          22
+        ]
+      }
+    ]
+  },
+  {
+    "text": "👩‍💻 https://пример.рф/путь 你好",
+    "limit": 280,
+    "weightedLength": 31,
+    "valid": true,
+    "permillage": 110,
+    "urls": [
+      {
+        "url": "https://пример.рф/путь",
+        "indices": [
+          6,
+          28
+        ]
+      }
+    ]
+  },
+  {
+    "text": "https://example.com/path?a=b&c=2#fragment",
+    "limit": 280,
+    "weightedLength": 23,
+    "valid": true,
+    "permillage": 82,
+    "urls": [
+      {
+        "url": "https://example.com/path?a=b&c=2#fragment",
+        "indices": [
+          0,
+          41
+        ]
+      }
+    ]
+  },
+  {
+    "text": "👩‍💻 https://example.com/path?a=b&c=2#fragment 你好",
+    "limit": 280,
+    "weightedLength": 31,
+    "valid": true,
+    "permillage": 110,
+    "urls": [
+      {
+        "url": "https://example.com/path?a=b&c=2#fragment",
+        "indices": [
+          6,
+          47
+        ]
+      }
+    ]
+  },
+  {
+    "text": "https://example.com/(a_(b))",
+    "limit": 280,
+    "weightedLength": 23,
+    "valid": true,
+    "permillage": 82,
+    "urls": [
+      {
+        "url": "https://example.com/(a_(b))",
+        "indices": [
+          0,
+          27
+        ]
+      }
+    ]
+  },
+  {
+    "text": "👩‍💻 https://example.com/(a_(b)) 你好",
+    "limit": 280,
+    "weightedLength": 31,
+    "valid": true,
+    "permillage": 110,
+    "urls": [
+      {
+        "url": "https://example.com/(a_(b))",
+        "indices": [
+          6,
+          33
+        ]
+      }
+    ]
+  },
+  {
+    "text": "t.co/abc",
+    "limit": 280,
+    "weightedLength": 23,
+    "valid": true,
+    "permillage": 82,
+    "urls": [
+      {
+        "url": "t.co/abc",
+        "indices": [
+          0,
+          8
+        ]
+      }
+    ]
+  },
+  {
+    "text": "👩‍💻 t.co/abc 你好",
+    "limit": 280,
+    "weightedLength": 31,
+    "valid": true,
+    "permillage": 110,
+    "urls": [
+      {
+        "url": "t.co/abc",
+        "indices": [
+          6,
+          14
+        ]
+      }
+    ]
+  },
+  {
+    "text": "https://t.co/abc",
+    "limit": 280,
+    "weightedLength": 23,
+    "valid": true,
+    "permillage": 82,
+    "urls": [
+      {
+        "url": "https://t.co/abc",
+        "indices": [
+          0,
+          16
+        ]
+      }
+    ]
+  },
+  {
+    "text": "👩‍💻 https://t.co/abc 你好",
+    "limit": 280,
+    "weightedLength": 31,
+    "valid": true,
+    "permillage": 110,
+    "urls": [
+      {
+        "url": "https://t.co/abc",
+        "indices": [
+          6,
+          22
+        ]
+      }
+    ]
+  },
+  {
+    "text": "https://user:pass@example.com/a",
+    "limit": 280,
+    "weightedLength": 31,
+    "valid": true,
+    "permillage": 110,
+    "urls": []
+  },
+  {
+    "text": "👩‍💻 https://user:pass@example.com/a 你好",
+    "limit": 280,
+    "weightedLength": 39,
+    "valid": true,
+    "permillage": 139,
+    "urls": []
+  },
+  {
+    "text": "ftp://example.com",
+    "limit": 280,
+    "weightedLength": 17,
+    "valid": true,
+    "permillage": 60,
+    "urls": []
+  },
+  {
+    "text": "👩‍💻 ftp://example.com 你好",
+    "limit": 280,
+    "weightedLength": 25,
+    "valid": true,
+    "permillage": 89,
+    "urls": []
+  },
+  {
+    "text": "http://127.0.0.1:8080/path",
+    "limit": 280,
+    "weightedLength": 26,
+    "valid": true,
+    "permillage": 92,
+    "urls": []
+  },
+  {
+    "text": "👩‍💻 http://127.0.0.1:8080/path 你好",
+    "limit": 280,
+    "weightedLength": 34,
+    "valid": true,
+    "permillage": 121,
+    "urls": []
+  },
+  {
+    "text": "http://localhost/a",
+    "limit": 280,
+    "weightedLength": 18,
+    "valid": true,
+    "permillage": 64,
+    "urls": []
+  },
+  {
+    "text": "👩‍💻 http://localhost/a 你好",
+    "limit": 280,
+    "weightedLength": 26,
+    "valid": true,
+    "permillage": 92,
+    "urls": []
+  },
+  {
+    "text": "https://www.example.co.uk:443/path",
+    "limit": 280,
+    "weightedLength": 23,
+    "valid": true,
+    "permillage": 82,
+    "urls": [
+      {
+        "url": "https://www.example.co.uk:443/path",
+        "indices": [
+          0,
+          34
+        ]
+      }
+    ]
+  },
+  {
+    "text": "👩‍💻 https://www.example.co.uk:443/path 你好",
+    "limit": 280,
+    "weightedLength": 31,
+    "valid": true,
+    "permillage": 110,
+    "urls": [
+      {
+        "url": "https://www.example.co.uk:443/path",
+        "indices": [
+          6,
+          40
+        ]
+      }
+    ]
+  },
+  {
+    "text": "http://例え.テスト/",
+    "limit": 280,
+    "weightedLength": 19,
+    "valid": true,
+    "permillage": 67,
+    "urls": []
+  },
+  {
+    "text": "👩‍💻 http://例え.テスト/ 你好",
+    "limit": 280,
+    "weightedLength": 27,
+    "valid": true,
+    "permillage": 96,
+    "urls": []
+  },
+  {
+    "text": "https://ｅｘａｍｐｌｅ.com/",
+    "limit": 280,
+    "weightedLength": 23,
+    "valid": true,
+    "permillage": 82,
+    "urls": [
+      {
+        "url": "https://ｅｘａｍｐｌｅ.com/",
+        "indices": [
+          0,
+          20
+        ]
+      }
+    ]
+  },
+  {
+    "text": "👩‍💻 https://ｅｘａｍｐｌｅ.com/ 你好",
+    "limit": 280,
+    "weightedLength": 31,
+    "valid": true,
+    "permillage": 110,
+    "urls": [
+      {
+        "url": "https://ｅｘａｍｐｌｅ.com/",
+        "indices": [
+          6,
+          26
+        ]
+      }
+    ]
+  },
+  {
+    "text": "https://İ.example.com/",
+    "limit": 280,
+    "weightedLength": 23,
+    "valid": true,
+    "permillage": 82,
+    "urls": [
+      {
+        "url": "https://İ.example.com/",
+        "indices": [
+          0,
+          22
+        ]
+      }
+    ]
+  },
+  {
+    "text": "👩‍💻 https://İ.example.com/ 你好",
+    "limit": 280,
+    "weightedLength": 31,
+    "valid": true,
+    "permillage": 110,
+    "urls": [
+      {
+        "url": "https://İ.example.com/",
+        "indices": [
+          6,
+          28
+        ]
+      }
+    ]
+  },
+  {
+    "text": "👩‍💻",
+    "limit": 1,
+    "weightedLength": 2,
+    "valid": false,
+    "permillage": 2000,
+    "urls": []
+  },
+  {
+    "text": "你好",
+    "limit": 1,
+    "weightedLength": 4,
+    "valid": false,
+    "permillage": 4000,
+    "urls": []
+  },
+  {
+    "text": "https://example.com",
+    "limit": 1,
+    "weightedLength": 23,
+    "valid": false,
+    "permillage": 23000,
+    "urls": [
+      {
+        "url": "https://example.com",
+        "indices": [
+          0,
+          19
+        ]
+      }
+    ]
+  },
+  {
+    "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "limit": 1,
+    "weightedLength": 281,
+    "valid": false,
+    "permillage": 281000,
+    "urls": []
+  },
+  {
+    "text": "👩‍💻",
+    "limit": 2,
+    "weightedLength": 2,
+    "valid": true,
+    "permillage": 1000,
+    "urls": []
+  },
+  {
+    "text": "你好",
+    "limit": 2,
+    "weightedLength": 4,
+    "valid": false,
+    "permillage": 2000,
+    "urls": []
+  },
+  {
+    "text": "https://example.com",
+    "limit": 2,
+    "weightedLength": 23,
+    "valid": false,
+    "permillage": 11500,
+    "urls": [
+      {
+        "url": "https://example.com",
+        "indices": [
+          0,
+          19
+        ]
+      }
+    ]
+  },
+  {
+    "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "limit": 2,
+    "weightedLength": 281,
+    "valid": false,
+    "permillage": 140500,
+    "urls": []
+  },
+  {
+    "text": "👩‍💻",
+    "limit": 4,
+    "weightedLength": 2,
+    "valid": true,
+    "permillage": 500,
+    "urls": []
+  },
+  {
+    "text": "你好",
+    "limit": 4,
+    "weightedLength": 4,
+    "valid": true,
+    "permillage": 1000,
+    "urls": []
+  },
+  {
+    "text": "https://example.com",
+    "limit": 4,
+    "weightedLength": 23,
+    "valid": false,
+    "permillage": 5750,
+    "urls": [
+      {
+        "url": "https://example.com",
+        "indices": [
+          0,
+          19
+        ]
+      }
+    ]
+  },
+  {
+    "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "limit": 4,
+    "weightedLength": 281,
+    "valid": false,
+    "permillage": 70250,
+    "urls": []
+  },
+  {
+    "text": "👩‍💻",
+    "limit": 20,
+    "weightedLength": 2,
+    "valid": true,
+    "permillage": 100,
+    "urls": []
+  },
+  {
+    "text": "你好",
+    "limit": 20,
+    "weightedLength": 4,
+    "valid": true,
+    "permillage": 200,
+    "urls": []
+  },
+  {
+    "text": "https://example.com",
+    "limit": 20,
+    "weightedLength": 23,
+    "valid": false,
+    "permillage": 1150,
+    "urls": [
+      {
+        "url": "https://example.com",
+        "indices": [
+          0,
+          19
+        ]
+      }
+    ]
+  },
+  {
+    "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "limit": 20,
+    "weightedLength": 281,
+    "valid": false,
+    "permillage": 14050,
+    "urls": []
+  },
+  {
+    "text": "👩‍💻",
+    "limit": 280,
+    "weightedLength": 2,
+    "valid": true,
+    "permillage": 7,
+    "urls": []
+  },
+  {
+    "text": "你好",
+    "limit": 280,
+    "weightedLength": 4,
+    "valid": true,
+    "permillage": 14,
+    "urls": []
+  },
+  {
+    "text": "https://example.com",
+    "limit": 280,
+    "weightedLength": 23,
+    "valid": true,
+    "permillage": 82,
+    "urls": [
+      {
+        "url": "https://example.com",
+        "indices": [
+          0,
+          19
+        ]
+      }
+    ]
+  },
+  {
+    "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "limit": 280,
+    "weightedLength": 281,
+    "valid": false,
+    "permillage": 1003,
+    "urls": []
+  },
+  {
+    "text": "👩‍💻",
+    "limit": 300,
+    "weightedLength": 2,
+    "valid": true,
+    "permillage": 6,
+    "urls": []
+  },
+  {
+    "text": "你好",
+    "limit": 300,
+    "weightedLength": 4,
+    "valid": true,
+    "permillage": 13,
+    "urls": []
+  },
+  {
+    "text": "https://example.com",
+    "limit": 300,
+    "weightedLength": 23,
+    "valid": true,
+    "permillage": 76,
+    "urls": [
+      {
+        "url": "https://example.com",
+        "indices": [
+          0,
+          19
+        ]
+      }
+    ]
+  },
+  {
+    "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "limit": 300,
+    "weightedLength": 281,
+    "valid": true,
+    "permillage": 936,
+    "urls": []
+  }
+]

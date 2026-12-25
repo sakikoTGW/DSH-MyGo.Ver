@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"sort"
 	"sync"
 
 	"dsh-mygo/internal/host/dsh"
@@ -294,22 +293,15 @@ func (s *nativeModulesService) reconcile() error {
 	if info, err := os.Stat(root); err == nil && !info.IsDir() {
 		return errors.New("modules: native graph root is not a directory: " + root)
 	}
-	entries, err := os.ReadDir(root)
-	if errors.Is(err, os.ErrNotExist) {
-		entries = nil
-	} else if err != nil {
+	active, disabled, err := nativePluginScan(root)
+	if err != nil {
 		return err
 	}
+	state.Disabled = disabled
 	wanted := map[string]bool{}
-	names := []string{}
-	for _, entry := range entries {
-		if entry.IsDir() {
-			dir := filepath.Join(root, entry.Name())
-			wanted[dir] = true
-			names = append(names, entry.Name())
-		}
+	for _, dir := range active {
+		wanted[dir] = true
 	}
-	sort.Strings(names)
 	kept := make([]*nativeplugin.Runtime, 0, len(state.Runtimes))
 	byDir := map[string]*nativeplugin.Runtime{}
 	for _, runtime := range state.Runtimes {
@@ -319,14 +311,7 @@ func (s *nativeModulesService) reconcile() error {
 			byDir[dir] = runtime
 			continue
 		}
-		if cleanup := state.SlotCleanups[runtime]; cleanup != nil {
-			cleanup()
-		}
-		delete(state.SlotCleanups, runtime)
-		delete(state.Dirs, runtime)
-		delete(state.Revisions, runtime)
-		delete(state.ReloadErrors, runtime)
-		_ = runtime.Close()
+		state.detachNativePlugin(runtime)
 	}
 	state.Runtimes = kept
 	state.Failures = nil
@@ -341,8 +326,7 @@ func (s *nativeModulesService) reconcile() error {
 	if state.SlotCleanups == nil {
 		state.SlotCleanups = map[*nativeplugin.Runtime]func(){}
 	}
-	for _, name := range names {
-		dir := filepath.Join(root, name)
+	for _, dir := range active {
 		if runtime := byDir[dir]; runtime != nil {
 			if state.Revisions[runtime] != nativeModulesRevision(dir) || len(runtime.Problems()) > 0 || state.ReloadErrors[runtime] != "" {
 				a.reloadNativePlugin(runtime)
@@ -351,15 +335,10 @@ func (s *nativeModulesService) reconcile() error {
 		}
 		runtime, err := nativeplugin.LoadDir(dir, nativeplugin.Options{Host: services, Session: nativePluginSessionID(a.sessionID)})
 		if err != nil {
-			state.Failures = append(state.Failures, nativeplugin.LoadFailure{Dir: dir, Plugin: name, Err: err})
+			state.Failures = append(state.Failures, nativeplugin.LoadFailure{Dir: dir, Plugin: filepath.Base(dir), Err: err})
 			continue
 		}
-		state.Runtimes = append(state.Runtimes, runtime)
-		state.Dirs[runtime] = dir
-		state.Revisions[runtime] = nativeModulesRevision(dir)
-		state.SlotCleanups[runtime] = runtime.RegisterSlots()
-		runtime.SetSession(a.sessionID)
-		a.bindNativePluginStoreScopes(runtime)
+		a.attachNativePlugin(runtime, dir)
 	}
 	state.Loading, state.Loaded = false, true
 	a.syncNativeRightbarTab()

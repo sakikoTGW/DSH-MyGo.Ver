@@ -145,7 +145,7 @@ func TestOfficialShellHostActionsKeepTheirOfficialSurfaces(t *testing.T) {
 	view.Frame()
 
 	// 打开项目文件夹: the workspace header keeps the project picker.
-	if _, ok := view.Find("打开项目文件夹 · Ctrl+O"); !ok {
+	if _, ok := view.Find("添加或导入工作区 · Ctrl+O"); !ok {
 		t.Fatalf("workspace header lost the project picker: %q", view.Texts())
 	}
 

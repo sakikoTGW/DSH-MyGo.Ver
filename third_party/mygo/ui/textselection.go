@@ -395,6 +395,18 @@ func (rt *engine) textSelectionCommand(s *state, name string) bool {
 	return true // other editing commands cannot change selectable text
 }
 
+// allTexts collects the same paragraphs as Select All without changing the
+// window's selection or including controls and neighboring containers.
+func (rt *engine) allTexts(scope uint64) []SelectedText {
+	var parts []SelectedText
+	for _, p := range rt.texts {
+		if p.textScope == scope && p.editor != nil {
+			parts = append(parts, SelectedText{ID: p.id, Text: p.editor.source, End: p.editor.buf.n})
+		}
+	}
+	return parts
+}
+
 // selectedTexts returns the parts of paragraphs the selection of
 // container scope holds.
 func (rt *engine) selectedTexts(scope uint64) []SelectedText {

@@ -60,6 +60,7 @@ type trajectoryViewState struct {
 	inspectorTab        string
 	trees               map[string]*trajectoryTreeState
 	collapsedTurns      map[int]bool
+	collapsedCalls      map[string]bool
 	timelineZoomStart   float64
 	timelineZoomEnd     float64
 	timelineFocusStart  float64
@@ -110,6 +111,9 @@ type trajectoryDisplayRow struct {
 	event           trajectoryEvent
 	hasEvent        bool
 	requestBoundary bool
+	toolDepth       int
+	parentCallID    string
+	subcallNames    []string
 }
 
 // trajectoryView is the developer-only Trajectory tab. It replaces the
@@ -129,7 +133,7 @@ func (a *desktop) trajectoryView(c *ui.Context) {
 	root.Children(func() {
 		a.trajectoryToolbar(c, state, groups)
 		a.trajectoryRequestNavigation(c, state, groups)
-		if state.hideReasoning || state.hideTools {
+		if (state.hideReasoning || state.hideTools) && strings.TrimSpace(state.query) == "" {
 			a.trajectoryFoldNote(c, state, foldedReasoning, foldedTools)
 		}
 		if a.trajectoryEventCount() == 0 {
@@ -177,10 +181,27 @@ func (a *desktop) trajectoryView(c *ui.Context) {
 			}
 			state.scrollPending = false
 		}
+		// A tool row's "view trajectory" action locates that exact record,
+		// selects it and keeps the request until the row exists: a row still
+		// loading must not lose the locate (official TrajectoryTable:2494-2531).
+		if a.trajectoryFocus != "" {
+			for i := range rows {
+				if !rows[i].hasEvent || rows[i].event.message.ID != a.trajectoryFocus {
+					continue
+				}
+				state.selected = rows[i].key
+				state.list.ScrollTo(i, ui.Center)
+				a.trajectoryFocus = ""
+				break
+			}
+		}
 
 		state.list.Key = func(i int) any { return rows[i].key }
 		state.list.Header = func(i int) bool { return rows[i].header }
 		state.list.Label = func(i int) string { return trajectoryRowLabel(a, c, groups, rows[i]) }
+		// The ledger opens at its tail and follows appended records, pausing
+		// while the reader scrolls up (official TrajectoryTable:2600-2668).
+		state.list.FollowEnd = true
 
 		ui.Row(c).Grow(1).MinHeight(0).FillWidth().AlignItems(ui.Stretch).Children(func() {
 			ui.Column(c).Grow(1).MinHeight(0).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
@@ -199,18 +220,7 @@ func (a *desktop) trajectoryView(c *ui.Context) {
 // trajectoryGroups folds the loaded durable ledger and live display rows into
 // Turn sections. Rows without a loaded Turn stay between turns.
 func (a *desktop) trajectoryGroups() []trajectoryGroup {
-	var groups []trajectoryGroup
-	index := make(map[int]int)
-	for _, event := range a.trajectorySourceEvents() {
-		turn := event.turn
-		group, ok := index[turn]
-		if !ok {
-			group = len(groups)
-			index[turn] = group
-			groups = append(groups, trajectoryGroup{turn: turn})
-		}
-		groups[group].events = append(groups[group].events, event)
-	}
+	groups := trajectorySections(a.trajectorySourceEvents())
 	for i := range groups {
 		if groups[i].turn <= 0 {
 			continue
@@ -221,33 +231,43 @@ func (a *desktop) trajectoryGroups() []trajectoryGroup {
 	return groups
 }
 
-// trajectoryRows flattens the groups into Turn headers and visible events. The
-// query folds the official TrajectorySearchIndex: whitespace separated terms
-// are matched case-insensitively against every text the row shows, including a
-// tool's name, arguments, result and summary. The two fold flags remove their
-// row kind entirely; their counts feed the fold notice.
+// trajectoryRows computes search matches over the complete ledger first. Active
+// search bypasses kind, parent-call and Turn folding; clearing it restores those
+// independent disclosure states. Without a query, fold counts report only rows
+// actually removed by the kind controls.
 func trajectoryRows(groups []trajectoryGroup, state *trajectoryViewState) ([]trajectoryDisplayRow, int, int) {
 	terms := strings.Fields(strings.ToLower(strings.TrimSpace(state.query)))
+	searching := len(terms) > 0
+	hierarchy := trajectoryToolHierarchies(groups)
 	var rows []trajectoryDisplayRow
 	foldedReasoning, foldedTools := 0, 0
 	seenRequests := map[string]bool{}
 	for groupIndex := range groups {
 		group := groups[groupIndex]
-		visible := make([]trajectoryEvent, 0, len(group.events))
+		visible := make([]trajectoryDisplayRow, 0, len(group.events))
 		for _, event := range group.events {
 			message := event.message
-			if state.hideReasoning && trajectoryReasoningRow(message) {
-				foldedReasoning++
-				continue
-			}
-			if state.hideTools && trajectoryToolRow(message) {
-				foldedTools++
-				continue
-			}
 			if !trajectoryMatches(message, terms) {
 				continue
 			}
-			visible = append(visible, event)
+			if !searching {
+				if state.hideReasoning && trajectoryReasoningRow(message) {
+					foldedReasoning++
+					continue
+				}
+				if state.hideTools && trajectoryToolRow(message) {
+					foldedTools++
+					continue
+				}
+			}
+			info := hierarchy[message.Tool]
+			if !searching && trajectoryToolAncestorCollapsed(info, state) {
+				continue
+			}
+			visible = append(visible, trajectoryDisplayRow{
+				key: trajectoryEventKey(event), group: groupIndex, event: event, hasEvent: true,
+				toolDepth: info.depth, parentCallID: info.parent, subcallNames: info.descendants,
+			})
 		}
 		if len(visible) == 0 {
 			continue
@@ -257,19 +277,16 @@ func trajectoryRows(groups []trajectoryGroup, state *trajectoryViewState) ([]tra
 			key += ":" + strconv.Itoa(groupIndex)
 		}
 		rows = append(rows, trajectoryDisplayRow{key: key, header: true, group: groupIndex, count: len(visible)})
-		if state.collapsedTurns[group.turn] {
+		if !searching && state.collapsedTurns[group.turn] {
 			continue
 		}
-		for _, event := range visible {
-			key := "event:" + event.message.ID
-			if event.message.ID == "" {
-				key = "event:" + strconv.Itoa(event.index)
+		for _, row := range visible {
+			request := row.event.request
+			row.requestBoundary = request != nil && !seenRequests[request.key]
+			if row.requestBoundary {
+				seenRequests[request.key] = true
 			}
-			boundary := event.request != nil && !seenRequests[event.request.key]
-			if boundary {
-				seenRequests[event.request.key] = true
-			}
-			rows = append(rows, trajectoryDisplayRow{key: key, group: groupIndex, event: event, hasEvent: true, requestBoundary: boundary})
+			rows = append(rows, row)
 		}
 	}
 	return rows, foldedReasoning, foldedTools
@@ -290,8 +307,14 @@ func trajectoryMatches(message transcriptMessage, terms []string) bool {
 	text.WriteString(message.Kind)
 	text.WriteByte('\n')
 	text.WriteString(message.Role)
+	for _, att := range message.Attachments {
+		for _, value := range []string{att.Name, att.MediaType, att.ID} {
+			text.WriteByte('\n')
+			text.WriteString(value)
+		}
+	}
 	if tool := message.Tool; tool != nil {
-		for _, value := range []string{tool.Name, tool.CallID, tool.Status, tool.Summary, tool.Detail, tool.Path} {
+		for _, value := range []string{tool.Name, tool.CallID, tool.ParentCallID, tool.Status, tool.Summary, tool.Detail, tool.Path} {
 			text.WriteByte('\n')
 			text.WriteString(value)
 		}
@@ -635,7 +658,7 @@ func (a *desktop) trajectoryRowView(c *ui.Context, state *trajectoryViewState, g
 			Padding(0, trajectoryPagePad).Gap(trajectoryColumnGap).AlignItems(ui.Center).
 			Label(trajectoryEventLabel(a, c, groups[row.group], message)).Cursor(ui.CursorPointer)
 		button.Children(func() {
-			a.trajectoryEventCells(c, state, groups[row.group], row.event, selected)
+			a.trajectoryEventCells(c, state, groups[row.group], row, selected)
 		})
 		if button.Clicked() {
 			state.selectedRequest = ""
@@ -688,7 +711,8 @@ func (a *desktop) trajectoryTurnHeader(c *ui.Context, state *trajectoryViewState
 // summary, Turn token usage and Turn duration. The Turn facts repeat on each
 // row because a trajectory row is addressed on its own, not only through its
 // section header.
-func (a *desktop) trajectoryEventCells(c *ui.Context, state *trajectoryViewState, group trajectoryGroup, event trajectoryEvent, selected bool) {
+func (a *desktop) trajectoryEventCells(c *ui.Context, state *trajectoryViewState, group trajectoryGroup, row trajectoryDisplayRow, selected bool) {
+	event := row.event
 	message := event.message
 	timeText := "—"
 	if ms, ok := trajectoryEventTimestamp(a, event); ok {
@@ -698,6 +722,12 @@ func (a *desktop) trajectoryEventCells(c *ui.Context, state *trajectoryViewState
 		Width(trajectoryTimeWidth).Shrink(0).SingleLine()
 
 	kind, color := trajectoryKind(c, message)
+	if trajectoryToolRow(message) {
+		kind = officialStreamText(c, "主调用", "Tool")
+		if row.toolDepth > 0 {
+			kind = officialStreamText(c, "子调用", "Subtool")
+		}
+	}
 	appText(c, kind).FontSize(11).FixedLineHeight(trajectoryRowHeight).TextColor(color).
 		Width(trajectoryKindWidth).Shrink(0).SingleLine()
 
@@ -712,7 +742,34 @@ func (a *desktop) trajectoryEventCells(c *ui.Context, state *trajectoryViewState
 		Width(trajectoryTurnWidth).Shrink(0).Tooltip(trajectoryTurnLabel(c, group.turn))
 
 	title, summary, status, statusColor := a.trajectoryEventText(c, message)
-	ui.Row(c).Grow(1).MinWidth(0).Gap(6).AlignItems(ui.Center).Children(func() {
+	searching := strings.TrimSpace(state.query) != ""
+	if !searching && state.collapsedCalls[row.key] && len(row.subcallNames) > 0 {
+		summary = trajectorySubcallSummary(c, row.subcallNames)
+	}
+	ui.Row(c).Grow(1).MinWidth(0).Padding(0, 0, 0, float32(row.toolDepth)*trajectorySubtoolIndent).
+		Gap(6).AlignItems(ui.Center).Children(func() {
+		if trajectoryToolRow(message) {
+			if len(row.subcallNames) > 0 {
+				label := officialStreamText(c, "收起子调用", "Collapse subcalls") + ": " + title
+				icon := "chevron-down-outline-regular"
+				if state.collapsedCalls[row.key] && !searching {
+					label = officialStreamText(c, "展开子调用", "Expand subcalls") + ": " + title
+					icon = "chevron-right-outline-regular"
+				}
+				toggle := ui.ButtonBase(c.Key(row.key+":subcalls")).Size(16, 24).Shrink(0).
+					Label(label).Tooltip(label).Cursor(ui.CursorPointer)
+				toggle.Children(func() { glyph(c, icon, 12).TextColor(c.Theme().TextMuted) })
+				if toggle.Clicked() {
+					if state.collapsedCalls == nil {
+						state.collapsedCalls = map[string]bool{}
+					}
+					state.collapsedCalls[row.key] = !state.collapsedCalls[row.key]
+					c.Invalidate()
+				}
+			} else {
+				ui.Box(c).Size(16, 24).Shrink(0)
+			}
+		}
 		appText(c, title).FontSize(13).FixedLineHeight(trajectoryRowHeight).TextColor(c.Theme().Text).
 			Shrink(0).SingleLine()
 		if summary != "" {
@@ -733,18 +790,124 @@ func (a *desktop) trajectoryEventCells(c *ui.Context, state *trajectoryViewState
 	})
 
 	tokens := "—"
-	if group.hasUsage {
-		tokens = exactTokens(group.usage.TotalTokens) + " tok"
+	duration := "—"
+	if trajectoryToolRow(message) {
+		if elapsed, ok := trajectoryToolElapsed(row.event); ok {
+			duration = durationCompact(float64(elapsed))
+		}
+	} else if message.Role == "assistant" && message.Tool == nil && !trajectoryReasoningRow(message) && row.event.request != nil {
+		if total, ok := trajectoryRequestTokenTotal(row.event.request.usage); ok {
+			tokens = exactTokens(total) + " tok"
+		}
+		if elapsed, ok := trajectoryRequestElapsed(row.event.request.started, row.event.request.completed); ok {
+			duration = durationCompact(float64(elapsed))
+		}
 	}
 	appText(c, tokens).FontSize(11).FixedLineHeight(trajectoryRowHeight).TextColor(c.Theme().TextMuted).
 		Width(trajectoryTokensWidth).Shrink(0).SingleLine().TextAlign(ui.End)
 
-	duration := "—"
-	if group.hasElapsed {
-		duration = durationCompact(float64(group.elapsed))
-	}
 	appText(c, duration).FontSize(11).FixedLineHeight(trajectoryRowHeight).TextColor(c.Theme().TextMuted).
 		Width(trajectoryDurationWidth).Shrink(0).SingleLine().TextAlign(ui.End)
+}
+
+type trajectoryRecordUsageData struct {
+	total, input, output, cacheRead, cacheWrite, reasoning                    int64
+	available, hasInput, hasOutput, hasCacheRead, hasCacheWrite, hasReasoning bool
+	inputIsUncached                                                           bool
+}
+
+func trajectoryRecordUsage(event trajectoryEvent) trajectoryRecordUsageData {
+	if event.message.Role != "assistant" || event.message.Tool != nil || trajectoryReasoningRow(event.message) || event.request == nil || len(event.request.usage) == 0 {
+		return trajectoryRecordUsageData{}
+	}
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(event.request.usage, &raw) != nil {
+		return trajectoryRecordUsageData{}
+	}
+	var usage trajectoryRecordUsageData
+	usage.input, usage.inputIsUncached = trajectoryUsageNumber(raw, "uncachedInputTokens")
+	usage.hasInput = usage.inputIsUncached
+	if !usage.hasInput {
+		usage.input, usage.hasInput = trajectoryUsageNumber(raw, "inputTokens")
+	}
+	usage.output, usage.hasOutput = trajectoryUsageNumber(raw, "outputTokens")
+	usage.cacheRead, usage.hasCacheRead = trajectoryUsageNumber(raw, "cacheReadTokens")
+	usage.cacheWrite, usage.hasCacheWrite = trajectoryUsageNumber(raw, "cacheWriteTokens")
+	usage.reasoning, usage.hasReasoning = trajectoryUsageNumber(raw, "reasoningTokens")
+	if total, ok := trajectoryUsageNumber(raw, "totalTokens"); ok {
+		usage.total = total
+		usage.available = true
+	} else if usage.hasInput || usage.hasOutput || usage.hasCacheRead || usage.hasCacheWrite {
+		usage.total = usage.input + usage.output
+		if usage.inputIsUncached {
+			usage.total += usage.cacheRead + usage.cacheWrite
+		}
+		usage.available = true
+	}
+	return usage
+}
+
+func trajectoryUsageNumber(raw map[string]json.RawMessage, keys ...string) (int64, bool) {
+	for _, key := range keys {
+		var value int64
+		if len(raw[key]) > 0 && json.Unmarshal(raw[key], &value) == nil {
+			return value, true
+		}
+	}
+	return 0, false
+}
+
+func trajectoryAvailableTokens(value int64, available bool) string {
+	if !available {
+		return "不可用"
+	}
+	return exactTokens(value)
+}
+
+func trajectoryRequestTokenTotal(raw json.RawMessage) (int64, bool) {
+	event := trajectoryEvent{message: transcriptMessage{Role: "assistant"}, request: &trajectoryRequestRecord{usage: raw}}
+	usage := trajectoryRecordUsage(event)
+	return usage.total, usage.available
+}
+
+func trajectoryRequestElapsed(started, completed int64) (int64, bool) {
+	if started <= 0 || completed < started {
+		return 0, false
+	}
+	return completed - started, true
+}
+
+func trajectoryToolElapsed(event trajectoryEvent) (int64, bool) {
+	var started, completed int64
+	for _, raw := range event.raw {
+		var envelope struct {
+			Time int64  `json:"time"`
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(raw, &envelope) != nil || envelope.Time <= 0 {
+			continue
+		}
+		switch envelope.Type {
+		case "tool/call":
+			started = envelope.Time
+		case "tool/result":
+			completed = envelope.Time
+		}
+	}
+	if started <= 0 || completed < started {
+		return 0, false
+	}
+	return completed - started, true
+}
+
+func trajectoryRecordElapsed(event trajectoryEvent) (int64, bool) {
+	if trajectoryToolRow(event.message) {
+		return trajectoryToolElapsed(event)
+	}
+	if event.message.Role == "assistant" && event.message.Tool == nil && !trajectoryReasoningRow(event.message) && event.request != nil {
+		return trajectoryRequestElapsed(event.request.started, event.request.completed)
+	}
+	return 0, false
 }
 
 // trajectoryKind is the table's type column. Error rows carry Kind "error" from
@@ -824,6 +987,17 @@ func (a *desktop) trajectoryEventText(c *ui.Context, message transcriptMessage) 
 			title = officialStreamText(c, "事件", "Event")
 		}
 		summary = trajectorySummary(message.Text)
+	}
+	if summary == "" && len(message.Attachments) > 0 {
+		names := make([]string, 0, len(message.Attachments))
+		imageIndex := 0
+		for _, att := range message.Attachments {
+			if trajectoryAttachmentIsImage(att) {
+				imageIndex++
+			}
+			names = append(names, trajectoryAttachmentName(c, att, imageIndex))
+		}
+		summary = trajectorySummary(strings.Join(names, " · "))
 	}
 	return title, summary, status, statusColor
 }
@@ -916,6 +1090,9 @@ func (a *desktop) trajectoryInspector(c *ui.Context, state *trajectoryViewState,
 					text = "—"
 				}
 				appText(c, text).FillWidth().FontSize(13).FixedLineHeight(20).Selectable()
+				if message.Tool == nil && len(message.Attachments) > 0 {
+					a.trajectoryAttachmentsView(c, message.Attachments)
+				}
 
 				if tool := message.Tool; tool != nil {
 					horizontalRule(c)
@@ -929,35 +1106,36 @@ func (a *desktop) trajectoryInspector(c *ui.Context, state *trajectoryViewState,
 					trajectorySectionLabel(c, officialStreamText(c, "参数", "Parameters"))
 					a.trajectoryCodeBlock(c, trajectoryPrettyJSON(tool.Args), officialText(c, "未捕获参数"))
 					trajectorySectionLabel(c, officialText(c, "结果"))
-					result := trajectoryPrettyJSON(tool.Result)
-					if result == "" {
-						result = tool.Detail
-					}
-					a.trajectoryCodeBlock(c, result, officialText(c, "未捕获结果"))
+					a.trajectoryToolOutputView(c, message)
 				}
 
 				horizontalRule(c)
 				trajectorySectionLabel(c, officialText(c, "用量"))
-				if group.hasUsage {
-					trajectoryDetailField(c, "Token", exactTokens(group.usage.TotalTokens)+" tok")
-					trajectoryDetailField(c, officialText(c, "未缓存输入"), exactTokens(group.usage.UncachedInputTokens))
-					if group.usage.HasCacheRead {
-						trajectoryDetailField(c, officialText(c, "缓存读取"), exactTokens(group.usage.CacheReadTokens))
+				usage := trajectoryRecordUsage(row.event)
+				if usage.available {
+					trajectoryDetailField(c, "Token", exactTokens(usage.total)+" tok")
+					inputLabel := officialStreamText(c, "输入", "Input")
+					if usage.inputIsUncached {
+						inputLabel = officialText(c, "未缓存输入")
 					}
-					if group.usage.HasCacheWrite {
-						trajectoryDetailField(c, officialText(c, "缓存写入"), exactTokens(group.usage.CacheWriteTokens))
+					trajectoryDetailField(c, inputLabel, trajectoryAvailableTokens(usage.input, usage.hasInput))
+					if usage.hasCacheRead {
+						trajectoryDetailField(c, officialText(c, "缓存读取"), exactTokens(usage.cacheRead))
 					}
-					trajectoryDetailField(c, officialText(c, "输出"), exactTokens(group.usage.OutputTokens))
-					if group.usage.HasReasoning {
-						trajectoryDetailField(c, officialText(c, "推理"), exactTokens(group.usage.ReasoningTokens))
+					if usage.hasCacheWrite {
+						trajectoryDetailField(c, officialText(c, "缓存写入"), exactTokens(usage.cacheWrite))
+					}
+					trajectoryDetailField(c, officialText(c, "输出"), trajectoryAvailableTokens(usage.output, usage.hasOutput))
+					if usage.hasReasoning {
+						trajectoryDetailField(c, officialText(c, "推理"), exactTokens(usage.reasoning))
 					}
 				} else {
-					small(c, officialText(c, "未报告用量")).FontSize(11)
+					trajectoryDetailField(c, "Token", officialText(c, "不可用"))
 				}
-				if group.hasElapsed {
-					trajectoryDetailField(c, officialText(c, "总时长"), durationCompact(float64(group.elapsed)))
+				if duration, ok := trajectoryRecordElapsed(row.event); ok {
+					trajectoryDetailField(c, officialText(c, "时长"), durationCompact(float64(duration)))
 				} else {
-					trajectoryDetailField(c, officialText(c, "总时长"), officialText(c, "不可用"))
+					trajectoryDetailField(c, officialText(c, "时长"), officialText(c, "不可用"))
 				}
 
 				horizontalRule(c)

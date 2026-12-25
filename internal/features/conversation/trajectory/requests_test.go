@@ -58,7 +58,7 @@ func TestHistoricalRequestsRebuildAfterPrependWithoutBorrowingLaterHeaders(t *te
 		t.Fatalf("prepend duplicated requests or durable envelopes: %+v", requests)
 	}
 	first, second := requests[0], requests[1]
-	if first.Number != 1 || first.Key != "assistant:1:1" || first.Seq != 2 || first.ResultSeq != 6 || first.Started != 1700000002000 || first.Completed != 1700000007000 || first.Status != "complete" {
+	if first.Number != 1 || first.Key != "assistant:1:1" || first.Seq != 2 || first.ResultSeq != 6 || first.Started != 1700000002000 || first.Completed != 1700000006000 || first.Status != "complete" {
 		t.Fatalf("first request lost its recorded lifecycle: %+v", first)
 	}
 	if got := prompt(t, first)["system"]; got != "Original instruction" {
@@ -211,7 +211,7 @@ func TestRequestCompletionErrorsAndInterruptedOrphanResults(t *testing.T) {
 		durable(t, 24, "session/end-seed", map[string]any{}),
 	)
 	requests := trajectory.Requests(ledger.Events())
-	if len(requests) != 2 || requests[0].Seq != 20 || requests[0].ResultSeq != 20 || len(requests[0].Raw) != 1 || requests[0].Status != "interrupted" || requests[0].Completed != 1700000021000 || requests[1].Status != "interrupted" || requests[1].Completed != 1700000024000 {
+	if len(requests) != 2 || requests[0].Seq != 20 || requests[0].ResultSeq != 20 || len(requests[0].Raw) != 1 || requests[0].Status != "complete" || requests[0].Completed != 1700000020000 || requests[1].Status != "interrupted" || requests[1].Completed != 1700000024000 {
 		t.Fatalf("interruption or orphan result facts changed: %+v", requests)
 	}
 }
@@ -224,5 +224,44 @@ func TestRequestSnapshotMutationCannotRewriteLaterLedgerReconstruction(t *testin
 	requests[0].Key = "changed"
 	if fresh := trajectory.Requests(ledger.Events()); !reflect.DeepEqual(fresh, want) {
 		t.Fatal("a consumer rewrote the feature's durable request facts through a snapshot")
+	}
+}
+
+func TestAssistantMessageCompletesRequestBeforeStepEndAndPreservesCompletionTime(t *testing.T) {
+	ledger := load(t,
+		durable(t, 1, "step/start", map[string]any{"turn": 1, "step": 1}),
+		durable(t, 2, "assistant/message", map[string]any{"turn": 1, "step": 1, "usage": map[string]any{"inputTokens": 11, "outputTokens": 7, "totalTokens": 18}}),
+	)
+	requests := trajectory.Requests(ledger.Events())
+	if len(requests) != 1 || requests[0].Status != "complete" || requests[0].Completed != 1700000002000 || requests[0].ResultSeq != 2 {
+		t.Fatalf("assistant/message did not complete its model request immediately: %+v", requests)
+	}
+	if string(requests[0].Usage) != `{"inputTokens":11,"outputTokens":7,"totalTokens":18}` {
+		t.Fatalf("assistant-message usage was not attached to its request: %s", requests[0].Usage)
+	}
+	ledger.Apply("session", durable(t, 3, "step/end", map[string]any{"turn": 1, "step": 1, "error": map[string]any{"message": "tool failed later"}}))
+	requests = trajectory.Requests(ledger.Events())
+	if requests[0].Completed != 1700000002000 || requests[0].Status != "error" {
+		t.Fatalf("step/end overwrote the assistant completion boundary or failed to supply final status: %+v", requests[0])
+	}
+}
+
+func TestLLMRetriesProjectFieldsAndLegacyAssistantRetryRemainsCompatible(t *testing.T) {
+	for _, eventType := range []string{"llm/retry", "llm/retry-started", "assistant/retry"} {
+		t.Run(eventType, func(t *testing.T) {
+			ledger := load(t,
+				durable(t, 1, "step/start", map[string]any{"turn": 1, "step": 1}),
+				durable(t, 2, eventType, map[string]any{"retry": 2, "maxRetries": 4, "delayMs": 250, "failure": map[string]any{"code": "PROVIDER_BUSY", "message": "provider busy"}}),
+				durable(t, 3, "assistant/message", map[string]any{"turn": 1, "step": 1, "text": "ok"}),
+			)
+			requests := trajectory.Requests(ledger.Events())
+			if len(requests) != 1 {
+				t.Fatalf("request disappeared after retry event: %+v", requests)
+			}
+			request := requests[0]
+			if request.RetryCount != 2 || request.RetryLimit != 4 || request.RetryDelayMS != 250 || request.LastError != "provider busy" {
+				t.Fatalf("%s retry details were not projected: %+v", eventType, request)
+			}
+		})
 	}
 }

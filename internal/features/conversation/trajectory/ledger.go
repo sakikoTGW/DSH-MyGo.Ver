@@ -99,6 +99,23 @@ func (l *Ledger) HasMore() (value, known bool) {
 // SetHasMore accepts a history-page completion hint without replacing the log.
 func (l *Ledger) SetHasMore(value bool) { l.hasMore = &value }
 
+// EventsOfType returns detached envelopes of one type in sequence order. It
+// does not infer turn/step facts or copy payloads belonging to other types.
+func (l *Ledger) EventsOfType(eventType string) []Event {
+	var result []Event
+	for _, event := range l.events {
+		if event.Type != eventType {
+			continue
+		}
+		event.Raw = append(json.RawMessage(nil), event.Raw...)
+		event.Data = append(json.RawMessage(nil), event.Data...)
+		event.SurfaceOp = append(json.RawMessage(nil), event.SurfaceOp...)
+		result = append(result, event)
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].Seq < result[j].Seq })
+	return result
+}
+
 // Events returns a sequence-ordered snapshot, inferring turn/step facts from
 // only the currently loaded durable prefix. It never removes replaced records.
 func (l *Ledger) Events() []Event {

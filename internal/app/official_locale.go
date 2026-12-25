@@ -37,6 +37,10 @@ func localizedText(c *ui.Context, chinese, english string) string {
 	if c != nil {
 		locale = c.Locale()
 	}
+	return localizedTextForLanguage(locale, chinese, english)
+}
+
+func localizedTextForLanguage(locale, chinese, english string) string {
 	language := officialLanguageID(locale)
 	if language == "" || language == "zh" {
 		return chinese

@@ -273,6 +273,52 @@ func TestConversationSessionForkInstalledHost(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(conversation(after), want) || requests.Load() != before {
 		t.Fatalf("fork changed its source or started a model request: history=%q requests=%d (before fork %d) error=%v", conversation(after), requests.Load(), before, err)
 	}
+	// Advance the original and then branch from its first response. Checking
+	// text alone cannot detect a cut at assistant/message: the Host also
+	// returns that text for an unfinished prefix with synthetic closers.
+	if err := client.Send(ctx, source.ID, "This second turn must not be inherited."); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("wait for second turn: %v", ctx.Err())
+		case event, ok := <-client.Events():
+			if !ok || event.Type == "error" {
+				t.Fatalf("second turn failed: open=%v event=%+v", ok, event)
+			}
+			if event.SessionID != source.ID || event.Type != "turn/end" {
+				continue
+			}
+		}
+		break
+	}
+	two, err := client.Open(ctx, path, source.ID)
+	if err != nil || len(conversation(two)) != 4 {
+		t.Fatalf("second turn was not committed: %v %v", conversation(two), err)
+	}
+	d := readingDesktop(t, two.Messages)
+	var firstReply transcriptMessage
+	for _, row := range d.transcript.rows {
+		if row.Role == "assistant" && row.Text == "Completed source answer." {
+			firstReply = row
+			break
+		}
+	}
+	turn, ownsTail := d.turnTailTurn(firstReply)
+	boundary, eligible := d.sessionMeta.replyForkBoundary(turn, firstReply)
+	if !ownsTail || !eligible || boundary <= messageBoundarySeq(firstReply.ID) {
+		t.Fatalf("no real first-turn end: reply=%q turn=%d boundary=%d", firstReply.ID, turn, boundary)
+	}
+	before = requests.Load()
+	historical := requestSessionFork(ctx, client, path, source.ID, boundary)
+	if historical.err != nil || historical.refreshErr != nil {
+		t.Fatalf("historical fork: %+v", historical)
+	}
+	history, err := client.Open(ctx, path, historical.id)
+	if err != nil || history.InheritedEventCount != boundary+1 || !reflect.DeepEqual(conversation(history), want) || requests.Load() != before {
+		t.Fatalf("historical fork inherited %d, expected %d events: %q, error=%v", history.InheritedEventCount, boundary+1, conversation(history), err)
+	}
 	if err := client.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -284,6 +330,10 @@ func TestConversationSessionForkInstalledHost(t *testing.T) {
 	restored, err := cold.Open(ctx, path, result.id)
 	if err != nil || !reflect.DeepEqual(conversation(restored), want) || requests.Load() != before {
 		t.Fatalf("cold fork replay = %q, error=%v requests=%d (before fork %d)", conversation(restored), err, requests.Load(), before)
+	}
+	reopened, err := cold.Open(ctx, path, historical.id)
+	if err != nil || reopened.InheritedEventCount != boundary+1 || !reflect.DeepEqual(conversation(reopened), want) || requests.Load() != before {
+		t.Fatalf("cold historical fork replay = %q, inherited=%d, error=%v", conversation(reopened), reopened.InheritedEventCount, err)
 	}
 	// A late result from the previous connection cannot overwrite a reconnected
 	// project, and a result for another project cannot overwrite the current one.
@@ -317,9 +367,8 @@ func TestMessageBoundarySeq(t *testing.T) {
 	}
 }
 
-// TestTurnTailBranchActionAvailability checks TurnTailNodeView's branch control:
-// only the latest completed Turn offers it; an earlier Turn keeps the official
-// unavailable tooltip instead of a silent missing action.
+// A known completed boundary is required. Falling back to the newest turn
+// for incomplete history would silently branch from the wrong response.
 func TestTurnTailBranchActionAvailability(t *testing.T) {
 	message := transcriptMessage{ID: "10", Role: "assistant", Kind: "text", MessageID: "m1"}
 	base := func() *desktop {
@@ -331,6 +380,7 @@ func TestTurnTailBranchActionAvailability(t *testing.T) {
 			sessionMeta: sessionMeta{
 				turnStarts:   map[int]int64{1: 1},
 				turnEnds:     map[int]int64{1: 3},
+				turnForks:    map[int]turnForkEvents{1: {lastContent: 10, end: 12}},
 				messageTurns: map[int64]int{10: 1},
 			},
 		}
@@ -352,9 +402,13 @@ func TestTurnTailBranchActionAvailability(t *testing.T) {
 	earlier := base()
 	earlier.sessionMeta.turnStarts = map[int]int64{1: 1, 2: 2}
 	earlier.sessionMeta.turnEnds = map[int]int64{1: 3, 2: 4}
+	if _, ok := render(earlier).AccessByRole(ui.RoleButton, "在新对话中分支"); !ok {
+		t.Fatal("an earlier completed response lost its own boundary")
+	}
+	earlier.sessionMeta.turnForks = nil
 	unavailable := render(earlier)
 	if _, ok := unavailable.AccessByRole(ui.RoleButton, "在新对话中分支"); ok {
-		t.Fatal("an earlier turn offered a branch action")
+		t.Fatal("an unknown boundary offered a branch action")
 	}
 	if _, ok := unavailable.AccessByRole(ui.RoleButton, "仅可从已完成轮次的最后一条消息分支"); !ok {
 		t.Fatalf("earlier turn is missing the official branch-unavailable reason: %v", unavailable.AccessAll())

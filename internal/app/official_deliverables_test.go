@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"image/color"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -50,6 +51,35 @@ func TestConversationDeliverablesFoldPresentedEvents(t *testing.T) {
 		t.Fatalf("the delivery card has no box: %v", view.Texts())
 	} else if box.H < 59 || box.H > 61 {
 		t.Fatalf("delivery card height = %v; want the official 60px", box.H)
+	}
+	// The two historical cards must paint their own category artwork even
+	// when the original files are unavailable. Check the tile, not the label.
+	img := view.Image()
+	for path, ink := range map[string]color.RGBA{
+		"chart.png": {139, 118, 246, 255},
+		"report.md": {65, 118, 230, 255},
+	} {
+		box, ok := view.Find(path)
+		if !ok {
+			t.Fatalf("missing delivery card %q", path)
+		}
+		// Only sample below the folded corner. The white mark and the
+		// colored paper must both be visible in the same 20px glyph.
+		paper, mark := 0, 0
+		cx, cy := int(box.X+deliveryCardPadX+deliveryTile/2), int(box.Y+box.H/2)
+		for y := cy - 3; y < cy+8; y++ {
+			for x := cx - 8; x < cx+8; x++ {
+				p := img.RGBAAt(x, y)
+				if p == ink {
+					paper++
+				} else if p.R > 220 && p.G > 220 && p.B > 220 {
+					mark++
+				}
+			}
+		}
+		if paper < 10 || mark < 3 {
+			t.Errorf("%s: file-type icon missing paper (%d pixels) or mark (%d pixels)", path, paper, mark)
+		}
 	}
 }
 

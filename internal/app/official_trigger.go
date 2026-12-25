@@ -13,10 +13,11 @@ import (
 	"unicode"
 
 	"dsh-mygo/internal/host/dsh"
-	"dsh-mygo/internal/plugins/kernel/slots"
+	"dsh-mygo/internal/plugins/shared/slots"
 	mygoui "dsh-mygo/packages/mygo-ui"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/richtext"
 )
 
 // Inline composer menus mirror ui-input-trigger's MenuView and its two built-in
@@ -29,15 +30,19 @@ import (
 // Trigger detection follows ui-input-trigger/src/core/detect.ts and the `@`
 // grammar of file-reference/src/grammar.ts.
 const (
-	composerMenuRowHeight     = float32(34)
-	composerMenuSectionHeight = float32(23)
-	composerMenuSectionGap    = float32(3)
-	composerMenuPadding       = float32(4)
-	composerMenuRadius        = float32(16)
-	composerMenuMaxHeight     = float32(400)
-	composerMenuMaxRows       = 8
-	composerMenuMaxResults    = 20
+	composerMenuRowHeight        = float32(34)
+	composerMenuSectionHeight    = float32(23)
+	composerMenuSectionGap       = float32(3)
+	composerMenuPadding          = float32(4)
+	composerMenuRadius           = float32(16)
+	composerMenuMaxHeight        = float32(400)
+	composerMenuMaxRows          = 8
+	composerMenuMaxResults       = 20
+	composerMenuBreadcrumbHeight = float32(28)
 )
+
+// sessionReferenceCandidateLimit mirrors session-reference/src/config.ts:5-6.
+const sessionReferenceCandidateLimit = 50
 
 // composerMentionExcludedDirectories mirrors
 // file-reference-local/src/search.ts:31-47: version-control and dependency
@@ -54,6 +59,7 @@ type inputTriggerHit struct {
 	trigger    byte
 	start, end int
 	query      string
+	quoted     bool
 }
 
 // triggerSection is one sticky heading of the menu. Candidate rows carry the
@@ -91,13 +97,19 @@ const (
 // a command row carries run for execution or claim for an argued Host command;
 // a status row is rendered but never highlighted or picked.
 type triggerItem struct {
-	name        string
-	alias       string
-	description string
-	icon        string
-	section     triggerSection
-	path        string
-	dir         bool
+	nativePick   *nativeInputTriggerPick
+	source       string
+	sourceIndex  int
+	pending      bool
+	sourceTitle  string
+	sectionTitle string
+	name         string
+	alias        string
+	description  string
+	icon         string
+	section      triggerSection
+	path         string
+	dir          bool
 	// mention is ready-made insertion text (a session's plain `@title `).
 	mention string
 	// sessionID is the Session a reference row cites; the `@` Session source
@@ -120,32 +132,53 @@ type triggerItem struct {
 	detail   string
 }
 
+// composerTriggerOwner binds a menu hit to one session's document revision.
+// Restoring the same session can reuse its document but always advances revision.
+type composerTriggerOwner struct {
+	draft    composerDraftKey
+	doc      *richtext.Document
+	revision uint64
+}
+
 // composerTriggerMenu is the inline menu kept on the composer input element.
 // It survives frames like the submit gesture's state does.
 type composerTriggerMenu struct {
-	open          bool
-	sticky        bool // opened by the composer's add control, without a draft token
-	stickyFocused bool // the sticky list has taken the composer focus at least once
-	trigger       byte
-	start, end    int
-	query         string
-	items         []triggerItem
-	highlight     int
-	pick          int  // row chosen by the keyboard or pointer, applied next frame
-	drill         bool // Tab on a directory keeps its literal descent token
-	dismissed     string
-	list          ui.ListState
+	nativeController *nativeInputTriggerController
+	owner            composerTriggerOwner
+	open             bool
+	sticky           bool // opened by the composer's add control, without a draft token
+	stickyFocused    bool // the sticky list has taken the composer focus at least once
+	trigger          byte
+	start, end       int
+	query            string
+	quoted           bool
+	items            []triggerItem
+	highlight        int
+	pick             int  // row chosen by the keyboard or pointer, applied next frame
+	drill            bool // Tab or the directory chevron keeps its literal descent token
+	drilled          bool // the current listing was reached by a directory descent
+	crumbPick        int  // breadcrumb chosen by the pointer, applied next frame
+	dismissed        string
+	list             ui.ListState
 	// submitCommand adjudicates Enter on a leading Host command line. The
 	// composer owns the draft, so the desktop binds this each frame.
-	submitCommand func() bool
-	// pendingClear clears the draft after an acknowledged command execution.
-	pendingClear bool
-	// commandPending admits one in-flight execution so a repeated Enter cannot
-	// run the same line twice while the Host settles it.
-	commandPending bool
+	submitCommand     func() bool
+	submitAccelerated bool
+	// submission admits one immutable draft/attachment attempt; repeated Enter
+	// cannot execute it again before the UI consumes its result.
+	submission *hostCommandSubmission
 }
 
-func newComposerTriggerMenu() composerTriggerMenu { return composerTriggerMenu{pick: -1} }
+func newComposerTriggerMenu() composerTriggerMenu { return composerTriggerMenu{pick: -1, crumbPick: 0} }
+
+// resetInteraction drops callbacks and queued edits from an obsolete menu hit.
+// Host command submissions have their own captured owner and must still settle.
+func (m *composerTriggerMenu) resetInteraction() {
+	m.stopNativeTrigger()
+	submission := m.submission
+	*m = newComposerTriggerMenu()
+	m.submission = submission
+}
 
 // detectInputTrigger finds the live trigger token at caret. It mirrors
 // core/detect.ts:48-75: `@"…"` first (an open quoted path may span
@@ -206,7 +239,7 @@ func detectQuotedMention(runes []rune, caret int) (inputTriggerHit, bool) {
 			return inputTriggerHit{}, false
 		}
 	}
-	return inputTriggerHit{trigger: '@', start: found, end: caret, query: string(runes[found+2 : caret])}, true
+	return inputTriggerHit{trigger: '@', start: found, end: caret, query: string(runes[found+2 : caret]), quoted: true}, true
 }
 
 // slashBoundaryOK is detect.ts:20-30's boundaryOk: start, whitespace, or a
@@ -243,10 +276,12 @@ func triggerTokenKey(trigger byte, query string, start, end int) string {
 }
 
 func (m *composerTriggerMenu) dismiss() {
+	m.stopNativeTrigger()
 	if m.trigger != 0 {
 		m.dismissed = triggerTokenKey(m.trigger, m.query, m.start, m.end)
 	}
 	m.open, m.items, m.pick, m.highlight, m.sticky, m.drill = false, nil, -1, 0, false, false
+	m.clearMentionNavigation()
 }
 
 // toggleCommandList opens the command list from the composer's add control and
@@ -297,7 +332,7 @@ func (m *composerTriggerMenu) nextHighlight(delta int) (int, bool) {
 	index := m.highlight
 	for tried := 0; tried < len(m.items); tried++ {
 		index = (index + step + len(m.items)) % len(m.items)
-		if !m.items[index].disabled {
+		if !m.items[index].disabled && !m.items[index].pending {
 			return index, true
 		}
 	}
@@ -321,10 +356,11 @@ func (m *composerTriggerMenu) pickHighlighted() bool {
 	if !m.open || len(m.items) == 0 || m.highlight < 0 || m.highlight >= len(m.items) {
 		return false
 	}
-	if m.items[m.highlight].disabled {
+	if m.items[m.highlight].disabled || m.items[m.highlight].pending {
 		return false
 	}
 	m.pick, m.drill = m.highlight, false
+	m.crumbPick = 0
 	return true
 }
 
@@ -336,11 +372,16 @@ func (a *desktop) trackComposerTrigger(input ui.Element, menu *composerTriggerMe
 	// draft reaches the send path: the official client's matchEnter claims or
 	// executes it through commands/execute (service.ts:321-368).
 	menu.submitCommand = func() bool { return a.submitHostCommandLine(input, menu) }
-	if menu.pendingClear {
-		menu.pendingClear = false
-		input.ReplaceText(0, len([]rune(a.draft)), "")
-		menu.dismiss()
-		a.composerDraftChanged()
+	if a.settleHostCommandEnterAttempt(nil, input, menu) {
+		return
+	}
+	beforeSettlement := a.draft
+	if a.settleHostCommandSubmission(menu) {
+		if a.draft != beforeSettlement {
+			input.ReplaceText(0, len([]rune(beforeSettlement)), a.draft)
+			menu.dismissed = ""
+		}
+		a.focusInput = true
 		return
 	}
 	// A list opened by the add control has no draft token to track: it stays
@@ -357,38 +398,43 @@ func (a *desktop) trackComposerTrigger(input ui.Element, menu *composerTriggerMe
 		return
 	}
 	if a.draft == "" || !input.Focused() {
+		menu.stopNativeTrigger()
+		if a.draft == "" {
+			menu.dismissed = ""
+		}
 		menu.open, menu.items, menu.pick, menu.highlight = false, nil, -1, 0
 		return
 	}
 	_, caret := input.TextSelection()
 	hit, ok := detectInputTrigger(a.draft, caret)
 	if !ok {
+		menu.stopNativeTrigger()
+		menu.dismissed = ""
 		menu.open, menu.items, menu.highlight = false, nil, 0
 		return
 	}
 	if menu.dismissed == triggerTokenKey(hit.trigger, hit.query, hit.start, hit.end) {
+		menu.stopNativeTrigger()
 		menu.open, menu.items = false, nil
 		return
 	}
+	menu.dismissed = ""
 	items := a.composerTriggerItems(hit, tokenAtLeading(a.draft, hit.start))
-	if len(items) == 0 {
-		menu.open, menu.items, menu.highlight = false, nil, 0
-		return
-	}
-	same := menu.open && menu.trigger == hit.trigger && menu.query == hit.query &&
-		menu.start == hit.start && menu.end == hit.end
-	menu.open = true
-	menu.trigger, menu.start, menu.end, menu.query = hit.trigger, hit.start, hit.end, hit.query
-	menu.items = items
-	if !same || menu.highlight >= len(items) || menu.highlight < 0 || items[menu.highlight].disabled {
-		menu.highlight = 0
+	items = a.nativeTriggerItems(menu, hit, tokenAtLeading(a.draft, hit.start), composerBuiltinTriggerSources(items, hit.trigger))
+	crumbs := composerMentionBreadcrumbs(hit.query, menu.drilled)
+	if menu.drilled && len(crumbs) > 0 {
 		for i := range items {
-			if !items[i].disabled {
-				menu.highlight = i
-				break
+			if items[i].path != "" {
+				items[i].description = ""
 			}
 		}
 	}
+	if len(items) == 0 {
+		menu.open, menu.items, menu.highlight = false, nil, 0
+		menu.clearMentionNavigation()
+		return
+	}
+	menu.settleTriggerItems(hit, items)
 }
 
 // tokenAtLeading reports whether everything before the trigger token is
@@ -412,9 +458,17 @@ func (a *desktop) composerTriggerItems(hit inputTriggerHit, leading bool) []trig
 		if project == "" {
 			project = workingDirectory()
 		}
-		items := mentionCandidates(project, hit.query, a.mentionIndex())
+		query := strings.ReplaceAll(hit.query, "\\", "/")
+		var indexed []mentionEntry
+		if query != "" && !strings.Contains(query, "/") {
+			indexed = a.mentionIndex()
+		}
+		items := mentionCandidates(project, query, indexed)
 		for i := range items {
 			items[i].section = sectionFiles
+		}
+		if hit.quoted {
+			return items
 		}
 		return append(items, a.sessionCandidates(hit.query)...)
 	case '/':
@@ -423,25 +477,11 @@ func (a *desktop) composerTriggerItems(hit inputTriggerHit, leading bool) []trig
 	return nil
 }
 
-// slashMenuItems composes the official Add and Commands sections from the Host
-// catalog (ui-commands/src/client/presentation.ts:66-86) and appends the native
-// shortcut actions, which are not Host slash commands. A typed query drops the
-// section headings and ranks each source's matches, as the official source
-// returns bare search results once the query is non-empty (service.ts:250-251).
+// slashMenuItems merges Host and native commands before applying the command
+// menu order, then appends shortcut actions as a separate source.
 func (a *desktop) slashMenuItems(query string, leading bool) []triggerItem {
 	commands, loadErr := a.hostCommandSnapshot()
 	items := hostSlashCandidates(commands, query, leading, menuLanguage(a), loadErr)
-	if query == "" {
-		for i := range items {
-			if items[i].section == sectionNone && !items[i].disabled {
-				items[i].section = sectionCommands
-			}
-		}
-	} else {
-		for i := range items {
-			items[i].section = sectionNone
-		}
-	}
 	items = a.mergeNativeSlashCommands(items, query)
 	shortcuts := slots.ShortcutCommands(a)
 	filtered := shortcuts[:0]
@@ -481,9 +521,13 @@ func (a *desktop) applyComposerTriggerPick(input ui.Element, menu *composerTrigg
 		return
 	}
 	item := menu.items[index]
-	if item.disabled {
+	if item.disabled || item.pending {
 		return
 	}
+	if a.pickNativeTrigger(item, menu, drill, input) {
+		return
+	}
+	menu.stopNativeTrigger()
 	start, end := menu.start, menu.end
 	menu.dismissed = triggerTokenKey(menu.trigger, menu.query, start, end)
 	menu.open, menu.items, menu.highlight, menu.sticky = false, nil, 0, false
@@ -514,7 +558,7 @@ func (a *desktop) applyComposerTriggerPick(input ui.Element, menu *composerTrigg
 		a.composerDraftChanged()
 		return
 	}
-	text, ok := item.mentionText()
+	text, ok := item.mentionText(menu.trigger == '@' && drill && menu.quoted)
 	if !ok {
 		text = ""
 	}
@@ -545,7 +589,7 @@ func (item triggerItem) localReference(project string) (composerReference, bool)
 // mentionText spells a literal completion. A drilled directory keeps a
 // trailing slash (open quote included) so the next frame lists it, as
 // grammar.ts:35-45's formatFileMention does.
-func (item triggerItem) mentionText() (string, bool) {
+func (item triggerItem) mentionText(explicitQuote ...bool) (string, bool) {
 	if item.path == "" {
 		return "", false
 	}
@@ -555,6 +599,9 @@ func (item triggerItem) mentionText() (string, bool) {
 	}
 	if hasMentionControlRune(path) {
 		return "", false
+	}
+	if len(explicitQuote) > 0 && explicitQuote[0] && item.dir {
+		return "@\"" + path, true
 	}
 	if strings.ContainsAny(path, " \t") {
 		if item.dir {
@@ -577,12 +624,11 @@ func hasMentionControlRune(text string) bool {
 	return false
 }
 
-// mentionCandidates lists workspace entries for an `@` query. A query with a
-// slash lists that directory live, as
-// file-reference-local/src/search.ts:114-130 does; a bare query ranks the
-// background workspace index when it is ready and otherwise falls back to the
-// workspace root. Entries reuse the app's confined workspace reader and mirror
-// the official hidden-entry and excluded-directory rules.
+// mentionCandidates lists workspace entries for an `@` query. An empty query
+// lists the root live; a query with a slash lists that directory live, as
+// file-reference-local/src/search.ts:114-130 does. A non-empty bare query ranks
+// the background index when ready and otherwise falls back to the workspace
+// root. Entries mirror the official hidden-entry and excluded-directory rules.
 func mentionCandidates(project, rawQuery string, indexed []mentionEntry) []triggerItem {
 	if project == "" {
 		return nil
@@ -592,7 +638,7 @@ func mentionCandidates(project, rawQuery string, indexed []mentionEntry) []trigg
 	if i := strings.LastIndexByte(query, '/'); i >= 0 {
 		directory, fragment = query[:i+1], query[i+1:]
 	}
-	if directory == "" && indexed != nil {
+	if query != "" && directory == "" && indexed != nil {
 		entries := make([]mentionEntry, 0, len(indexed))
 		for _, entry := range indexed {
 			if !mentionVisibleForQuery(entry.path, fragment) {
@@ -677,9 +723,9 @@ func mentionVisibleForQuery(path, query string) bool {
 	return true
 }
 
-// mentionIndexMaxEntries bounds one workspace index; below the official 50k
-// because this native index is built by one traversal rather than a service.
-const mentionIndexMaxEntries = 20000
+// mentionIndexMaxEntries bounds one workspace index; it matches the official
+// 50,000-entry cap.
+const mentionIndexMaxEntries = 50000
 
 // mentionIndexRefresh is how long a settled index answers before a background
 // rebuild starts; the stale entries keep answering meanwhile, as
@@ -688,14 +734,34 @@ const mentionIndexRefresh = 30 * time.Second
 
 type mentionIndexCache struct {
 	sync.Mutex
-	project  string
-	entries  []mentionEntry
-	ready    bool
-	building bool
-	built    time.Time
+	project       string
+	owner         *dsh.Client
+	sessionID     string
+	standalone    *composerDraft
+	entries       []mentionEntry
+	ready         bool
+	building      bool
+	built         time.Time
+	generation    uint64
+	invalidations uint64
+	settledAt     uint64
 }
 
 var workspaceMentionIndex mentionIndexCache
+
+// Tool results invalidate only their Agent's existing index, including errors
+// (file-reference-local/src/index.ts:92-95). The next bare query starts refresh.
+func (a *desktop) invalidateMentionIndexForEvent(source *dsh.Client, event dsh.Event) {
+	if source == nil || event.Type != "tool/result" || event.SessionID == "" {
+		return
+	}
+	cache := &workspaceMentionIndex
+	cache.Lock()
+	if cache.owner == source && cache.sessionID == event.SessionID {
+		cache.invalidations++
+	}
+	cache.Unlock()
+}
 
 // mentionIndex returns the workspace index when one is ready and starts a
 // background build otherwise. The build never blocks the composer frame.
@@ -704,16 +770,25 @@ func (a *desktop) mentionIndex() []mentionEntry {
 	if project == "" {
 		return nil
 	}
+	// A disconnected composer still has a distinct owner; nil clients must not
+	// merge two windows' indexes. The draft token does not retain the desktop.
+	var standalone *composerDraft
+	if a.client == nil {
+		standalone = a.composerDraftState()
+	}
 	cache := &workspaceMentionIndex
 	cache.Lock()
-	if cache.project != project {
+	if cache.project != project || cache.owner != a.client || cache.sessionID != a.sessionID || cache.standalone != standalone {
 		cache.project, cache.entries, cache.ready, cache.building = project, nil, false, false
+		cache.owner, cache.sessionID, cache.standalone = a.client, a.sessionID, standalone
+		cache.invalidations, cache.settledAt = 0, 0
 	}
 	entries, ready := cache.entries, cache.ready
-	stale := ready && time.Since(cache.built) > mentionIndexRefresh
+	stale := ready && (cache.settledAt < cache.invalidations || time.Since(cache.built) > mentionIndexRefresh)
 	if !cache.building && (!ready || stale) {
 		cache.building = true
-		a.buildMentionIndex(project)
+		cache.generation++
+		a.buildMentionIndex(project, cache.generation)
 	}
 	cache.Unlock()
 	if !ready {
@@ -722,15 +797,26 @@ func (a *desktop) mentionIndex() []mentionEntry {
 	return entries
 }
 
-func (a *desktop) buildMentionIndex(project string) {
+// The caller holds the index mutex while capturing this build's invalidations.
+func (a *desktop) buildMentionIndex(project string, generation uint64) {
+	startedAt := workspaceMentionIndex.invalidations
 	win := a.window
+	owner, sessionID := a.client, a.sessionID
+	var standalone *composerDraft
+	if owner == nil {
+		standalone = a.composerDraftState()
+	}
 	go func() {
-		entries := scanMentionWorkspace(project)
+		entries, err := scanMentionWorkspaceWithError(project)
 		cache := &workspaceMentionIndex
 		cache.Lock()
-		if cache.project == project {
-			cache.entries, cache.ready, cache.building = entries, true, false
-			cache.built = time.Now()
+		if cache.project == project && cache.generation == generation && cache.owner == owner && cache.sessionID == sessionID && cache.standalone == standalone {
+			cache.building = false
+			if err == nil {
+				cache.entries, cache.ready = entries, true
+				cache.built = time.Now()
+				cache.settledAt = startedAt
+			}
 		}
 		cache.Unlock()
 		if win != nil {
@@ -739,13 +825,21 @@ func (a *desktop) buildMentionIndex(project string) {
 	}()
 }
 
-// scanMentionWorkspace is file-reference-local/src/search.ts:201-232: a
-// breadth-first read of the workspace that skips excluded directory basenames,
-// indexes both files and directories, and stops at the entry cap.
+// scanMentionWorkspace retains the entry-only helper used by existing callers.
+// Index builds use scanMentionWorkspaceWithError so a failed root cannot settle.
 func scanMentionWorkspace(project string) []mentionEntry {
+	entries, _ := scanMentionWorkspaceWithError(project)
+	return entries
+}
+
+// scanMentionWorkspaceWithError is file-reference-local/src/search.ts:201-232:
+// a breadth-first read that skips excluded directory basenames and unreadable
+// subtrees, indexes files and directories, and stops at the entry cap. A root
+// OpenRoot, Open, or ReadDir failure rejects the scan (search.ts:211-217,284-288).
+func scanMentionWorkspaceWithError(project string) ([]mentionEntry, error) {
 	root, err := os.OpenRoot(project)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer root.Close()
 	type pendingDirectory struct{ relative, osPath string }
@@ -755,11 +849,17 @@ func scanMentionWorkspace(project string) []mentionEntry {
 		directory := directories[cursor]
 		folder, err := root.Open(directory.osPath)
 		if err != nil {
+			if cursor == 0 {
+				return nil, err
+			}
 			continue
 		}
 		list, err := folder.ReadDir(-1)
 		folder.Close()
 		if err != nil {
+			if cursor == 0 {
+				return nil, err
+			}
 			continue
 		}
 		for _, entry := range list {
@@ -791,7 +891,7 @@ func scanMentionWorkspace(project string) []mentionEntry {
 			}
 		}
 	}
-	return entries
+	return entries, nil
 }
 
 type mentionEntry struct {
@@ -1072,7 +1172,6 @@ type hostCommandFace struct {
 }
 
 var hostCommandFaces = map[string]hostCommandFace{
-	"file":       {"文件", "", "File", "", "paperclip-outline-regular"},
 	"goal":       {"目标", "设置或查看长期任务目标", "Goal", "Set or view the goal for a long-running task", "goal-outline-regular"},
 	"plan":       {"计划", "进入或退出计划模式", "Plan", "Enter or leave plan mode", "plan-outline-regular"},
 	"feedback":   {"反馈", "发送关于当前会话的反馈", "Feedback", "Record feedback about this session", "paper-plane-outline-regular"},
@@ -1104,11 +1203,6 @@ var (
 		"goal": "目标", "plan": "计划", "feedback": "反馈",
 		"compact": "压缩", "permission": "权限", "export": "导出",
 	}
-	// builtinArgued names the built-ins that declare an `input` hint, so a
-	// typed or picked token claims arguments instead of executing bare.
-	builtinArgued = map[string]bool{
-		"goal": true, "plan": true, "feedback": true, "permission": true,
-	}
 )
 
 // builtinCommandCapability identifies a first-party definition after scoped
@@ -1136,20 +1230,21 @@ func hostCommandClaimToken(descriptor dsh.CommandDescriptor, english bool) strin
 	return descriptor.Name
 }
 
-// hostCommandCatalogOrder puts the catalog in presentation.ts section order and
-// appends every unlisted row in catalog order (the catalog itself is name
-// sorted, commands.ts:314-320).
-func hostCommandCatalogOrder(commands []dsh.CommandDescriptor) []dsh.CommandDescriptor {
-	byName := make(map[string]dsh.CommandDescriptor, len(commands))
-	for _, command := range commands {
-		if command.Name != "" {
-			byName[command.Name] = command
+// sectionSlashCommandItems applies presentation.ts:74-85 to the combined
+// Host and contribution rows. Unlisted rows keep catalog then registration order.
+func sectionSlashCommandItems(items []triggerItem) []triggerItem {
+	byName := make(map[string]triggerItem, len(items))
+	ordered := make([]triggerItem, 0, len(items))
+	for _, item := range items {
+		if item.disabled {
+			ordered = append(ordered, item)
+		} else if item.command != "" {
+			byName[item.command] = item
 		}
 	}
-	ordered := make([]dsh.CommandDescriptor, 0, len(commands))
-	taken := make(map[string]struct{}, len(commands))
+	taken := make(map[string]struct{}, len(items))
 	appendName := func(name string) {
-		command, ok := byName[name]
+		item, ok := byName[name]
 		if !ok {
 			return
 		}
@@ -1157,7 +1252,8 @@ func hostCommandCatalogOrder(commands []dsh.CommandDescriptor) []dsh.CommandDesc
 			return
 		}
 		taken[name] = struct{}{}
-		ordered = append(ordered, command)
+		item.section = hostCommandSection(name)
+		ordered = append(ordered, item)
 	}
 	for _, name := range hostMenuAddOrder {
 		appendName(name)
@@ -1165,10 +1261,36 @@ func hostCommandCatalogOrder(commands []dsh.CommandDescriptor) []dsh.CommandDesc
 	for _, name := range hostMenuCommandsOrder {
 		appendName(name)
 	}
-	for _, command := range commands {
-		appendName(command.Name)
+	for _, item := range items {
+		appendName(item.command)
 	}
 	return ordered
+}
+
+// slashCommandMenuItems ranks the complete command source by name and label;
+// shortcuts stay outside this projection (ui-commands/service.ts:226-251).
+func slashCommandMenuItems(items []triggerItem, query string) []triggerItem {
+	if query == "" {
+		return sectionSlashCommandItems(items)
+	}
+	var status []triggerItem
+	ranked := make([]triggerItem, 0, len(items))
+	scores := make([]int, 0, len(items))
+	for _, item := range items {
+		item.section = sectionNone
+		if item.disabled {
+			status = append(status, item)
+			continue
+		}
+		score, ok := searchScore(triggerSearchKeys{fuzzy: []string{item.command, item.name}}, query)
+		if !ok {
+			continue
+		}
+		ranked = append(ranked, item)
+		scores = append(scores, score)
+	}
+	stableSortByScore(ranked, scores)
+	return append(status, ranked...)
 }
 
 // hostCommandSection is the section a catalog row belongs to: the Add block's
@@ -1189,11 +1311,11 @@ func hostCommandSection(name string) triggerSection {
 // catalog read becomes an explicit status row rather than an empty menu.
 func hostSlashCandidates(commands []dsh.CommandDescriptor, query string, leading bool, english bool, loadErr string) []triggerItem {
 	items := make([]triggerItem, 0, len(commands)+1)
-	for _, descriptor := range hostCommandCatalogOrder(commands) {
-		if !leading && descriptor.Input != nil {
+	for _, descriptor := range commands {
+		if descriptor.Name == "" || !leading && descriptor.Input != nil {
 			continue
 		}
-		face, hasFace := hostCommandFaces[descriptor.Name]
+		face, hasFace := hostCommandFaces[builtinCommandCapability(descriptor)]
 		label, description, icon := descriptor.Name, descriptor.Description, ""
 		if hasFace {
 			label, description, icon = face.label, face.description, face.icon
@@ -1215,23 +1337,7 @@ func hostSlashCandidates(commands []dsh.CommandDescriptor, query string, leading
 		}
 		items = append(items, item)
 	}
-	if query != "" {
-		ranked := make([]triggerItem, 0, len(items))
-		scores := make([]int, 0, len(items))
-		for _, item := range items {
-			score, ok := searchScore(triggerSearchKeys{fuzzy: []string{item.command, item.name}}, query)
-			if !ok {
-				continue
-			}
-			ranked = append(ranked, item)
-			scores = append(scores, score)
-		}
-		stableSortByScore(ranked, scores)
-		items = ranked
-		for i := range items {
-			items[i].section = sectionNone
-		}
-	}
+	items = slashCommandMenuItems(items, query)
 	if loadErr != "" {
 		title, detail := "Host 命令读取失败", loadErr
 		if english {
@@ -1266,24 +1372,15 @@ func stableSortByScore(items []triggerItem, scores []int) {
 // sessionCandidates lists the live `@` Session source for the current project,
 // split into the official Subagents and Sessions sections.
 func (a *desktop) sessionCandidates(query string) []triggerItem {
-	rows := sessionCandidateItems(a.sessions, a.sessionID, a.project.Path, query, time.Now(), menuLanguage(a))
-	return groupSubagentCandidates(rows, a.subagentChildren())
+	children := a.subagentChildren()
+	labels := a.sessionCandidateDisplayLabels(children)
+	rows := sessionCandidateItems(a.sessions, a.sessionID, a.project.Path, query, time.Now(), menuLanguage(a), labels)
+	return groupSubagentCandidates(rows, children)
 }
 
-// groupSubagentCandidates lifts the rows that cite a direct child of the
-// Session on screen into the Subagents section and keeps every other row in
-// Sessions, as the official source does by mapping its candidate rows to
-// `child ? t('section.subagents') : t('section.sessions')` and returning child
-// rows before the rest (ui-reference/src/client/index.ts:125-145). Both
-// partitions keep the source's own rank, and the source's limit already
-// applied before the split, so this pass never grows the list
-// (session-reference/src/index.ts:226-237 caps first, then returns by rank).
-//
-// A child row the session list left untitled is labelled by its parent
-// catalog entry, which is the official `displayTitle ?? label` fallback
-// (ui-reference/src/client/index.ts:130-132). With no children known, the rows
-// keep the plain Sessions section: the menu then draws no Subagents heading
-// (MenuView.tsx:158-160).
+// groupSubagentCandidates places direct children before ordinary Sessions,
+// preserving rank within both groups. Matching and the source limit already
+// applied (session-reference/src/index.ts:234-237; ui-reference/src/client/index.ts:125-145).
 func groupSubagentCandidates(rows []triggerItem, children map[string]string) []triggerItem {
 	if len(children) == 0 {
 		return rows
@@ -1291,16 +1388,12 @@ func groupSubagentCandidates(rows []triggerItem, children map[string]string) []t
 	childRows := make([]triggerItem, 0, len(children))
 	otherRows := make([]triggerItem, 0, len(rows))
 	for _, row := range rows {
-		label, child := children[row.sessionID]
+		_, child := children[row.sessionID]
 		if !child {
 			otherRows = append(otherRows, row)
 			continue
 		}
 		row.section = sectionSubagents
-		if label != "" && row.name == row.sessionID {
-			row.name = label
-			row.mention = "@" + label + " "
-		}
 		childRows = append(childRows, row)
 	}
 	if len(childRows) == 0 {
@@ -1309,19 +1402,19 @@ func groupSubagentCandidates(rows []triggerItem, children map[string]string) []t
 	return append(childRows, otherRows...)
 }
 
-// sessionCandidateItems lists the `@` Session source: every listed Session but
-// the current one, labelled by its title (or its opaque id when untitled), dated
-// by its last update, and matched by the client search rule over title and
-// display title fuzzily and id/working directory as substrings
-// (ui-reference/src/client/index.ts:100-145; session-reference/src/index.ts:
-// 95-104,195-246). Rows start in the Sessions section; groupSubagentCandidates
-// moves the current Session's direct children out of it. The inserted text is
-// plain `@title `; the official canonical `@[title](dsh-session:…)` mention and
-// its chip need the rich-text reference layer this composer does not have.
-func sessionCandidateItems(sessions []dsh.Session, currentID, projectPath, query string, now time.Time, english bool) []triggerItem {
+// sessionCandidateItems searches titles and optional display labels before
+// ranking and limiting the Session source (session-reference/src/index.ts:99-103,229-237).
+// A known display label owns the row and mention text; otherwise the title or id
+// does. groupSubagentCandidates partitions these bounded rows afterwards.
+func sessionCandidateItems(sessions []dsh.Session, currentID, projectPath, query string, now time.Time, english bool, displayLabels ...map[string]string) []triggerItem {
 	type scored struct {
-		item  triggerItem
-		score int
+		item     triggerItem
+		affinity int
+		score    int
+	}
+	var labels map[string]string
+	if len(displayLabels) > 0 {
+		labels = displayLabels[0]
 	}
 	ranked := make([]scored, 0, len(sessions))
 	for _, session := range sessions {
@@ -1330,9 +1423,15 @@ func sessionCandidateItems(sessions []dsh.Session, currentID, projectPath, query
 		}
 		title := strings.Join(strings.Fields(session.Title), " ")
 		label := title
+		if display := labels[session.ID]; display != "" {
+			label = display
+		}
 		fuzzy := []string{}
 		if title != "" {
 			fuzzy = append(fuzzy, title)
+		}
+		if label != "" && label != title && label != session.ID {
+			fuzzy = append(fuzzy, label)
 		}
 		if label == "" {
 			label = session.ID
@@ -1352,17 +1451,31 @@ func sessionCandidateItems(sessions []dsh.Session, currentID, projectPath, query
 			}
 			description = location
 		}
+		affinity := 2
+		if session.CWD == "" {
+			affinity = 1
+		} else if projectPath != "" && session.CWD == projectPath {
+			affinity = 0
+		}
 		ranked = append(ranked, scored{
 			item: triggerItem{
 				name: label, description: description, icon: "queue-outline-regular",
 				section: sectionSessions, mention: "@" + label + " ", sessionID: session.ID,
 			},
-			score: score,
+			affinity: affinity,
+			score:    score,
 		})
 	}
-	sort.SliceStable(ranked, func(i, j int) bool { return ranked[i].score > ranked[j].score })
-	if len(ranked) > composerMenuMaxResults {
-		ranked = ranked[:composerMenuMaxResults]
+	// session-reference/index.ts:234-237,474-477 compares exact directories
+	// before text relevance, then bounds the complete ranked source.
+	sort.SliceStable(ranked, func(i, j int) bool {
+		if ranked[i].affinity != ranked[j].affinity {
+			return ranked[i].affinity < ranked[j].affinity
+		}
+		return ranked[i].score > ranked[j].score
+	})
+	if len(ranked) > sessionReferenceCandidateLimit {
+		ranked = ranked[:sessionReferenceCandidateLimit]
 	}
 	items := make([]triggerItem, 0, len(ranked))
 	for _, entry := range ranked {
@@ -1434,63 +1547,113 @@ func menuLanguage(a *desktop) bool {
 // instead, which this native host does not forward to the conversation.
 const hostCommandRefresh = 15 * time.Second
 
-// hostCommandCache is the per-session `commands/list` snapshot. It never runs
-// for a session without a live client: an empty menu (with a status row after a
-// failed read) is better than stale commands the Host can no longer execute.
+// hostCommandRetry is how soon a failed `commands/list` is asked again. The
+// common failure is a Session that has not attached yet, so the retry must not
+// wait for the full refresh window.
+const hostCommandRetry = 2 * time.Second
+
+// hostCommandCache is the per-session `commands/list` snapshot. Disconnecting
+// keeps the last real catalog for local command refusal; changing Sessions or
+// reattaching a live client invalidates it. Failed reads remain explicit.
 type hostCommandCache struct {
 	sync.Mutex
-	sessionID string
-	source    *dsh.Client
-	commands  []dsh.CommandDescriptor
-	loaded    bool
-	loading   bool
-	err       string
-	fetchedAt time.Time
+	sessionID  string
+	source     *dsh.Client
+	generation uint64
+	commands   []dsh.CommandDescriptor
+	loaded     bool
+	loading    bool
+	err        string
+	fetchedAt  time.Time
 }
 
 var hostCommandsCache hostCommandCache
+
+// invalidateHostCommands drops the cached catalog. Opening a Session changes
+// which commands the Host offers it, so the menu must read again instead of
+// showing the previous (or pre-attach) snapshot.
+func invalidateHostCommands() {
+	hostCommandsCache.Lock()
+	hostCommandsCache.resetLocked()
+	hostCommandsCache.Unlock()
+}
+
+func (cache *hostCommandCache) resetLocked() {
+	cache.generation++
+	cache.commands, cache.loaded = nil, false
+	cache.loading, cache.err = false, ""
+	cache.fetchedAt = time.Time{}
+}
+
+func (cache *hostCommandCache) publish(generation uint64, commands []dsh.CommandDescriptor, errText string) bool {
+	cache.Lock()
+	defer cache.Unlock()
+	if cache.generation != generation {
+		return false
+	}
+	cache.loading, cache.fetchedAt = false, time.Now()
+	cache.commands, cache.loaded, cache.err = commands, errText == "", errText
+	return true
+}
 
 // hostCommandSnapshot returns the session's Host command catalog, starting a
 // background read when none is warm or the snapshot is stale. A read failure is
 // returned as text and the status row names it; an in-flight first read returns
 // neither rows nor an error.
 func (a *desktop) hostCommandSnapshot() ([]dsh.CommandDescriptor, string) {
+	commands, errText, _ := a.hostCommandSnapshotState()
+	return commands, errText
+}
+
+// hostCommandSnapshotState reads the catalog and readiness under the same lock.
+// A successful empty catalog is ready; a refresh keeps its old snapshot servable.
+func (a *desktop) hostCommandSnapshotState() ([]dsh.CommandDescriptor, string, bool) {
 	sessionID, client := a.sessionID, a.client
 	cache := &hostCommandsCache
 	cache.Lock()
-	if cache.sessionID != sessionID || cache.source != client {
+	// Keep the real snapshot across disconnect. Clearing its source below
+	// makes every live reattachment invalidate it, even if the client is reused.
+	if cache.sessionID != sessionID || client != nil && cache.source != client {
 		cache.sessionID, cache.source = sessionID, client
-		cache.commands, cache.loaded, cache.loading, cache.err, cache.fetchedAt = nil, false, false, "", time.Time{}
+		cache.resetLocked()
 	}
 	if sessionID == "" {
 		cache.Unlock()
-		return nil, ""
+		return nil, "", false
 	}
 	if client == nil {
 		// No live connection can refresh the catalog; the last snapshot (if
 		// any) stays readable and a pick reports the missing connection.
-		commands, errText := cache.commands, cache.err
+		cache.source = nil
+		commands, loaded, errText := cache.commands, cache.loaded, cache.err
 		cache.Unlock()
-		return commands, errText
+		return commands, errText, loaded
 	}
 	stale := cache.loaded && time.Since(cache.fetchedAt) > hostCommandRefresh
-	retry := cache.err == "" || time.Since(cache.fetchedAt) > hostCommandRefresh
+	// A failed read is retried sooner than a healthy snapshot goes stale: the
+	// usual failure is a Session that had not attached yet, and the composer
+	// must show its commands as soon as it does.
+	retryAfter := hostCommandRefresh
+	if cache.err != "" {
+		retryAfter = hostCommandRetry
+	}
+	retry := cache.err == "" || time.Since(cache.fetchedAt) > retryAfter
 	if !cache.loading && (stale || (!cache.loaded && retry)) {
 		cache.loading = true
-		a.fetchHostCommands(sessionID, client, menuLanguage(a))
+		a.fetchHostCommands(sessionID, client, cache.generation, menuLanguage(a))
 	}
-	commands, errText := cache.commands, cache.err
+	commands, loaded, errText := cache.commands, cache.loaded, cache.err
 	cache.Unlock()
-	if !cache.loaded {
-		return nil, errText
+	if !loaded {
+		return nil, errText, false
 	}
-	return commands, errText
+	return commands, errText, true
 }
 
 // fetchHostCommands reads `commands/list` off the UI thread. A winning read
 // publishes all at once, as the official directory's epoch guard does
 // (ui-commands/src/client/directory.ts:107-125).
-func (a *desktop) fetchHostCommands(sessionID string, client *dsh.Client, english bool) {
+func (a *desktop) fetchHostCommands(sessionID string, client *dsh.Client, generation uint64, english bool) {
 	win := a.window
 	go func() {
 		ctx, cancel := context.WithTimeout(a.appContext(), 20*time.Second)
@@ -1498,20 +1661,10 @@ func (a *desktop) fetchHostCommands(sessionID string, client *dsh.Client, englis
 		commands, err := client.ListCommands(ctx, sessionID)
 		message := ""
 		if err != nil {
+			commands = nil
 			message = hostCommandFailure(err, "list", english)
 		}
-		cache := &hostCommandsCache
-		cache.Lock()
-		if cache.sessionID == sessionID && cache.source == client {
-			cache.loading, cache.fetchedAt = false, time.Now()
-			if err != nil {
-				cache.commands, cache.loaded, cache.err = nil, false, message
-			} else {
-				cache.commands, cache.loaded, cache.err = commands, true, ""
-			}
-		}
-		cache.Unlock()
-		if win != nil {
+		if hostCommandsCache.publish(generation, commands, message) && win != nil {
 			win.Update(func() {})
 		}
 	}()
@@ -1533,10 +1686,9 @@ func hostCommandFailure(err error, operation string, english bool) string {
 	return "commands/" + operation + " 调用失败：" + err.Error()
 }
 
-// resolveHostCommandToken resolves a typed token to a catalog descriptor: an
-// exact name first, then the official localized claim token of a first-party
-// command (commands/src/builtin.ts:32-49). Definition ids let the localized
-// spelling resolve without a warm catalog.
+// resolveHostCommandToken resolves an exact scoped name first. A localized or
+// English built-in alias only selects its actual first-party definition in the
+// effective catalog (commands/src/builtin.ts:43-48).
 func resolveHostCommandToken(commands []dsh.CommandDescriptor, token string) (dsh.CommandDescriptor, bool) {
 	for _, command := range commands {
 		if command.Name == token {
@@ -1559,67 +1711,108 @@ func resolveHostCommandToken(commands []dsh.CommandDescriptor, token string) (ds
 			return command, true
 		}
 	}
-	return dsh.CommandDescriptor{Name: capability, Input: hostCommandInput(capability)}, true
+	return dsh.CommandDescriptor{}, false
 }
 
-// hostCommandInput is the known argued shape for a first-party command whose
-// catalog row is not warm yet.
-func hostCommandInput(capability string) *dsh.CommandInput {
-	if builtinArgued[capability] {
-		return &dsh.CommandInput{Hint: ""}
-	}
-	return nil
-}
-
-// hostCommandLine parses a draft as a complete slash-command line: a leading
-// `/token` plus optional arguments. Official enter adjudication resolves the
-// token through the localized claim spellings, executes argued commands
-// tolerantly, and leaves a line with arguments on a bare command to the normal
-// send path (ui-commands/src/client/service.ts:321-368).
-func hostCommandLine(draft string, commands []dsh.CommandDescriptor) (line, name string, ok bool) {
-	trimmed := strings.TrimSpace(draft)
+// splitCommandLine owns service.ts:327-333's String.trim and /\s/ boundary for
+// both native contributions and Host commands. Keep the original argument
+// separator; only the outer ECMAScript whitespace is trimmed.
+func splitCommandLine(draft string) (token, args string, ok bool) {
+	trimmed := strings.TrimFunc(draft, composerWhitespace)
 	if !strings.HasPrefix(trimmed, "/") {
 		return "", "", false
 	}
-	rest := trimmed[1:]
-	token, args := rest, ""
-	if boundary := strings.IndexAny(rest, " \t\n"); boundary >= 0 {
-		token, args = rest[:boundary], rest[boundary:]
+	token = trimmed[1:]
+	if boundary := strings.IndexFunc(token, composerWhitespace); boundary >= 0 {
+		token, args = token[:boundary], token[boundary:]
 	}
-	if token == "" {
+	return token, args, token != ""
+}
+
+// hostCommandLine resolves a complete command line through the effective
+// directory. Bare commands with arguments stay on the normal send path
+// (ui-commands/src/client/service.ts:345-367).
+func hostCommandLine(draft string, commands []dsh.CommandDescriptor) (line, name string, ok bool) {
+	token, args, parsed := splitCommandLine(draft)
+	if !parsed {
 		return "", "", false
 	}
+	return resolvedHostCommandLine(commands, token, args)
+}
+
+func resolvedHostCommandLine(commands []dsh.CommandDescriptor, token, args string) (line, name string, ok bool) {
 	descriptor, found := resolveHostCommandToken(commands, token)
-	if !found {
-		return "", "", false
-	}
-	if descriptor.Input == nil && args != "" {
+	if !found || descriptor.Input == nil && args != "" {
 		return "", "", false
 	}
 	return "/" + descriptor.Name + args, descriptor.Name, true
 }
 
-// runHostCommand executes one bare Host command picked from the menu.
+// runHostCommand executes one bare command without the composer envelope.
 func (a *desktop) runHostCommand(name string) {
 	a.executeHostCommandLine("/"+name, name, nil)
+}
+
+func (a *desktop) refuseCommandAttachments(name string) {
+	if menuLanguage(a) {
+		a.notice = "/" + name + " does not accept attachments; remove them first"
+	} else {
+		a.notice = "/" + name + " 不接受附件，请先移除附件"
+	}
 }
 
 // submitHostCommandLine is the composer's Enter adjudication for a Host
 // command line. It reports whether it consumed the gesture; a line that is not
 // a Host command stays with the normal send path.
 func (a *desktop) submitHostCommandLine(input ui.Element, menu *composerTriggerMenu) bool {
-	if !strings.HasPrefix(strings.TrimSpace(a.draft), "/") {
+	token, args, parsed := splitCommandLine(a.draft)
+	if !parsed {
 		return false
 	}
-	// A failed catalog read still lets the first-party claim spellings resolve;
-	// anything else stays a normal draft rather than a guessed command.
-	if a.submitNativeCommandLine() {
+	switch a.submitNativeCommandLine(token, args) {
+	case nativeCommandSubmitHandled:
+		return true
+	case nativeCommandSubmitOrdinary:
+		return false
+	}
+	if a.composerUploadsPending() {
+		if menuLanguage(a) {
+			a.notice = "Wait for attachments to upload; retry or remove failed uploads before running the command"
+		} else {
+			a.notice = "请等待附件上传完成，重试或移除失败的附件后再执行命令"
+		}
 		return true
 	}
-	commands, _ := a.hostCommandSnapshot()
-	line, name, ok := hostCommandLine(a.draft, commands)
+	commands, loadErr, ready := a.hostCommandSnapshotState()
+	if loadErr != "" {
+		// Failed directory reads cannot downgrade to a prompt or execute a
+		// first-party descriptor guessed without the catalog (service.ts:344).
+		a.notice = loadErr
+		return true
+	}
+	if !ready && a.client != nil && a.sessionID != "" {
+		// The official commands service awaits ensureReady before deciding whether
+		// this Enter claims, executes, or falls through (service.ts:321-368).
+		a.beginHostCommandEnterAttempt(menu)
+		return true
+	}
+	line, name, ok := resolvedHostCommandLine(commands, token, args)
 	if !ok {
 		return false
+	}
+	descriptor, _ := resolveHostCommandToken(commands, name)
+	if len(a.composerAttachmentList()) > 0 && (descriptor.Input == nil || !descriptor.Input.Attachments) {
+		a.refuseCommandAttachments(token)
+		return true
+	}
+	if descriptor.Input == nil {
+		// Bare Enter consumes its guarded token before detached execution,
+		// just like a bare menu pick (ui-commands/src/client/service.ts:363-366).
+		if a.sessionID != "" && a.client != nil && !a.readOnlySession {
+			a.consumeNativeCommandToken(a.sessionID, map[string]any{"via": "enter", "token": strings.TrimSpace(a.draft)})
+		}
+		a.runHostCommand(name)
+		return true
 	}
 	a.executeHostCommandLine(line, name, menu)
 	return true
@@ -1630,22 +1823,22 @@ func (a *desktop) submitHostCommandLine(input ui.Element, menu *composerTriggerM
 // testable without a live runtime.
 type hostCommandClient interface {
 	ListCommands(ctx context.Context, sessionID string) ([]dsh.CommandDescriptor, error)
-	ExecuteCommand(ctx context.Context, sessionID, line string) (*dsh.CommandExecution, error)
+	ExecuteCommand(ctx context.Context, sessionID, line string, attachments []dsh.AttachmentRef) (*dsh.CommandExecution, error)
 }
 
-// runHostCommandRequest sends one complete command line to the Host.
-func runHostCommandRequest(ctx context.Context, client hostCommandClient, sessionID, line string) (*dsh.CommandExecution, error) {
+// runHostCommandRequest sends one complete command line to the Host. The
+// attachments are the composer's staged receipts, as the official client sends
+// them with an argued command (commands/index.ts:360-403).
+func runHostCommandRequest(ctx context.Context, client hostCommandClient, sessionID, line string, attachments []dsh.AttachmentRef) (*dsh.CommandExecution, error) {
 	if client == nil {
 		return nil, errors.New("dsh: no Host command client")
 	}
-	return client.ExecuteCommand(ctx, sessionID, line)
+	return client.ExecuteCommand(ctx, sessionID, line, attachments)
 }
 
-// executeHostCommandLine runs one line through `commands/execute` and reports
-// the admitted outcome. A successful submission clears the draft (through the
-// menu's next-frame flag, because the input element belongs to the UI frame);
-// an admission or handler failure keeps the draft for correction and states the
-// reason in the notice banner.
+// executeHostCommandLine captures an input-claim envelope when menu is present.
+// Bare commands run detached, without reading or consuming staged files.
+// Settlement commits accepted Enter submissions on the UI thread.
 func (a *desktop) executeHostCommandLine(line, name string, menu *composerTriggerMenu) {
 	sessionID, client := a.sessionID, a.client
 	english := menuLanguage(a)
@@ -1657,47 +1850,60 @@ func (a *desktop) executeHostCommandLine(line, name string, menu *composerTrigge
 		}
 		return
 	}
-	a.notice = ""
-	if menu != nil {
-		if menu.commandPending {
-			return
-		}
-		menu.commandPending = true
+	if a.readOnlySession {
+		// The kernel never attached this Session, so every command would fail
+		// with the same format error; say what the shell can actually do.
+		a.notice = readOnlyCommandNotice(line, english)
+		return
 	}
-	win := a.window
-	go func() {
-		ctx, cancel := context.WithTimeout(a.appContext(), 30*time.Second)
-		defer cancel()
-		execution, err := runHostCommandRequest(ctx, client, sessionID, line)
-		notice, clear := hostCommandOutcome(execution, err, name, english)
-		if win == nil {
-			if menu != nil {
-				menu.commandPending = false
+	if menu != nil && menu.submission != nil {
+		return
+	}
+	var submission *hostCommandSubmission
+	var attachments []dsh.AttachmentRef
+	if menu != nil {
+		if a.composerUploadsPending() {
+			if english {
+				a.notice = "Wait for attachments to upload; retry or remove failed uploads before running the command"
+			} else {
+				a.notice = "请等待附件上传完成，重试或移除失败的附件后再执行命令"
 			}
 			return
 		}
-		win.Update(func() {
-			if menu != nil {
-				menu.commandPending = false
-			}
-			if a.sessionID != sessionID {
-				return
-			}
-			a.notice = notice
-			if clear && menu != nil && strings.TrimSpace(a.draft) == strings.TrimSpace(line) {
-				menu.pendingClear = true
-			}
-		})
+		submission, attachments = a.captureHostCommandSubmission()
+		menu.submission = submission
+	} else {
+		submission = &hostCommandSubmission{
+			owner:     composerDraftKey{a.project.Path, sessionID},
+			client:    client,
+			completed: make(chan hostCommandSettlement, 1),
+		}
+	}
+	a.notice = ""
+	win, appContext := a.window, a.appContext()
+	go func() {
+		ctx, cancel := context.WithTimeout(appContext, 30*time.Second)
+		defer cancel()
+		execution, err := runHostCommandRequest(ctx, client, sessionID, line, attachments)
+		notice, accepted := hostCommandOutcome(execution, err, name, english, len(attachments) > 0)
+		result := hostCommandSettlement{notice: notice, accepted: accepted}
+		submission.completed <- result
+		if win != nil {
+			win.Update(func() {
+				if menu != nil {
+					a.settleHostCommandSubmission(menu)
+				} else {
+					a.completeHostCommandSubmission(submission, result, false)
+				}
+			})
+		}
 	}()
 }
 
-// hostCommandOutcome maps one commands/execute settlement to the composer
-// notice and whether the submitted draft may be cleared. Official admission:
-// an unresolved line reports an error outcome, an admitted command reports
-// success even when its handler failed (the failure is a durable flow node);
-// this shell has no flow-node renderer, so the handler's text is surfaced and
-// the draft is kept for retry.
-func hostCommandOutcome(execution *dsh.CommandExecution, err error, name string, english bool) (notice string, clear bool) {
+// hostCommandOutcome surfaces admission failures and attached handler errors.
+// Admitted success and attachment-free handler errors render only in the durable
+// command flow (ui-commands/src/client/service.ts:425-434,460-476).
+func hostCommandOutcome(execution *dsh.CommandExecution, err error, name string, english, hasAttachments bool) (notice string, clear bool) {
 	if err != nil {
 		return hostCommandFailure(err, "execute", english), false
 	}
@@ -1707,7 +1913,7 @@ func hostCommandOutcome(execution *dsh.CommandExecution, err error, name string,
 		}
 		return "未知命令：/" + name, false
 	}
-	if execution.Result.Kind == "error" {
+	if hasAttachments && execution.Result.Kind == "error" {
 		if execution.Result.Text != "" {
 			return execution.Result.Text, false
 		}
@@ -1716,13 +1922,7 @@ func hostCommandOutcome(execution *dsh.CommandExecution, err error, name string,
 		}
 		return "/" + name + " 执行失败", false
 	}
-	if execution.Result.Text != "" {
-		return execution.Result.Text, true
-	}
-	if english {
-		return "Ran /" + name, true
-	}
-	return "已执行 /" + name, true
+	return "", true
 }
 
 // slashCandidates filters the native shortcut commands the same way the
@@ -1792,23 +1992,30 @@ type composerMenuDisplayRow struct {
 	// 3px top margin (MenuView.module.css:84-86).
 	first   bool
 	section triggerSection
+	title   string
 	item    int
 }
 
-// composerMenuDisplayRows expands candidates into heading rows, drawing a
-// heading wherever a row's section changes (MenuView.tsx:158-160). Heading-less
-// rows (a typed query) render no heading.
-func composerMenuDisplayRows(items []triggerItem) []composerMenuDisplayRow {
+// composerMenuDisplayRows expands candidates into section-heading and item
+// rows. Breadcrumbs are rendered separately so list scrolling cannot move them.
+func composerMenuDisplayRows(items []triggerItem, _ ...[]composerMentionCrumb) []composerMenuDisplayRow {
 	rows := make([]composerMenuDisplayRow, 0, len(items)+4)
 	previous, headings := sectionNone, 0
+	previousSource, previousTitle := "", ""
 	for index, item := range items {
-		if item.section != sectionNone && item.section != previous {
+		title := item.sectionTitle
+		if title == "" {
+			title = item.sourceTitle
+		}
+		newSource := item.source != previousSource
+		if title != "" && (newSource || title != previousTitle) ||
+			title == "" && item.section != sectionNone && (newSource || item.section != previous) {
 			rows = append(rows, composerMenuDisplayRow{
-				header: true, first: headings == 0, section: item.section,
+				header: true, first: headings == 0, section: item.section, title: title,
 			})
 			headings++
 		}
-		previous = item.section
+		previous, previousSource, previousTitle = item.section, item.source, title
 		rows = append(rows, composerMenuDisplayRow{item: index})
 	}
 	return rows
@@ -1818,21 +2025,15 @@ func composerMenuDisplayRows(items []triggerItem) []composerMenuDisplayRow {
 // height for the first maxItems candidates. The panel keeps the official
 // eight-row budget; headings sit on top of it.
 func composerMenuVisibleMetrics(items []triggerItem, maxItems int) (listHeight, headingsHeight float32) {
-	previous, headings := sectionNone, 0
-	for index, item := range items {
-		if index >= maxItems {
-			break
-		}
-		if item.section != sectionNone && item.section != previous {
-			height := composerMenuSectionHeight
-			if headings > 0 {
-				height += composerMenuSectionGap
+	for _, row := range composerMenuDisplayRows(items[:max(0, min(len(items), maxItems))]) {
+		if row.header {
+			headingsHeight += composerMenuSectionHeight
+			if !row.first {
+				headingsHeight += composerMenuSectionGap
 			}
-			headingsHeight += height
-			headings++
+		} else {
+			listHeight += composerMenuRowHeight
 		}
-		previous = item.section
-		listHeight += composerMenuRowHeight
 	}
 	return listHeight, headingsHeight
 }
@@ -1851,7 +2052,8 @@ func composerMenuBackground(c *ui.Context) ui.Color {
 // Overlay panel attached to the input so the pointer reaches it outside the
 // card's box and it flips inside the window (AttachTo).
 func (a *desktop) composerTriggerMenuView(c *ui.Context, input, card ui.Element, menu *composerTriggerMenu) {
-	if !menu.open || len(menu.items) == 0 {
+	crumbs := menu.mentionBreadcrumbs()
+	if !menu.open || (len(menu.items) == 0 && len(crumbs) == 0) {
 		return
 	}
 	cardBounds := card.Bounds()
@@ -1861,6 +2063,10 @@ func (a *desktop) composerTriggerMenuView(c *ui.Context, input, card ui.Element,
 	}
 	rows := composerMenuDisplayRows(menu.items)
 	listHeight, headingsHeight := composerMenuVisibleMetrics(menu.items, composerMenuMaxRows)
+	breadcrumbHeight := float32(0)
+	if len(crumbs) > 0 {
+		breadcrumbHeight = composerMenuBreadcrumbHeight
+	}
 	// MenuView.tsx:27-35 caps the list at 400px and clamps it to the room above
 	// the composer, keeping the conversation header's 84px clear.
 	available := cardBounds.Y - 4 - 84
@@ -1869,12 +2075,16 @@ func (a *desktop) composerTriggerMenuView(c *ui.Context, input, card ui.Element,
 			available = viewportHeight - 260
 		}
 	}
-	available -= headingsHeight + 2*composerMenuPadding
+	available -= headingsHeight + breadcrumbHeight + 2*composerMenuPadding
 	if available < composerMenuRowHeight {
 		available = composerMenuRowHeight
 	}
-	listHeight = min(listHeight, min(composerMenuMaxHeight-headingsHeight-2*composerMenuPadding, available))
-	panelHeight := listHeight + headingsHeight + 2*composerMenuPadding
+	maxListHeight := composerMenuMaxHeight - headingsHeight - breadcrumbHeight - 2*composerMenuPadding
+	if maxListHeight < 0 {
+		maxListHeight = 0
+	}
+	listHeight = min(listHeight, min(maxListHeight, available))
+	panelHeight := listHeight + headingsHeight + breadcrumbHeight + 2*composerMenuPadding
 	ui.Overlay(c, func() {
 		panel := ui.Column(c).Width(width).Height(panelHeight).Padding(composerMenuPadding).
 			Radius(composerMenuRadius).Background(composerMenuBackground(c)).
@@ -1882,6 +2092,41 @@ func (a *desktop) composerTriggerMenuView(c *ui.Context, input, card ui.Element,
 			Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, .35)).Clip().
 			AttachTo(input, ui.AnchorTopLeft, ui.AnchorBottomLeft).Margin(0, 0, 12, 0)
 		panel.Children(func() {
+			if len(crumbs) > 0 {
+				ui.Row(c).FillWidth().Height(composerMenuBreadcrumbHeight).Shrink(0).
+					Padding(2, 4).Gap(3).AlignItems(ui.Center).Label(officialText(c, "目录导航")).Children(func() {
+					for index, crumb := range crumbs {
+						if index > 0 {
+							appText(c, "›").FontSize(12).FixedLineHeight(18).TextColor(labelCaption).Shrink(0)
+						}
+						label := crumb.label
+						if label == "工作区" {
+							label = officialText(c, label)
+						}
+						if crumb.current {
+							appText(c, label).FontSize(12).FixedLineHeight(18).SingleLine().
+								Shrink(0).TextColor(labelCaption)
+							continue
+						}
+						back := ui.ButtonBase(c).Row().Height(composerMenuBreadcrumbHeight-4).
+							Padding(3, 6).AlignItems(ui.Center).KeepFocus().Radius(6).
+							Cursor(ui.CursorPointer).Label(label)
+						if back.Hovered() {
+							back.Background(c.Theme().SurfaceHover)
+						}
+						back.Children(func() {
+							appText(c, label).FontSize(12).FixedLineHeight(18).SingleLine().
+								Shrink(0).TextColor(c.Theme().Text)
+						})
+						if back.Clicked() && menu.queueMentionCrumb(index) {
+							c.Invalidate()
+						}
+					}
+				})
+			}
+			if len(rows) == 0 {
+				return
+			}
 			ui.List(c, &menu.list, len(rows), func(i int) {
 				display := rows[i]
 				if display.header {
@@ -1893,7 +2138,11 @@ func (a *desktop) composerTriggerMenuView(c *ui.Context, input, card ui.Element,
 					}
 					ui.Row(c).Height(height).FillWidth().Shrink(0).
 						Padding(top, 8, 2, 8).AlignItems(ui.Center).Children(func() {
-						appText(c, composerMenuSectionTitle(c, display.section)).FontSize(11).FontWeight(500).
+						title := display.title
+						if title == "" {
+							title = composerMenuSectionTitle(c, display.section)
+						}
+						appText(c, title).FontSize(11).FontWeight(500).
 							FixedLineHeight(16).TextColor(labelCaption).SingleLine()
 					})
 					return
@@ -1917,11 +2166,10 @@ func (a *desktop) composerTriggerMenuView(c *ui.Context, input, card ui.Element,
 					return
 				}
 				// KeepFocus is the combobox pattern: pressing an option must not
-				// move the keyboard focus out of the textarea (KeepFocus doc;
-				// MenuView.tsx:160-177's mousedown does the same on the web).
+				// move the keyboard focus out of the textarea (MenuView.tsx:160-177).
 				row := ui.ButtonBase(c).Row().Justify(ui.Start).FillWidth().Height(composerMenuRowHeight).Padding(6, 8).
 					Gap(6).Radius(12).AlignItems(ui.Center).KeepFocus().
-					Cursor(ui.CursorPointer).Label(item.name)
+					Cursor(ui.CursorPointer).Label(item.name).Disabled(item.pending)
 				hovered := row.Hovered()
 				if hovered && menu.highlight != display.item {
 					menu.highlight = display.item
@@ -1929,14 +2177,13 @@ func (a *desktop) composerTriggerMenuView(c *ui.Context, input, card ui.Element,
 				if display.item == menu.highlight {
 					row.Background(c.Theme().SurfaceHover)
 				}
+				drillClicked := false
 				row.Children(func() {
 					if item.icon != "" {
 						glyph(c, item.icon, 14).TextColor(labelCaption)
 					}
 					appText(c, item.name).FontSize(13).FixedLineHeight(20).SingleLine().
 						MaxWidthPercent(40).Shrink(0).TextColor(c.Theme().Text)
-					// A localized title keeps the command name beside it, 12/18
-					// tertiary and capped at 20% (MenuView.module.css:111-122).
 					if item.alias != "" {
 						appText(c, item.alias).FontSize(12).FixedLineHeight(18).SingleLine().
 							MaxWidthPercent(20).Shrink(0).TextColor(labelCaption)
@@ -1944,10 +2191,28 @@ func (a *desktop) composerTriggerMenuView(c *ui.Context, input, card ui.Element,
 					if item.description != "" {
 						appText(c, item.description).FontSize(12).FixedLineHeight(18).SingleLine().
 							Grow(1).MinWidth(0).TextAlign(ui.End).TextColor(labelCaption)
+					} else if item.dir {
+						ui.Spacer(c)
+						appText(c, officialText(c, "进入目录")).FontSize(11).FixedLineHeight(16).
+							SingleLine().Shrink(0).TextColor(labelCaption)
+					}
+					if menu.trigger == '@' && item.dir {
+						browseLabel := officialText(c, "进入目录")
+						drill := ui.ButtonBase(c).Size(24, 24).Shrink(0).Center().KeepFocus().Radius(6).
+							Cursor(ui.CursorPointer).Label(browseLabel + " " + item.name).Tooltip(browseLabel)
+						if drill.Hovered() {
+							drill.Background(c.Theme().SurfaceHover)
+						}
+						drill.Children(func() { glyph(c, "chevron-right-outline-regular", 14).TextColor(labelCaption) })
+						if drill.Clicked() {
+							drillClicked = true
+							menu.highlight, menu.pick, menu.drill, menu.crumbPick = display.item, display.item, true, 0
+							c.Invalidate()
+						}
 					}
 				})
-				if row.Clicked() {
-					menu.highlight, menu.pick, menu.drill = display.item, display.item, false
+				if row.Clicked() && !drillClicked {
+					menu.highlight, menu.pick, menu.drill, menu.crumbPick = display.item, display.item, false, 0
 					c.Invalidate()
 				}
 			}).Height(listHeight + headingsHeight).FillWidth()

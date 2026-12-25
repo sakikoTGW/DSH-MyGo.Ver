@@ -481,29 +481,24 @@ interface ClassBuild {
 }
 
 /**
- * Classify an `@media` capability query for a desktop pointer device:
- * `applies` merges the rules, `never` drops them, `layout` is a real
- * breakpoint and stays an error (IR v0 has no breakpoint field).
+ * Commas join alternatives; "and" only joins conditions in one alternative.
+ * Validate every branch, even if an earlier one already matches the desktop.
  */
 function capabilityOf(query: string): 'applies' | 'never' | 'layout' {
-  const conditions = query.split(/\s+and\s+/i).map((part) => part.trim());
   let applies = false;
-  for (const condition of conditions) {
-    const match = /^\(\s*(hover|any-hover|pointer|any-pointer)\s*:\s*([a-z]+)\s*\)$/i.exec(condition);
-    if (match === null) return 'layout';
-    const feature = match[1]!.toLowerCase();
-    const value = match[2]!.toLowerCase();
-    if (feature === 'hover' || feature === 'any-hover') {
-      if (value === 'none') return 'never';
-      if (value !== 'hover') return 'layout';
-      applies = true;
-      continue;
+  for (const branch of splitTopLevel(query, ',')) {
+    let matches = true;
+    for (const condition of branch.trim().split(/\s+and\s+/i)) {
+      const match = /^\(\s*(?:any-)?(hover|pointer)\s*:\s*([a-z]+)\s*\)$/i.exec(condition);
+      if (match === null) return 'layout';
+      const hover = match[1]!.toLowerCase() === 'hover';
+      const value = match[2]!.toLowerCase();
+      if (value === 'none' || (!hover && value === 'coarse')) matches = false;
+      else if (value !== (hover ? 'hover' : 'fine')) return 'layout';
     }
-    if (value === 'coarse' || value === 'none') return 'never';
-    if (value !== 'fine') return 'layout';
-    applies = true;
+    if (matches) applies = true;
   }
-  return applies ? 'applies' : 'layout';
+  return applies ? 'applies' : 'never';
 }
 
 /** A viewport-relative term (`12vw`), which forces a structured length. */
@@ -598,6 +593,11 @@ function parseLengthTerm(
     const terms = splitTopLevel(inner, ',').map((arg) => arg.trim()).filter(Boolean);
     if (terms.length === 0) throw new CompileError(`${name}() has no arguments in '${value}'`, [at]);
     return { kind: name as 'min' | 'max', terms: terms.map((term) => parseLengthTerm(term, resolver, at, true)) };
+  }
+  if (inside && /[+*/]|(?<!^)-/.test(value)) {
+    // CSS allows math inside min()/max()/clamp() without a calc() wrapper
+    // (`min(var(--x), 100vw - 0px)`); build the same tree calc() would.
+    return buildCalcTree(value, resolver, at);
   }
   return resolver.length(value, at);
 }
@@ -720,6 +720,9 @@ const DROPPED_PROPERTIES = new Set([
   'justify-items', 'align-content', 'field-sizing', 'touch-action', 'background-repeat',
   'background-position', 'background-size', 'background-attachment', 'tab-size', 'scrollbar-gutter',
   'text-decoration-color', 'text-decoration-style', 'text-underline-offset', 'text-decoration-thickness',
+  // Scroll behaviour and the scrollbar are the native control's, not the page's.
+  'scroll-behavior', 'scrollbar-width', 'scrollbar-color', 'scroll-margin', 'scroll-margin-top',
+  'scroll-margin-right', 'scroll-margin-bottom', 'scroll-margin-left', 'scroll-padding', 'scroll-snap-type',
 ]);
 
 /**
@@ -1700,6 +1703,12 @@ export function compileCssModule(
     }
     if (name === 'keyframes' || name === '-webkit-keyframes') {
       notes.push(`${at.file}:${at.line}: '@${atRule.name}' has no IR v0 field; dropped (animations are JS-driven)`);
+      return;
+    }
+    if (name === 'starting-style') {
+      // Entry-transition start values: the rule only says where a CSS transition
+      // begins, and the native runtime has no CSS transitions to begin.
+      notes.push(`${at.file}:${at.line}: '@${atRule.name}' dropped (transition entry values; transitions are JS-driven)`);
       return;
     }
     throw new CompileError(`CSS at-rule '@${atRule.name}' is not supported by IR v0`, [at]);

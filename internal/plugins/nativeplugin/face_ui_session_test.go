@@ -1,7 +1,7 @@
 package nativeplugin
 
 import (
-	"dsh-mygo/internal/plugins/slotsapi"
+	"dsh-mygo/internal/plugins/shared/slotsapi"
 	"encoding/json"
 	"os/exec"
 	"path/filepath"

@@ -162,8 +162,9 @@ func TestInputComposerMentionMenuKeyboardPicksRow(t *testing.T) {
 	if a.draft != "@" || len(a.composerDraftReferences()) != 0 {
 		t.Fatalf("one undo left draft=%q refs=%+v; want the original token", a.draft, a.composerDraftReferences())
 	}
-	if view.HasText("alpha.txt") {
-		t.Fatalf("the menu stayed open after a pick: %v", view.Texts())
+	// The pick left the editable token; undo re-enters it (controller.ts:140-157).
+	if !view.HasText("alpha.txt") {
+		t.Fatalf("undo did not re-arm the restored token's menu: %v", view.Texts())
 	}
 
 	// Escape closes the menu without editing the draft.
@@ -963,7 +964,7 @@ func TestTriggerHostCommandLineResolvesClaimsAndBareRules(t *testing.T) {
 		{"no-input keeps arguments for send", "/compact now", "", "", false},
 		{"unknown name", "/not-a-command", "", "", false},
 		{"not a command", "hello /compact", "", "", false},
-		{"unresolved definition alias", "/计划", "/plan", "plan", true},
+		{"unresolved definition alias", "/计划", "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			commands := hostCommandFixture()
@@ -980,6 +981,7 @@ func TestTriggerHostCommandLineResolvesClaimsAndBareRules(t *testing.T) {
 
 type fakeHostCommandClient struct {
 	executedSession, executedLine string
+	executedAttachments           []dsh.AttachmentRef
 	execution                     *dsh.CommandExecution
 	err                           error
 }
@@ -988,19 +990,35 @@ func (f *fakeHostCommandClient) ListCommands(context.Context, string) ([]dsh.Com
 	return hostCommandFixture(), nil
 }
 
-func (f *fakeHostCommandClient) ExecuteCommand(_ context.Context, sessionID, line string) (*dsh.CommandExecution, error) {
-	f.executedSession, f.executedLine = sessionID, line
+func (f *fakeHostCommandClient) ExecuteCommand(_ context.Context, sessionID, line string, attachments []dsh.AttachmentRef) (*dsh.CommandExecution, error) {
+	f.executedSession, f.executedLine, f.executedAttachments = sessionID, line, attachments
 	return f.execution, f.err
 }
 
-// The menu's execution path sends the completed line through commands/execute
-// and maps the settlement to the composer notice: success clears the draft,
-// admission misses and handler errors keep it and state why.
+// TestTriggerHostCommandCarriesComposerAttachments proves the composer's staged
+// receipts travel with the command line, as the official client sends them
+// (commands/index.ts:360-403).
+func TestTriggerHostCommandCarriesComposerAttachments(t *testing.T) {
+	client := &fakeHostCommandClient{execution: &dsh.CommandExecution{
+		CommandID: "cmd-1", Result: dsh.CommandResult{Kind: "success"},
+	}}
+	attachments := []dsh.AttachmentRef{{Type: "file", ReceiptID: "receipt-1"}}
+	if _, err := runHostCommandRequest(context.Background(), client, "session-1", "/goal 做点什么", attachments); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if len(client.executedAttachments) != 1 || client.executedAttachments[0].ReceiptID != "receipt-1" {
+		t.Fatalf("attachments = %+v, want the staged receipt", client.executedAttachments)
+	}
+}
+
+// The menu's execution path sends the completed line through commands/execute.
+// Admitted results render in durable flow; only attached handler errors and
+// admission failures reach the composer notice.
 func TestTriggerHostCommandExecuteCallsHost(t *testing.T) {
 	client := &fakeHostCommandClient{execution: &dsh.CommandExecution{
 		CommandID: "cmd-1", Result: dsh.CommandResult{Kind: "success"},
 	}}
-	execution, err := runHostCommandRequest(context.Background(), client, "session-1", "/compact")
+	execution, err := runHostCommandRequest(context.Background(), client, "session-1", "/compact", nil)
 	if err != nil || execution == nil || execution.CommandID != "cmd-1" {
 		t.Fatalf("commands/execute call = %+v, %v", execution, err)
 	}
@@ -1008,19 +1026,40 @@ func TestTriggerHostCommandExecuteCallsHost(t *testing.T) {
 		t.Fatalf("commands/execute addressed %q with %q; want the session and the complete line", client.executedSession, client.executedLine)
 	}
 
-	if notice, clear := hostCommandOutcome(execution, nil, "compact", false); !clear || notice != "已执行 /compact" {
-		t.Fatalf("success outcome = %q, clear=%v", notice, clear)
-	}
+	successText := &dsh.CommandExecution{Result: dsh.CommandResult{Kind: "success", Text: "command output"}}
 	handlerError := &dsh.CommandExecution{Result: dsh.CommandResult{Kind: "error", Text: "unknown preset \"x\""}}
-	if notice, clear := hostCommandOutcome(handlerError, nil, "permission", false); clear || notice != "unknown preset \"x\"" {
-		t.Fatalf("handler error outcome = %q, clear=%v; want the text and the kept draft", notice, clear)
-	}
-	if notice, clear := hostCommandOutcome(nil, nil, "goal", false); clear || !strings.Contains(notice, "未知命令") {
-		t.Fatalf("admission miss outcome = %q, clear=%v", notice, clear)
-	}
+	emptyError := &dsh.CommandExecution{Result: dsh.CommandResult{Kind: "error"}}
 	missing := &dsh.RequestError{Code: "native/method-not-allowed", Message: "not allowed"}
-	if notice, clear := hostCommandOutcome(nil, missing, "compact", false); clear || !strings.Contains(notice, "commands/execute") {
-		t.Fatalf("missing adapter outcome = %q, clear=%v; want an explicit commands/execute notice", notice, clear)
+	for _, tc := range []struct {
+		name       string
+		execution  *dsh.CommandExecution
+		err        error
+		english    bool
+		attached   bool
+		wantNotice string
+		wantClear  bool
+	}{
+		{"success", execution, nil, false, false, "", true},
+		{"attached-success", execution, nil, false, true, "", true},
+		{"success-text", successText, nil, false, false, "", true},
+		{"attached-success-text", successText, nil, false, true, "", true},
+		{"handler-error", handlerError, nil, false, false, "", true},
+		{"attached-handler-error", handlerError, nil, false, true, "unknown preset \"x\"", false},
+		{"handler-error-no-text", emptyError, nil, false, false, "", true},
+		{"attached-handler-error-no-text", emptyError, nil, false, true, "/compact 执行失败", false},
+		{"english-handler-error-no-text", emptyError, nil, true, false, "", true},
+		{"english-attached-handler-error-no-text", emptyError, nil, true, true, "/compact failed", false},
+		{"admission-miss", nil, nil, false, false, "未知命令：/compact", false},
+		{"attached-admission-miss", nil, nil, false, true, "未知命令：/compact", false},
+		{"refused-call", nil, missing, false, false, "原生 Host 适配器未开放 commands/execute", false},
+		{"attached-refused-call", nil, missing, false, true, "原生 Host 适配器未开放 commands/execute", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			notice, clear := hostCommandOutcome(tc.execution, tc.err, "compact", tc.english, tc.attached)
+			if notice != tc.wantNotice || clear != tc.wantClear {
+				t.Fatalf("outcome = %q, clear=%v; want %q, clear=%v", notice, clear, tc.wantNotice, tc.wantClear)
+			}
+		})
 	}
 }
 
@@ -1090,18 +1129,22 @@ func TestTriggerSessionCandidatesFilterAndMention(t *testing.T) {
 // Enter on a Host command line with no live connection is consumed and states
 // why nothing ran; it never falls through to sending the command as a prompt.
 func TestInputComposerHostCommandEnterReportsDisconnected(t *testing.T) {
-	a := &desktop{}
-	a.draft = "/compact"
-	a.focusInput = true
-	view := newComposerTester(a, 900, 700)
-	view.Frame()
-	view.Key(0, ui.KeyEnter)
-	view.Frame()
-	if a.draft != "/compact" {
-		t.Fatalf("the disconnected command line was consumed as %q; want the draft kept for retry", a.draft)
+	f := newCommandCleanupFixture(t)
+	f.commands(dsh.CommandDescriptor{Name: "compact"})
+	f.view.Frame()
+	f.view.Type("/compact")
+	// Enter adjudicates a known Host command after its menu is dismissed.
+	// An empty session has no catalog and cannot identify a Host command.
+	f.view.Key(0, ui.KeyEscape)
+	f.view.Frame()
+	f.a.client = nil
+	f.view.Key(0, ui.KeyEnter)
+	f.view.Frame()
+	if f.a.draft != "/compact" {
+		t.Fatalf("the disconnected command line was consumed as %q; want the draft kept for retry", f.a.draft)
 	}
-	if !strings.Contains(a.notice, "未连接 DSH") {
-		t.Fatalf("notice = %q; want the explicit disconnected reason", a.notice)
+	if !strings.Contains(f.a.notice, "未连接 DSH") {
+		t.Fatalf("notice = %q; want the explicit disconnected reason", f.a.notice)
 	}
 }
 
@@ -1155,6 +1198,34 @@ func seedHostCommandCache(sessionID string, commands []dsh.CommandDescriptor) {
 	hostCommandsCache.loading = false
 	hostCommandsCache.err = ""
 	hostCommandsCache.fetchedAt = time.Now()
+}
+
+func TestInvalidatedHostCommandsCannotReplaceCurrentMenu(t *testing.T) {
+	previous := captureHostCommandCache()
+	t.Cleanup(func() { restoreHostCommandCache(previous) })
+	seedHostCommandCache("session", nil)
+	a := desktop{sessionID: "session"}
+	cache := &hostCommandsCache
+	cache.Lock()
+	stale := cache.generation
+	cache.Unlock()
+
+	invalidateHostCommands()
+	cache.Lock()
+	current := cache.generation
+	cache.Unlock()
+	cache.publish(current, []dsh.CommandDescriptor{{Name: "current"}}, "")
+	cache.publish(stale, []dsh.CommandDescriptor{{Name: "stale"}}, "")
+	commands, errText := a.hostCommandSnapshot()
+	if len(commands) != 1 || commands[0].Name != "current" || errText != "" {
+		t.Fatalf("late response replaced the current command catalog: %v %q", commands, errText)
+	}
+
+	cache.publish(stale, nil, "attach failed")
+	commands, errText = a.hostCommandSnapshot()
+	if len(commands) != 1 || commands[0].Name != "current" || errText != "" {
+		t.Fatalf("late error replaced the current command catalog: %v %q", commands, errText)
+	}
 }
 
 // Picking a bare Host command runs its row action; picking an argued one only
@@ -1268,7 +1339,7 @@ func TestInputComposerMentionMenuPicksSessionCandidate(t *testing.T) {
 		t.Fatalf("the menu stayed open after the Session pick: %v", view.Texts())
 	}
 	assertComposerMentionReference(t, a, composerReference{Kind: "session", ID: "s1", Title: "旧对话"})
-	if got := a.composerPromptText(); got != "@[旧对话](dsh-session:s1) " {
+	if got := a.composerPromptText(); got != "@[旧对话](dsh-session:InMxIg) " {
 		t.Fatalf("Session prompt=%q; want its canonical mention and separator", got)
 	}
 	view.Key(ui.Cmd, ui.KeyZ)
@@ -1290,7 +1361,7 @@ func stubComposerAttachments(t *testing.T, clipboard []string, receipt string) {
 	})
 	composerClipboardFiles = func() ([]string, error) { return clipboard, nil }
 	composerClipboardImage = func() []byte { return nil }
-	composerStageUpload = func(*desktop, string, string) (composerUpload, error) {
+	composerStageUpload = func(context.Context, *dsh.Client, string, string) (composerUpload, error) {
 		return composerUpload{ReceiptID: receipt}, nil
 	}
 	composerRunUpload = func(run func()) { run() }

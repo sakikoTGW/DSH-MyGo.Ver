@@ -120,6 +120,39 @@ func (a *desktop) shortcutKeysLabel(id string) string {
 	return ""
 }
 
+// shortcutKeyShortcuts exposes one effective binding to assistive technology
+// (aria-keyshortcuts in the official client). Bindings this build cannot
+// express on a Ui element report false instead of a guessed chord.
+func (a *desktop) shortcutKeyShortcuts(id string) (ui.Modifiers, ui.Key, bool) {
+	binding := a.shortcutBinding(id)
+	if binding == nil || binding.SecondCode != "" {
+		return 0, 0, false
+	}
+	code := binding.Code
+	if len(code) != 4 || code[:3] != "Key" || code[3] < 'A' || code[3] > 'Z' {
+		return 0, 0, false
+	}
+	key := ui.KeyA + ui.Key(code[3]-'A')
+	var mods ui.Modifiers
+	for _, modifier := range binding.Modifiers {
+		switch modifier {
+		case "primary":
+			mods |= ui.Cmd
+		case "control":
+			mods |= ui.Ctrl
+		case "alt":
+			mods |= ui.Alt
+		case "shift":
+			mods |= ui.Shift
+		case "meta":
+			mods |= ui.Super
+		default:
+			return 0, 0, false
+		}
+	}
+	return mods, key, true
+}
+
 func (a *desktop) shortcutRecording() bool { return a.shortcutState().editor.target != "" }
 
 func (a *desktop) resetShortcutInput() {

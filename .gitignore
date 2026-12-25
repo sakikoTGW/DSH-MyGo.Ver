@@ -1,3 +1,7 @@
+# 本地凭据（绝不入库/打包）
+.credentials.yaml
+.credentials.yaml.bak*
+
 # 构建产物与本地状态
 /.acl-recovery/
 /.research/

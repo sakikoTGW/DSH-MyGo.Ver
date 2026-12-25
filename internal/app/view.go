@@ -3,7 +3,7 @@ package app
 import (
 	"strings"
 
-	"dsh-mygo/internal/plugins/kernel/slots"
+	"dsh-mygo/internal/plugins/shared/slots"
 	mygoui "dsh-mygo/packages/mygo-ui"
 	"github.com/egoist/mygo/ui"
 )
@@ -24,13 +24,17 @@ func small(c *ui.Context, text string) ui.Element {
 // shell this window already showed: switching workspaces reconnects in place
 // (desktop.go awaitingStartup).
 func (a *desktop) startupView(c *ui.Context) {
-	ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Gap(12).Children(func() {
+	// Keep the Windows caption draggable before a workspace is connected,
+	// without exposing its menus or sidebar shortcuts during startup.
+	a.syncTitleButtons(surfaceIsDark(railChromeBackground))
+	ui.Box(c).FillWidth().Height(40).Shrink(0).DragWindow()
+	ui.Column(c).FillWidth().Grow(1).MinHeight(0).AlignItems(ui.Center).Justify(ui.Center).Gap(12).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			brandWordmarkDraw(c, 22)
 		})
 		if a.notice != "" {
 			appText(c, a.notice).FontSize(13).TextColor(c.Theme().Danger).MaxWidth(560).TextAlign(ui.Center)
-			if ui.Button(c, officialText(c, "重试")).Height(32).Padding(0, 14).Clicked() {
+			if ui.Button(c, officialText(c, "重试")).Height(32).Padding(0, 14).Disabled(a.connecting).Clicked() {
 				a.notice = ""
 				a.reconnect()
 			}
@@ -39,8 +43,20 @@ func (a *desktop) startupView(c *ui.Context) {
 			}
 			return
 		}
-		small(c, officialText(c, "正在启动 DSH…"))
+		status := officialText(c, "正在启动 DSH…")
+		if r := a.runtimes[a.project.Path]; r != nil {
+			switch r.startupPhase {
+			case "profile":
+				status = localizedText(c, "正在读取 DSH 配置…", "Reading the DSH profile…")
+			case "plugins":
+				status = localizedText(c, "正在加载 DSH 插件…", "Loading DSH plugins…")
+			case "history", "administration", "services", "extensions", "ready":
+				status = localizedText(c, "正在连接工作区…", "Connecting to the workspace…")
+			}
+		}
+		small(c, status)
 	})
+	ui.Box(c).Height(40).Shrink(0)
 }
 
 func glyph(c *ui.Context, name string, size float32) ui.Element {
@@ -50,11 +66,19 @@ func glyph(c *ui.Context, name string, size float32) ui.Element {
 	return ui.Box(c).Size(size, size).Shrink(0)
 }
 func iconButton(c *ui.Context, name, label string) ui.Element {
+	return iconButtonWithSize(c, name, label, 16, false)
+}
+func iconButtonWithSize(c *ui.Context, name, label string, size float32, mirrorX bool) ui.Element {
 	b := ui.ButtonBase(c).Size(28, 28).Center().Shrink(0).Radius(8).Label(label).Tooltip(label).Cursor(ui.CursorPointer).TextColor(c.Theme().TextMuted)
 	if b.Hovered() {
 		b.Background(c.Theme().SurfaceHover).TextColor(c.Theme().Text)
 	}
-	b.Children(func() { glyph(c, name, 16) })
+	b.Children(func() {
+		image := glyph(c, name, size)
+		if mirrorX {
+			image.Scale(-1, 1)
+		}
+	})
 	return b
 }
 
@@ -116,9 +140,12 @@ func (a *desktop) view(c *ui.Context) {
 	c.SetTheme(workbenchTheme)
 	a.applyClientPreferences(c)
 	a.applyHostDisplayPreferences(c)
+	a.pocketInput = pocketInputRect(ui.FocusedTextBounds(c), c.Zoom())
 	c.Root().Background(railChromeBackground).Font(c.Theme().Font).FontSize(c.Theme().FontSize).Lang(a.settings.locale)
+	a.syncGenuiPanels()
 	a.prepareRightbarPresentationAt(c)
 	a.installOfficialShortcuts(c)
+	a.syncOptionalFeaturesPage()
 	if a.panel != "plugins" {
 		a.resetPluginsView()
 	}
@@ -128,7 +155,7 @@ func (a *desktop) view(c *ui.Context) {
 	if a.expanded == nil {
 		a.expanded = map[string]bool{}
 	}
-	if backgroundNoticeOpen, _ := shellWindow.backgroundNotice(); !a.paletteOpen && !backgroundNoticeOpen {
+	if backgroundNoticeOpen, _ := shellWindow.backgroundNotice(); !a.paletteOpen && !a.globalSearch.open && !backgroundNoticeOpen {
 		switch {
 		case c.Shortcut(ui.Cmd, ui.KeyL) && a.shortcutModal(c) == "":
 			a.panel = ""
@@ -137,6 +164,8 @@ func (a *desktop) view(c *ui.Context) {
 			switch {
 			case a.platform.page != "":
 				a.closePlatformView()
+			case a.account.quotaCode != "":
+				a.account.quotaCode = ""
 			case a.permissionGate.preset != "":
 				a.permissionGate = permissionGateState{}
 			case a.account.loginOpen:
@@ -149,7 +178,7 @@ func (a *desktop) view(c *ui.Context) {
 				a.team.open = false
 			case a.previewOpen:
 				a.previewOpen = false
-			case a.sessionPanelShown():
+			case a.sessionPanel.overlay && !c.HasOpenDialog() && !c.HasOpenPopover():
 				// The overlay handles Esc before the rest of the shell does, as the
 				// official panel does while it floats over the transcript
 				// (ui-session-panel/README.zh.md:39).
@@ -167,11 +196,10 @@ func (a *desktop) view(c *ui.Context) {
 	frame := ui.Column(c).Fill()
 	a.syncSidebarMotion(c, frame)
 	frame.Children(func() {
-		// The window appears with a connected kernel: until the SDK runtime is
-		// up for the first time, show one startup state instead of a
-		// half-populated shell. Views rendered without a live window (unit
-		// tests, previews) and workspace switches keep the shell.
 		if a.awaitingStartup() {
+			// Only the conversation composer consumes this focus request.
+			a.focusInput = true
+			a.leaveWelcomePresentation()
 			a.startupView(c)
 			return
 		}
@@ -181,6 +209,7 @@ func (a *desktop) view(c *ui.Context) {
 		// The instrumentation build skips both first-run surfaces: the acceptance
 		// harness drives the shell deterministically and cannot sign in.
 		if (!automationBuild || automationFirstRun()) && a.onboardingActive() {
+			a.leaveWelcomePresentation()
 			a.onboardingView(c)
 			return
 		}
@@ -188,6 +217,7 @@ func (a *desktop) view(c *ui.Context) {
 			a.welcomeView(c)
 			return
 		}
+		a.leaveWelcomePresentation()
 		a.chrome(c)
 		// Windows desktop frame: a 40px caption strip above both columns paints
 		// the sidebar fill, carries the application menu and the window controls
@@ -198,17 +228,15 @@ func (a *desktop) view(c *ui.Context) {
 				ui.Column(c).Key("sidebar-track").Width(a.sidebarWidth(c)).Shrink(0).FillHeight().Clip().Children(func() {
 					a.sidebar(c)
 				})
+			} else {
+				// The transcript is still readable when the Windows sidebar folds to zero.
+				a.syncSidebarReading(c)
 			}
 			ui.Column(c).Key("workbench-center").Grow(1).MinWidth(0).Background(c.Theme().Background).Radius(16, 0, 0, 0).Clip().AlignItems(ui.Stretch).Children(func() {
 				a.mainPane(c)
-				// The Session panel's floating presentation lives in the Chat view's
-				// aside layer, over the transcript's end edge
-				// (ui-session-panel/README.zh.md:12,39).
-				a.sessionPanelOverlay(c)
+				a.sessionPanelView(c)
+				a.computerPreviewView(c)
 			})
-			// The docked presentation is its own column between the Chat view and
-			// the right sidebar (ui-session-panel/README.zh.md:33).
-			a.sessionPanelDocked(c)
 			// The right sidebar: the tab strip and the active tab
 			// (ui-sidebar-right/README.zh.md:12,52).
 			a.rightbarPane(c)
@@ -230,9 +258,15 @@ func (a *desktop) view(c *ui.Context) {
 	if a.paletteOpen {
 		a.paletteView(c)
 	}
+	if mygoExtras && a.globalSearch.open {
+		a.globalSearchView(c)
+	}
 	if a.previewOpen {
 		a.previewView(c)
 	}
+	// The import picker is application-wide: it opens from the sidebar's + menu,
+	// which is reachable without a conversation on screen.
+	a.importOverlay(c)
 	a.accountDialogs(c)
 	a.permissionDialogs(c)
 	a.platformPageView(c)
@@ -242,6 +276,8 @@ func (a *desktop) view(c *ui.Context) {
 	a.connectorAccountOverlays(c)
 	a.workspacePickerDialog(c)
 	a.appUpdateDialog(c)
+	a.sessionRenameOverlay(c)
+	a.sessionArchiveOverlay(c)
 	a.backgroundNoticeView(c)
 }
 

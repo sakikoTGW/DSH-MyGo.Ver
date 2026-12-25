@@ -55,7 +55,7 @@ func TestPresentationHistoryPreservesProcess(t *testing.T) {
 	if len(transcript.tasks) != 2 || transcript.tasks[1] != (taskRecord{Content: "运行测试", Status: "in_progress"}) {
 		t.Fatalf("tasks not restored: %+v", transcript.tasks)
 	}
-	if transcript.goal == nil || *transcript.goal != (goalRecord{Objective: "完成问候语修复", Phase: "active"}) {
+	if transcript.goal == nil || *transcript.goal != (goalRecord{ID: "goal-1", Revision: 1, Objective: "完成问候语修复", Phase: "active", MaxGoalRounds: 4}) {
 		t.Fatalf("goal not restored: %+v", transcript.goal)
 	}
 	transcript.applyEvent(dsh.Event{Type: "turn/start", Raw: json.RawMessage(`{"seq":7,"type":"turn/start","data":{"turn":2}}`)})

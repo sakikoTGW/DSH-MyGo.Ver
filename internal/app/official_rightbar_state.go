@@ -13,6 +13,7 @@ type rightbarDesktopState struct {
 	sessions  map[string]*rightbarPanelState
 	windows   map[rightbarNativeWindowKey]*rightbarNativeWindow
 	returning *rightbarNativeWindow // current native move preview, owned by the main UI thread
+	rendering *rightbarTabRecord    // render scope belongs to this window, never the shared layout
 }
 
 type rightbarTabRecord struct {
@@ -29,6 +30,7 @@ type rightbarTabRecord struct {
 	terminal           terminalPanelState
 	document           documentPreviewState
 	guidePanel         *rightbarPanelState
+	filesPane          *nativeWorkspaceSession // navigator preview follows this occurrence between windows
 }
 
 func (s *rightbarPanelState) record(id string) *rightbarTabRecord {
@@ -76,9 +78,23 @@ func (s *rightbarPanelState) selectTab(id string) bool {
 }
 
 func (a *desktop) rightbarCurrentTab() *rightbarTabRecord {
-	state := a.rightbarPanel()
-	if state.rendering != nil {
-		return state.rendering
+	if a.rightbar.rendering != nil {
+		return a.rightbar.rendering
+	}
+	state := a.rightbarPanelOwner()
+	if w := a.detachedRightbar; w != nil && state.dock != nil {
+		if pane, err := dockkit.GetPane(state.dock.Layout(), w.pane.NodeID()); err == nil {
+			return state.record(string(pane.ActiveTabID))
+		}
+		return nil
+	}
+	if state.dock != nil {
+		if id, err := state.dock.ActiveDockPaneID(); err == nil {
+			if pane, err := dockkit.GetPane(state.dock.Layout(), id.NodeID()); err == nil {
+				return state.record(string(pane.ActiveTabID))
+			}
+		}
+		return nil
 	}
 	return state.active()
 }
@@ -94,8 +110,15 @@ func (a *desktop) openRightbarRecord(kind, resource string, replaceGuide bool) *
 	if err != nil {
 		return nil
 	}
+	guide := a.rightbarCurrentTab()
+	// A guide replaces itself in the pane that rendered it. Native tool
+	// windows keep their own pane even when another window owns selection.
+	if replaceGuide && guide != nil && guide.kind == "guide" {
+		if source, err := dockkit.FindTabPane(surface.Layout(), dockkit.TabID(guide.id)); err == nil {
+			paneID = source.ID
+		}
+	}
 	pane, _ := dockkit.GetPane(surface.Layout(), paneID.NodeID())
-	guide := state.active()
 	for _, tab := range state.tabs {
 		same := tab.kind == kind && (resource != "" && tab.resource == resource || resource == "" && tab.resource == "" && !def.Multiple)
 		// Default pages are unique inside each docked pane. Resources reveal across panes.
@@ -109,6 +132,9 @@ func (a *desktop) openRightbarRecord(kind, resource string, replaceGuide bool) *
 				a.removeRightbarRecord(state, guide.id)
 			}
 			a.rightbarDockCommit(state)
+			if mygoExtras && kind == "text" {
+				a.rememberSearchFile(resource)
+			}
 			return tab
 		}
 	}
@@ -123,15 +149,24 @@ func (a *desktop) openRightbarRecord(kind, resource string, replaceGuide bool) *
 			}
 		}
 	}
-	if err := surface.OpenTab(paneID, dockkit.TabRecord{ID: dockkit.TabID(id), Kind: kind, ContentID: rightbarDockRecordContentID(tab)}, index); err != nil {
-		return nil
-	}
-	state.tabs = append(state.tabs, tab)
-	if replaceGuide && guide != nil && guide.kind == "guide" {
-		a.removeRightbarRecord(state, guide.id)
+	if pane.Host == dockkit.HostFloat && replaceGuide && guide != nil && guide.kind == "guide" {
+		if err := a.replaceFloatingRightbarTab(state, pane, guide, tab); err != nil {
+			return nil
+		}
+	} else {
+		if err := surface.OpenTab(paneID, dockkit.TabRecord{ID: dockkit.TabID(id), Kind: kind, ContentID: rightbarDockRecordContentID(tab)}, index); err != nil {
+			return nil
+		}
+		state.tabs = append(state.tabs, tab)
+		if replaceGuide && guide != nil && guide.kind == "guide" {
+			a.removeRightbarRecord(state, guide.id)
+		}
 	}
 	state.selectTab(id)
 	a.rightbarDockCommit(state)
+	if mygoExtras && kind == "text" {
+		a.rememberSearchFile(resource)
+	}
 	return tab
 }
 
@@ -152,7 +187,13 @@ func (a *desktop) removeRightbarRecord(state *rightbarPanelState, id string) boo
 		if tab.kind == "terminal" && !a.closeRightbarTerminalRecord(state, tab) {
 			return false
 		}
+		var filesPaneID string
 		if state.dock != nil {
+			if tab.kind == "files" {
+				if pane, err := dockkit.FindTabPane(state.dock.Layout(), dockkit.TabID(id)); err == nil {
+					filesPaneID = string(pane.ID)
+				}
+			}
 			if err := state.dock.CloseTab(dockkit.TabID(id)); err != nil {
 				return false
 			}
@@ -168,9 +209,13 @@ func (a *desktop) removeRightbarRecord(state *rightbarPanelState, id string) boo
 			service.tabDomain.releaseRecord(state, tab)
 		}
 		tab.browser.dispose()
+		tab.document.closeHTML()
 		tab.document.revision++
 		state.tabs = append(state.tabs[:i], state.tabs[i+1:]...)
 		state.projectDockSelection()
+		if tab.kind == "files" || tab.kind == "text" {
+			a.closeSidebarFiles(state, tab.id, filesPaneID)
+		}
 		return true
 	}
 	return false
@@ -182,41 +227,44 @@ func (a *desktop) finishRightbarTerminalClose(owner *rightbarPanelState, tabID s
 	if owner == nil || !a.removeRightbarRecord(owner, tabID) {
 		return
 	}
-	docked := false
-	if owner.dock != nil {
-		for _, pid := range dockkit.DockPaneIDs(owner.dock.Layout()) {
-			pane, _ := dockkit.GetPane(owner.dock.Layout(), pid.NodeID())
-			docked = docked || len(pane.Tabs) > 0
+	a.commitRightbarTabClose(owner)
+}
+
+// User gestures, extension commands and confirmed terminal closes share the
+// same last-tab behavior. The owner may belong to a background session.
+func (a *desktop) commitRightbarTabClose(owner *rightbarPanelState) {
+	if owner.dock == nil {
+		return
+	}
+	layout := owner.dock.Layout()
+	for _, pid := range dockkit.DockPaneIDs(layout) {
+		if pane, err := dockkit.GetPane(layout, pid.NodeID()); err != nil || len(pane.Tabs) > 0 {
+			a.rightbarDockCommit(owner)
+			return
 		}
-		if !docked {
-			owner.dock.SetMode(dockkit.ModePush)
-			owner.dock.SetExpanded(false)
-			if a.nativeWorkspace.project == owner.project {
-				if pane := a.nativeWorkspace.sessions[owner.session]; pane != nil {
-					pane.open = false
-				}
-			}
+	}
+	owner.dock.SetMode(dockkit.ModePush)
+	owner.dock.SetExpanded(false)
+	if a.nativeWorkspace.project == owner.project {
+		if pane := a.nativeWorkspace.sessions[owner.session]; pane != nil {
+			pane.open = false
 		}
 	}
 	a.rightbarDockCommit(owner)
 }
 
 func (a *desktop) rightbarCloseTab(c *ui.Context, id string) {
-	state := a.rightbarPanel()
+	state := a.rightbarPanelOwner()
 	if !rightbarDockCanClose(state, id) {
-		return
-	}
-	if a.removeRightbarRecord(state, id) {
-		docked := false
-		for _, pid := range dockkit.DockPaneIDs(state.dock.Layout()) {
-			pane, _ := dockkit.GetPane(state.dock.Layout(), pid.NodeID())
-			docked = docked || len(pane.Tabs) > 0
-		}
-		if !docked {
-			state.dock.SetMode(dockkit.ModePush)
+		// Closing the last docked guide hides the pane and keeps its restart point.
+		if tab := state.record(id); tab != nil && tab.kind == "guide" {
 			a.rightbarClosePane(c)
 		}
-		a.rightbarDockCommit(state)
+		return
+	}
+	a.closeGenuiPanelTab(state, id)
+	if a.removeRightbarRecord(state, id) {
+		a.commitRightbarTabClose(state)
 		c.Invalidate()
 	}
 }
@@ -236,10 +284,9 @@ func (a *desktop) rightbarRecordTitle(c *ui.Context, tab *rightbarTabRecord) str
 		return tab.kind
 	}
 	if def.RetainText != nil {
-		state := a.rightbarPanelOwner()
-		previous := state.rendering
-		state.rendering = tab
-		defer func() { state.rendering = previous }()
+		previous := a.rightbar.rendering
+		a.rightbar.rendering = tab
+		defer func() { a.rightbar.rendering = previous }()
 		return def.RetainText(a, c)
 	}
 	if tab.title != "" {
@@ -258,6 +305,7 @@ func (a *desktop) disposeRightbar() {
 			}
 			tab.browser.dispose()
 			a.detachTerminalRecord(tab)
+			tab.document.closeHTML()
 			tab.document.revision++
 		}
 	}

@@ -1,6 +1,6 @@
 package nativeplugin
 
-import "dsh-mygo/internal/plugins/slotsapi"
+import "dsh-mygo/internal/plugins/shared/slotsapi"
 
 // slot_contract.go is the runtime's copy of the official SlotMap / SlotFactoryMap
 // declaration tables: one row per slot key an official client package declares,
@@ -12,7 +12,7 @@ import "dsh-mygo/internal/plugins/slotsapi"
 // chain select, hoc id/key, every kind's priority). A Go runtime has no
 // declaration-merged types, so the declared kind of each official key lives
 // here, exactly as slotsapi.SlotMap.Children turns a Go SlotMap into a children
-// declaration (internal/slotsapi/types.go:142-162).
+// declaration (internal/plugins/shared/slotsapi/types.go:142-162).
 //
 // Sources: packages/client/*/src/client/contract/*.ts and the apply/registry
 // files that declare SlotMap rows, e.g.

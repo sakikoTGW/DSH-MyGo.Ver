@@ -15,6 +15,10 @@ type Request struct {
 	Key, Purpose, Status               string
 	Seq, ResultSeq, Started, Completed int64
 	Turn, Step                         int
+	RetryCount, RetryLimit             int
+	RetryDelayMS                       int64
+	LastError                          string
+	Usage                              json.RawMessage
 	Prompt, Previous                   json.RawMessage
 	Raw                                []json.RawMessage
 }
@@ -53,6 +57,84 @@ func MessageText(raw json.RawMessage) string {
 		}
 	}
 	return firstNonempty(strings.Join(parts, "\n"), value.Text, value.Summary)
+}
+
+func assistantUsage(raw json.RawMessage) json.RawMessage {
+	var data map[string]json.RawMessage
+	if json.Unmarshal(raw, &data) != nil {
+		return nil
+	}
+	for _, key := range []string{"usage", "tokenUsage"} {
+		if usage := data[key]; isJSONObject(usage) {
+			return append(json.RawMessage(nil), usage...)
+		}
+	}
+	var message map[string]json.RawMessage
+	if json.Unmarshal(data["message"], &message) == nil {
+		for _, key := range []string{"usage", "tokenUsage"} {
+			if usage := message[key]; isJSONObject(usage) {
+				return append(json.RawMessage(nil), usage...)
+			}
+		}
+	}
+	return nil
+}
+
+func projectRetry(request *Request, raw json.RawMessage, eventType string) {
+	var data map[string]json.RawMessage
+	if json.Unmarshal(raw, &data) != nil {
+		return
+	}
+	if nested, ok := data["retry"]; ok && isJSONObject(nested) {
+		_ = json.Unmarshal(nested, &data)
+	}
+	request.RetryCount = firstInt(data, request.RetryCount+1, "retryCount", "retry", "count", "attempt", "attemptNumber", "retries")
+	request.RetryLimit = firstInt(data, request.RetryLimit, "retryLimit", "maxRetries", "maxAttempts", "limit")
+	request.RetryDelayMS = int64(firstInt(data, int(request.RetryDelayMS), "delayMs", "retryDelayMs", "retryAfterMs", "backoffMs"))
+	if request.RetryDelayMS == 0 {
+		request.RetryDelayMS = int64(firstInt(data, int(request.RetryDelayMS), "delay", "retryAfter"))
+	}
+	request.LastError = firstString(data, request.LastError, "lastError", "error", "failure", "message", "reason")
+	if eventType == "llm/retry-started" && request.RetryCount == 0 {
+		request.RetryCount = 1
+	}
+}
+
+func firstInt(data map[string]json.RawMessage, fallback int, keys ...string) int {
+	for _, key := range keys {
+		var value int
+		if len(data[key]) > 0 && json.Unmarshal(data[key], &value) == nil {
+			return value
+		}
+	}
+	return fallback
+}
+
+func firstString(data map[string]json.RawMessage, fallback string, keys ...string) string {
+	for _, key := range keys {
+		raw := data[key]
+		if len(raw) == 0 || string(raw) == "null" {
+			continue
+		}
+		var text string
+		if json.Unmarshal(raw, &text) == nil && text != "" {
+			return text
+		}
+		var nested map[string]json.RawMessage
+		if json.Unmarshal(raw, &nested) == nil {
+			for _, nestedKey := range []string{"message", "reason", "code"} {
+				if json.Unmarshal(nested[nestedKey], &text) == nil && text != "" {
+					return text
+				}
+			}
+		}
+	}
+	return fallback
+}
+
+func isJSONObject(raw json.RawMessage) bool {
+	var value map[string]json.RawMessage
+	return len(raw) > 0 && json.Unmarshal(raw, &value) == nil && value != nil
 }
 
 // Requests rebuilds historical request prompts in sequence order, so
@@ -101,8 +183,12 @@ func Requests(events []Event) []Request {
 	}
 	finish := func(index int, event Event) {
 		request := &requests[index]
-		request.Completed = event.Time
-		request.Status = "complete"
+		if request.Completed == 0 {
+			request.Completed = event.Time
+		}
+		if request.Status == "running" {
+			request.Status = "complete"
+		}
 		request.Raw = append(request.Raw, event.Raw)
 		var data struct {
 			Error  json.RawMessage `json:"error"`
@@ -183,6 +269,8 @@ func Requests(events []Event) []Request {
 			current = index
 			requests[index].ResultSeq = event.Seq
 			requests[index].Completed = event.Time
+			requests[index].Status = "complete"
+			requests[index].Usage = assistantUsage(event.Data)
 			if len(requests[index].Raw) == 0 || requests[index].Seq != event.Seq {
 				requests[index].Raw = append(requests[index].Raw, event.Raw)
 			}
@@ -191,9 +279,17 @@ func Requests(events []Event) []Request {
 				requests[index].Prompt = snapshotPrompt()
 				finish(index, event)
 			}
-		case "assistant/retry", "assistant/usage", "assistant/attempt":
-			if current >= 0 {
-				requests[current].Raw = append(requests[current].Raw, event.Raw)
+		case "assistant/retry", "llm/retry", "llm/retry-started", "assistant/usage", "assistant/attempt":
+			index := current
+			if keyed, ok := byKey[assistantKey]; ok {
+				index = keyed
+			}
+			if index >= 0 {
+				request := &requests[index]
+				request.Raw = append(request.Raw, event.Raw)
+				if event.Type == "assistant/retry" || event.Type == "llm/retry" || event.Type == "llm/retry-started" {
+					projectRetry(request, event.Data, event.Type)
+				}
 			}
 		case "compaction/start":
 			add(event, "compaction", compactKey)

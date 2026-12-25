@@ -249,7 +249,7 @@ func (a *desktop) sessionHoverStatuses(session dsh.Session, subagents int, archi
 		}
 	}
 	pending := a.pending[session.ID] != nil
-	running := a.running[session.ID]
+	running := a.sessionRowRunning(session)
 	var statuses []hoverCardStatus
 	switch {
 	case pending, running, len(children) > 0:

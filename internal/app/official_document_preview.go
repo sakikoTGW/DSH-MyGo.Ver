@@ -24,22 +24,23 @@ package app
 //     文件不存在，可能已被移动或删除, 单页内容超过 {limit} 上限，无法读取,
 //     读取失败：{message} and 重试.
 //
-// MyGo adaptation: the official tab reads through the Host's workspace-files
-// Remote and renders PDF/Office/Excel/HTML with bundled client chunks. This build
-// reuses the pane's existing file reader (readNativeWorkspace, a 256 KiB UTF-8
-// read) plus the shared Markdown renderer, so the tab covers Markdown, code, plain
-// text and images; PDF, Office and HTML keep the official "cannot preview yet"
-// notice rather than a broken renderer. Each opened file resource owns its
-// reader, wrap preference and scroll position (README.zh.md:35).
+// MyGo adaptation: native text/image/PDF/Office viewers keep their existing
+// readers. HTML uses complete Host bytes and a separately owned opaque sandbox;
+// its static/script policy follows pinned README.zh.md:53,64 and html/*.ts.
+// Each tab owns its reader, wrap preference and scroll position.
 
 import (
 	"errors"
-	"os"
+	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"unicode/utf16"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+	"github.com/egoist/mygo/ui/markdown/parser"
 )
 
 // documentPreviewState is the open document: its path, the text read for it, the
@@ -55,7 +56,26 @@ type documentPreviewState struct {
 	wrap     bool
 	revision uint64
 	scroll   ui.ScrollState
-	image    documentImageViewportState
+	// A file link may arrive before the asynchronous read or first layout.
+	// Keep its source line until the native text geometry can reveal it.
+	revealLine    int
+	revealVersion uint64
+	revealY       float32
+	revealReady   bool
+	markdown      *markdown.Options
+	image         documentImageViewportState
+	html          *documentHTMLState
+	// pdf is the embedded viewer for a PDF document, kept per tab and rebuilt
+	// when the path changes.
+	pdf     *mygo.WebView
+	pdfPath string
+
+	// Office documents are converted asynchronously and then shown through the
+	// same embedded PDF viewer as native PDF files.
+	officePDF        string
+	officeSource     string
+	officeConverting bool
+	officeErr        error
 }
 
 func (a *desktop) rightbarDocument() *documentPreviewState {
@@ -66,13 +86,9 @@ func (a *desktop) rightbarDocument() *documentPreviewState {
 	return &tab.document
 }
 
-// documentPreviewBinarySuffixes are the container suffixes with no registered
-// renderer in this build: the official tab shows the unsupported notice under the
-// path header and starts no read for them (unviewable.ts:10-28,
-// TextPreview.tsx:227-243). The list is the official UNVIEWABLE_BINARY_EXTENSIONS
-// plus this build's container types that do have a renderer upstream (PDF,
-// Office, Excel, HTML) but not here; every entry whose bytes are never readable
-// text stays out of the plain-text fallback.
+// documentPreviewBinarySuffixes are containers whose bytes must not fall through
+// to the text reader. PDF has its own renderer; other entries keep the official
+// unsupported notice until this build registers a renderer for them.
 var documentPreviewBinarySuffixes = map[string]bool{
 	// video (mpg/mpeg stay out: the official list leaves them to the text fallback)
 	".mp4": true, ".mov": true, ".avi": true, ".mkv": true, ".webm": true,
@@ -83,10 +99,8 @@ var documentPreviewBinarySuffixes = map[string]bool{
 	// archives
 	".zip": true, ".gz": true, ".tgz": true, ".bz2": true, ".xz": true,
 	".zst": true, ".7z": true, ".rar": true, ".tar": true, ".jar": true,
-	// office documents and this build's unrendered containers
-	".pdf": true, ".doc": true, ".docx": true, ".xls": true, ".xlsx": true,
-	".ppt": true, ".pptx": true, ".odt": true, ".ods": true, ".odp": true,
-	".pages": true, ".numbers": true,
+	// PDF and this build's unrendered containers
+	".pdf": true, ".pages": true, ".numbers": true,
 	// executables and compiled objects
 	".exe": true, ".dll": true, ".so": true, ".dylib": true, ".bin": true,
 	".o": true, ".class": true, ".pyc": true, ".wasm": true,
@@ -128,25 +142,79 @@ func documentPreviewBody(a *desktop, c *ui.Context) {
 	}
 	absPath := a.documentPreviewAbsolute(path)
 	a.documentPreviewSync(absPath)
-	documentPreviewHeader(a, c, absPath)
-	switch {
-	case absPath == "":
-		a.rightbarNote(c, rightbarCopy(c,
-			"在「文件」标签页里选择一个文件，这里会显示它的内容。",
-			"Select a file in the Files tab to preview it here."))
-	case a.rightbarDocument().loading:
-		a.rightbarNote(c, officialText(c, "文档渲染中..."))
-	case a.rightbarDocument().binary:
-		documentPreviewUnsupported(a, c)
-	case a.rightbarDocument().err != nil:
-		documentPreviewFailure(a, c)
-	case documentPreviewImageSuffixes[documentPreviewSuffix(absPath)]:
-		documentPreviewImage(a, c, absPath)
-	case documentPreviewSuffix(absPath) == ".md" || documentPreviewSuffix(absPath) == ".markdown":
-		documentPreviewMarkdown(a, c)
-	default:
-		documentPreviewText(a, c)
+	if documentPreviewHeader(a, c, absPath) {
+		if tab := a.rightbarCurrentTab(); tab != nil && tab.kind == "text" {
+			a.rightbarCloseTab(c, tab.id)
+		}
+		return
 	}
+	a.sidebarFilesPreview(c, func(frame *ui.Context) {
+		switch {
+		case absPath == "":
+			a.rightbarNote(frame, rightbarCopy(frame,
+				"在「文件」标签页里选择一个文件，这里会显示它的内容。",
+				"Select a file in the Files tab to preview it here."))
+		case documentPreviewIsHTML(absPath):
+			documentPreviewHTML(a, frame, absPath)
+		case a.rightbarDocument().loading:
+			a.rightbarNote(frame, officialText(frame, "文档渲染中..."))
+		case documentPreviewSuffix(absPath) == ".pdf":
+			documentPreviewPDF(a, frame, absPath)
+		case documentOfficeSuffixes[documentPreviewSuffix(absPath)]:
+			documentPreviewOffice(a, frame, absPath)
+		case a.rightbarDocument().binary:
+			documentPreviewUnsupported(a, frame)
+		case a.rightbarDocument().err != nil:
+			documentPreviewFailure(a, frame)
+		case documentPreviewImageSuffixes[documentPreviewSuffix(absPath)]:
+			documentPreviewImage(a, frame, absPath)
+		case documentPreviewSuffix(absPath) == ".md" || documentPreviewSuffix(absPath) == ".markdown":
+			documentPreviewMarkdown(a, frame)
+		default:
+			documentPreviewText(a, frame)
+		}
+	})
+}
+
+// documentPreviewPDF shows a PDF in the system webview, whose built-in viewer
+// renders pages, as the official tab's PDF renderer does. The viewer is kept per
+// tab and replaced when the tab opens another file.
+func documentPreviewPDF(a *desktop, c *ui.Context, path string) {
+	// Without a window (headless tests) the tab keeps the unsupported notice.
+	if a.window == nil {
+		documentPreviewUnsupported(a, c)
+		return
+	}
+	state := a.rightbarDocument()
+	if state.pdf == nil || state.pdfPath != path || state.pdf.IsDestroyed() {
+		if state.pdf != nil && !state.pdf.IsDestroyed() {
+			state.pdf.Destroy()
+		}
+		state.pdf, state.pdfPath = nil, ""
+		if a.window == nil {
+			a.rightbarNote(c, officialText(c, "无法显示 PDF：窗口尚未就绪"))
+			return
+		}
+		view, err := a.window.NewWebView(mygo.WebViewOptions{
+			URL:  documentFileURL(path),
+			Page: mygo.PageOptions{Untrusted: true},
+		})
+		if err != nil {
+			a.rightbarNote(c, officialText(c, "无法显示 PDF")+"："+err.Error())
+			return
+		}
+		state.pdf, state.pdfPath = view, path
+	}
+	ui.WebView(c, state.pdf).FillWidth().Grow(1).MinHeight(0)
+}
+
+// documentFileURL is the file:// URL the webview loads for a local document.
+func documentFileURL(path string) string {
+	slash := filepath.ToSlash(path)
+	if !strings.HasPrefix(slash, "/") {
+		slash = "/" + slash
+	}
+	return (&url.URL{Scheme: "file", Path: slash}).String()
 }
 
 // documentPreviewAbsolute resolves the navigator's path (relative to the
@@ -158,18 +226,17 @@ func (a *desktop) documentPreviewAbsolute(path string) string {
 	return filepath.Join(a.project.Path, filepath.FromSlash(path))
 }
 
-// documentPreviewHeader is the tab's own header: the file icon, its name, the
-// pane-relative path in the tertiary type, then the wrap and reload controls
-// (README.zh.md:36). It is one 38px row flush under the strip, with the same
-// padding and gap as the official TextPreview .header.
-func documentPreviewHeader(a *desktop, c *ui.Context, path string) {
-	ui.Row(c).Height(38).FillWidth().Shrink(0).Padding(0, 6, 0, 16).Gap(4).
+// Keep the close action and renderer controls reachable in narrow panes.
+// Returning the request lets the caller unmount the renderer immediately.
+func documentPreviewHeader(a *desktop, c *ui.Context, path string) bool {
+	closeRequested := false
+	ui.Row(c).Height(38).FillWidth().Shrink(0).Padding(0, 6).Gap(4).
 		AlignItems(ui.Center).BorderWidth(0, 0, .5, 0).BorderColor(c.Theme().Border).Children(func() {
-		pathLabel := ui.Row(c).Grow(1).MinWidth(0).Gap(4).AlignItems(ui.Center).Focusable().Label(path)
+		closeRequested = iconButton(c.Key("close-preview"), "close-outline-regular", officialText(c, "关闭预览")).Clicked()
+		pathLabel := ui.Row(c).Grow(1).MinWidth(0).Gap(4).AlignItems(ui.Center).Clip().Focusable().Label(path)
 		pathLabel.Children(func() {
-			glyph(c, "deliver-doc-regular", 16).TextColor(c.Theme().TextMuted)
-			appText(c, filepath.Base(path)).FontSize(13).FixedLineHeight(20).Shrink(0).
-				MaxWidth(180).SingleLine().TextColor(c.Theme().Text)
+			appText(c, filepath.Base(path)).FontSize(13).FixedLineHeight(20).MinWidth(0).
+				MaxWidth(180).SingleLine().TextColor(c.Theme().Text).Tooltip(filepath.Base(path))
 			appText(c, a.documentPreviewPathLabel(path)).FontSize(12).FixedLineHeight(17).
 				Grow(1).MinWidth(0).SingleLine().TextColor(c.Theme().TextMuted).
 				Tooltip(a.documentPreviewPathLabel(path))
@@ -207,6 +274,7 @@ func documentPreviewHeader(a *desktop, c *ui.Context, path string) {
 					delete(a.images, file)
 					delete(a.imageErrors, file)
 				}
+				a.rightbarDocument().closeHTML()
 				a.rightbarDocument().file = ""
 				a.rightbarDocument().err = nil
 				a.rightbarDocument().text = ""
@@ -214,7 +282,9 @@ func documentPreviewHeader(a *desktop, c *ui.Context, path string) {
 			}
 			a.fileHeaderOpenAction(c, fileActionSource{Path: path, SessionID: a.sessionID, ProjectPath: a.project.Path})
 		}
+		a.sidebarFilesPreviewToggle(c)
 	})
+	return closeRequested
 }
 
 // documentPreviewShowsWrap reports whether the renderer chosen for a path
@@ -224,10 +294,10 @@ func documentPreviewHeader(a *desktop, c *ui.Context, path string) {
 // TextPreview.tsx:318-339).
 func documentPreviewShowsWrap(path string) bool {
 	suffix := documentPreviewSuffix(path)
-	if documentPreviewBinarySuffixes[suffix] {
+	if documentPreviewBinarySuffixes[suffix] || documentOfficeSuffixes[suffix] {
 		return false
 	}
-	if documentPreviewImageSuffixes[suffix] {
+	if documentPreviewImageSuffixes[suffix] || documentPreviewIsHTML(path) {
 		return false
 	}
 	return suffix != ".md" && suffix != ".markdown"
@@ -256,15 +326,32 @@ func (a *desktop) documentPreviewSync(path string) {
 		tab.resource = path
 	}
 	if state.session != a.sessionID {
+		state.closeHTML()
 		*state = documentPreviewState{session: a.sessionID, wrap: true}
 	}
 	if state.file == path {
 		return
 	}
+	state.closeHTML()
 	state.file = path
+	state.markdown = nil
+	state.revealLine, state.revealReady = 0, false
 	state.image.scroll, state.image.panning = ui.ScrollState{}, false
 	state.text, state.err, state.binary, state.loading = "", nil, false, false
+	state.officePDF, state.officeSource = "", ""
+	state.officeConverting, state.officeErr = false, nil
 	if path == "" {
+		return
+	}
+	if documentPreviewIsHTML(path) {
+		// Complete Host bytes and dependency reads begin only when mounted.
+		state.revision++
+		return
+	}
+	if documentOfficeSuffixes[documentPreviewSuffix(path)] {
+		// Office conversion is started only when its body is mounted, keeping the
+		// files list from launching work for a preview that is never opened.
+		state.revision++
 		return
 	}
 	if documentPreviewBinarySuffixes[documentPreviewSuffix(path)] {
@@ -272,33 +359,42 @@ func (a *desktop) documentPreviewSync(path string) {
 		state.binary = true
 		return
 	}
+	if documentPreviewImageSuffixes[documentPreviewSuffix(path)] {
+		// Image bytes are decoded by requestImage; they are not UTF-8 preview
+		// text and must bypass readNativeWorkspace's text validation.
+		state.revision++
+		state.loading = false
+		return
+	}
 	state.revision++
 	revision := state.revision
 	state.loading = true
 	project := a.project.Path
-	rel, err := filepath.Rel(project, path)
-	if err != nil || strings.HasPrefix(rel, "..") {
-		// A path outside the workspace is read directly: the files navigator only
-		// lists entries under the project root, so this is the preview opened from
-		// a message's file link.
-		data, readErr := os.ReadFile(path)
-		switch {
-		case readErr != nil:
-			state.err, state.loading = readErr, false
-		case len(data) > nativeWorkspacePreviewLimit:
-			state.err, state.loading = errNativeWorkspacePreviewTooLarge, false
-		default:
-			state.text, state.loading = string(data), false
-		}
-		return
-	}
-	dir, name := filepath.Dir(rel), filepath.Base(rel)
 	apply := func(contents nativeWorkspaceContents) {
 		if state.revision != revision || state.file != path {
 			return
 		}
 		state.text, state.err, state.loading = contents.text, contents.err, false
 	}
+	rel, err := filepath.Rel(project, path)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		// A path outside the workspace comes from a message-linked file. Keep
+		// its disk read off the UI thread, just like workspace reads below.
+		read := func() nativeWorkspaceContents {
+			text, err := readNativeWorkspaceExternalFile(path)
+			return nativeWorkspaceContents{text: text, err: err}
+		}
+		if a.window == nil {
+			apply(read())
+			return
+		}
+		go func() {
+			contents := read()
+			a.updateRightbarUI(func() { apply(contents) })
+		}()
+		return
+	}
+	dir, name := filepath.Dir(rel), filepath.Base(rel)
 	win := a.window
 	if win == nil {
 		apply(readNativeWorkspace(project, dir, name))
@@ -315,25 +411,128 @@ func documentPreviewSuffix(path string) string {
 	return strings.ToLower(filepath.Ext(path))
 }
 
-// documentPreviewMarkdown renders Markdown through the shared renderer, the same
-// one the conversation's answers use.
+// Options caches images by their original URL. Give each document its own
+// cache and resolve relative targets from the document's directory.
+func (a *desktop) newDocumentMarkdown(path string) *markdown.Options {
+	dir := filepath.Dir(path)
+	resolve := func(dest string) string {
+		name, line, ok := markdownFileLocation(dest)
+		if !ok || filepath.IsAbs(name) {
+			return dest
+		}
+		return codeFileLink(filepath.Join(dir, name), line)
+	}
+	return &markdown.Options{
+		LoadImage: markdown.FileImages(dir),
+		OnLink:    func(dest string) { a.openMarkdownLink(resolve(dest)) },
+		LinkTarget: func(c *ui.Context, link ui.Element, dest string) {
+			a.markdownLinkTarget(c, link, resolve(dest))
+		},
+	}
+}
+
 func documentPreviewMarkdown(a *desktop, c *ui.Context) {
-	ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().TrackScroll(&a.rightbarDocument().scroll).Children(func() {
+	state := a.rightbarDocument()
+	if state.markdown == nil {
+		state.markdown = a.newDocumentMarkdown(state.file)
+	}
+	opts, shared := state.markdown, a.markdownStyle()
+	opts.Theme, opts.CodeBlock, opts.LanguageNamed = shared.Theme, shared.CodeBlock, shared.LanguageNamed
+	opts.LinkIcon, opts.CodeLink = shared.LinkIcon, shared.CodeLink
+	opts.Anchor, opts.AnchorVersion, opts.AnchorBlock = "", 0, nil
+	if state.revealLine > 0 {
+		opts.Anchor = "L" + strconv.Itoa(state.revealLine)
+		opts.AnchorVersion = state.revealVersion
+		opts.AnchorBlock = documentPreviewLineBlock
+	}
+	ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().TrackScroll(&state.scroll).Children(func() {
 		ui.Column(c).FillWidth().Padding(12).Children(func() {
-			markdown.View(c, a.rightbarDocument().text, a.markdownStyle())
+			markdown.View(c, state.text, opts)
 		})
 	})
+}
+
+// documentPreviewRevealLine is called after the destination tab is selected.
+// Sync first: selecting a file in a new session initializes its per-tab state.
+func (a *desktop) documentPreviewRevealLine(path string, line int) {
+	if line < 1 {
+		return
+	}
+	a.documentPreviewSync(path)
+	state := a.rightbarDocument()
+	state.revealLine = line
+	state.revealReady = false
+	state.revealVersion++
+}
+
+func documentPreviewLineByte(source string, line int) int {
+	at := 0
+	for line > 1 {
+		next := strings.IndexByte(source[at:], '\n')
+		if next < 0 {
+			return len(source)
+		}
+		at += next + 1
+		line--
+	}
+	return at
+}
+
+func documentPreviewLineBlock(document *parser.Document, anchor string) int {
+	line, err := strconv.Atoi(strings.TrimPrefix(anchor, "L"))
+	if err != nil || line < 1 {
+		return -1
+	}
+	at := documentPreviewLineByte(document.Source(), line)
+	best := -1
+	for i := 1; i < document.Len(); i++ {
+		block := document.Block(i)
+		if block.Start > at {
+			if best < 0 {
+				return i
+			}
+			break
+		}
+		if at < block.End || best < 0 || document.Block(best).End <= at {
+			best = i
+		}
+	}
+	return best
 }
 
 // documentPreviewText is the plain-text and code body: the shared code font on
 // the pane's own background, with the header's wrap preference (CodeBody).
 func documentPreviewText(a *desktop, c *ui.Context) {
 	fonts := a.chatFonts()
-	ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().TrackScroll(&a.rightbarDocument().scroll).Children(func() {
-		text := appText(c, a.rightbarDocument().text).Font(fonts.codeFamily).
+	state := a.rightbarDocument()
+	if state.revealReady {
+		// Apply on the next build, after the first layout has established the
+		// actual scroll extent. A ScrollTo during first paint clamps to zero.
+		state.scroll.X, state.scroll.Y = 0, state.revealY
+		state.revealLine, state.revealReady = 0, false
+	}
+	ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().TrackScroll(&state.scroll).Children(func() {
+		text := appText(c, state.text).Font(fonts.codeFamily).
 			FontSize(fonts.codeSize).FillWidth().Padding(12).LineHeight(1.5)
-		if a.rightbarDocument().wrap {
+		if state.wrap {
 			text = text.Wrap()
+		}
+		if state.revealLine > 0 {
+			text.DrawOver(func(_ *ui.Painter, bounds ui.Rect) {
+				if bounds.W <= 24 {
+					c.Invalidate()
+					return
+				}
+				width := float32(0)
+				if state.wrap {
+					width = bounds.W - 24
+				}
+				offset := documentPreviewLineByte(state.text, state.revealLine)
+				layout := ui.ShapeText(state.text, ui.Font{Family: fonts.codeFamily, Size: fonts.codeSize, LineHeight: 1.5}, width)
+				caret := layout.CaretAt(ui.TextCaretPosition{Index: len(utf16.Encode([]rune(state.text[:offset]))), Affinity: ui.TextDownstream})
+				state.revealY, state.revealReady = caret.Y, true
+				c.Invalidate()
+			})
 		}
 	})
 }
@@ -373,48 +572,76 @@ func documentPreviewImageFailure(a *desktop, c *ui.Context) {
 }
 
 // documentPreviewUnsupported is the official notice for a container suffix with
-// no renderer: the file-type icon and 「该格式文件暂时无法预览」 under the path
-// header, with no read started (README.zh.md:36). The icon is the file's own
-// category sheet, as FileTypeIcon classifies it (TextPreview.tsx:419, 236).
+// no renderer. It keeps the selected file's type icon and offers the OS opener.
 func documentPreviewUnsupported(a *desktop, c *ui.Context) {
+	state := a.rightbarDocument()
+	message, canOpen := documentPreviewFallbackFor(state.file, state.officeErr)
+	english := "This format can't be previewed yet"
+	if errors.Is(state.officeErr, errOfficeSofficeNotFound) {
+		english = "LibreOffice not found. Office preview is unavailable."
+	}
 	ui.Column(c).Grow(1).MinHeight(0).FillWidth().Center().Gap(8).Padding(24).Children(func() {
-		fileTypeImage(c, classifyFileType(a.rightbarDocument().file), 24).TextColor(c.Theme().TextMuted)
-		appText(c, officialText(c, "该格式文件暂时无法预览")).FontSize(13).
+		fileTypeImage(c, classifyFileType(state.file), 24).TextColor(c.Theme().TextMuted)
+		appText(c, localizedText(c, message, english)).FontSize(13).
 			FixedLineHeight(20).TextColor(c.Theme().TextMuted)
+		if canOpen {
+			documentPreviewOpenSystemButton(a, c)
+		}
 	})
 }
 
-// documentPreviewFailure is the read failure: the official per-kind copy, then a
-// retry that re-reads the file (README.zh.md:60).
+// documentPreviewFailure shows the concise fallback reason and retry action; the
+// OS opener is independent of the retry and is invoked synchronously on click.
 func documentPreviewFailure(a *desktop, c *ui.Context) {
-	message := documentPreviewError(c, a.rightbarDocument().err)
+	state := a.rightbarDocument()
+	message, canOpen := documentPreviewFallbackFor(state.file, state.err)
 	ui.Column(c).Grow(1).MinHeight(0).FillWidth().Center().Gap(8).Padding(24).Children(func() {
 		glyph(c, "warning-outline-regular", 24).TextColor(c.Theme().Warning)
-		appText(c, message).FontSize(13).FixedLineHeight(20).TextAlign(ui.Center).
-			MaxWidth(320).TextColor(c.Theme().TextMuted).Wrap()
+		appText(c, localizedText(c, message, "Preview failed")).FontSize(13).FixedLineHeight(20).
+			TextAlign(ui.Center).MaxWidth(320).TextColor(c.Theme().TextMuted).Wrap()
+		if canOpen {
+			documentPreviewOpenSystemButton(a, c)
+		}
 		if ui.Button(c, officialText(c, "重试")).Height(28).Padding(0, 12).Clicked() {
-			a.rightbarDocument().file = ""
-			a.rightbarDocument().err = nil
+			state.file = ""
+			state.err = nil
 			c.Invalidate()
 		}
 	})
 }
 
-// documentPreviewError maps a read failure to the official copy
-// (ui-sidebar-documentpreview/src/client/locales.ts error.notFound, error.tooLarge,
-// error.notText, error.unavailable). The two parameterized lines keep the
-// official template and fill their parameter, so a language change carries the
-// line with it.
-func documentPreviewError(c *ui.Context, err error) string {
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		return officialText(c, "文件不存在，可能已被移动或删除")
-	case errors.Is(err, errNativeWorkspacePreviewTooLarge):
-		return strings.ReplaceAll(officialText(c, "单页内容超过 {limit} 上限，无法读取"), "{limit}", "256 KiB")
-	case errors.Is(err, errNativeWorkspacePreviewNotText):
-		return officialText(c, "该格式文件暂时无法预览")
+// documentPreviewFallbackFor is the content-independent fallback policy used by
+// the view and tests. Supported renderers don't get the system-open action unless
+// their text read failed; binary containers, oversize and non-text inputs do.
+func documentPreviewFallbackFor(path string, err error) (message string, canOpenWithSystem bool) {
+	if documentOfficeSuffixes[documentPreviewSuffix(path)] {
+		if errors.Is(err, errOfficeSofficeNotFound) {
+			return "未找到 LibreOffice，Office 预览不可用", true
+		}
+		return "该格式文件暂时无法预览", true
 	}
-	return strings.ReplaceAll(officialText(c, "读取失败：{message}"), "{message}", err.Error())
+	if documentPreviewBinarySuffixes[documentPreviewSuffix(path)] {
+		return "该格式文件暂时无法预览", true
+	}
+	switch {
+	case err == nil:
+		return "", false
+	case errors.Is(err, errNativeWorkspacePreviewTooLarge):
+		return "单页内容超过 256 KiB 上限，无法读取", true
+	case errors.Is(err, errNativeWorkspacePreviewNotText):
+		return "该格式文件暂时无法预览", true
+	default:
+		return "读取失败", true
+	}
+}
+
+func documentPreviewOpenSystemButton(a *desktop, c *ui.Context) {
+	label := localizedText(c, "用系统应用打开", "Open with system app")
+	if ui.Button(c, label).Height(28).Padding(0, 12).Clicked() {
+		if err := openExternalPath(a.rightbarDocument().file); err != nil {
+			a.notice = localizedText(c, "打开失败", "Failed to open file")
+		}
+	}
 }
 
 // init registers the document-preview tab type with the official identity, claim

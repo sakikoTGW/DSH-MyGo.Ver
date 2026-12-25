@@ -4,7 +4,7 @@ import test from "node:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { officialModule } from "./native_profile.mjs";
+import { installedPackageDir, officialModule } from "./native_profile.mjs";
 import { installNativeActionCards, installNativePluginRecommendations } from "./native_actions.mjs";
 import { installNativeCreationRecommendations } from "./native_actions_creation.mjs";
 import { generatedBundleValidator } from "./native_actions_generated.mjs";
@@ -34,12 +34,12 @@ function proposal(session, id, turn, action = "create_personalized_page", detail
     text: "Ready.\n\n" + FENCE + "action-card\n" + JSON.stringify({ action, title: "Counter", brief: "Keep a counter with initial value seven.", details }) + "\n" + FENCE }] } }, { surfaceOp: "append" });
 }
 
-async function setup(t, { malformed = false, pause = false, official = false, hmr = true } = {}) {
+async function setup(t, { malformed = false, pause = false, official = false, hmr = true, skills = false, officialSkillFirst = false } = {}) {
   await mkdir(fixtureRoot, { recursive: true });
   const home = await mkdtemp(join(fixtureRoot, "composition-"));
   const dir = join(home, "profile");
   const officialName = "@deepseek-ai/dsh-experimental-session-search";
-  const anchor = official ? join(home, "installation", "package.json") : join(runtimeRoot, "package.json");
+  const anchor = official ? join(home, "installation", "package.json") : join(installedPackageDir(runtimeRoot, "@deepseek-ai/dsh"), "package.json");
   if (official) {
     await mkdir(join(home, "installation"), { recursive: true });
     await writeFile(anchor, JSON.stringify({ name: "fixture-installation", dependencies: { [officialName]: "1.0.0" } }), "utf8");
@@ -106,10 +106,25 @@ async function setup(t, { malformed = false, pause = false, official = false, hm
       result.resolve({ output: [], stopReason: "cancelled" });
     } };
   } });
+  let releaseOfficialSkill;
+  const registerOfficialSkill = () => {
+    const candidate = { name: "personalized-pages", description: "Official personalized page planning", provider: "dsh-personalized-pages", source: "bundled", rank: 600, locator: null, invocation: { modelInvocable: true, userInvocable: false } };
+    return ctx.skills.registerProvider(() => ({
+      name: candidate.provider,
+      list: async () => [candidate],
+      async get() { const { rank: _rank, locator: _locator, ...summary } = candidate; return { ...summary, content: "Official personalized page instructions" }; },
+    }));
+  };
+  if (skills) {
+    const { default: Skills } = await sdk("dsh-skill");
+    await ctx.plugin(Skills);
+    if (officialSkillFirst) releaseOfficialSkill = registerOfficialSkill();
+  }
   cards = installNativeActionCards(ctx, { sessionModule });
   recommendations = installNativePluginRecommendations(ctx, cards);
   pages = await installNativeCreationRecommendations(ctx, cards, { runtimeRoot });
   return { ctx, home, dir, agent, cards, pages, recommendations, officialName, starts, logs, started: started.promise, guards, agents,
+    registerOfficialSkill, releaseOfficialSkill,
     async receipt(id = "creation-card") { return (await cards.view(agent.id)).decisions[id]; },
     async reloadSession() {
       const file = join(home, "session-replay.json");
@@ -230,4 +245,27 @@ test("Installed parsers reject unbuilt client entries and patch replacement oper
   await writeFile(join(directory, "package.json"), JSON.stringify(manifest), "utf8");
   await writeFile(join(directory, "cordis.patch.yml"), JSON.stringify([{ replace: [{ id: "manager", name }] }]), "utf8");
   await assert.rejects(() => validate(directory, name), /only insert/);
+});
+
+test("Native personalized skill coexists with the official provider in either activation order and restores on unload", { timeout: 30_000 }, async (t) => {
+  for (const officialSkillFirst of [true, false]) {
+    await t.test(officialSkillFirst ? "official before native" : "official after native", async (t) => {
+      const f = await setup(t, { skills: true, officialSkillFirst });
+      let release = f.releaseOfficialSkill;
+      if (!release) {
+        assert.equal((await f.ctx.skills.get("personalized-pages")).provider, "dsh-mygo-personalized-pages");
+        release = f.registerOfficialSkill();
+      }
+      assert.equal((await f.ctx.skills.get("personalized-pages")).provider, "dsh-personalized-pages");
+      release();
+      const fallback = await f.ctx.skills.get("personalized-pages");
+      assert.equal(fallback.provider, "dsh-mygo-personalized-pages");
+      assert.match(fallback.content, /Existing capabilities/);
+      release = f.registerOfficialSkill();
+      await f.pages.close();
+      assert.equal((await f.ctx.skills.get("personalized-pages")).provider, "dsh-personalized-pages", "closing the native owner must preserve the official provider");
+      release();
+      assert.equal(await f.ctx.skills.get("personalized-pages"), undefined);
+    });
+  }
 });

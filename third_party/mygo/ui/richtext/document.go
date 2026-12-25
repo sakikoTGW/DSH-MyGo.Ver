@@ -399,6 +399,24 @@ func (d *Document) Edit(fn func(e *Edit)) {
 	d.edit(false, fn)
 }
 
+// SilentEdit changes the document without adding a step of undo: an app uses
+// it for decorations it derives from the text, such as typed trigger
+// references. The change repaints and keeps the redo steps a person could
+// still take, and it never joins a typing step.
+func (d *Document) SilentEdit(fn func(e *Edit)) {
+	if fn == nil {
+		return
+	}
+	d.lock()
+	defer d.mu.Unlock()
+	before := d.text
+	fn(&Edit{d: d})
+	if d.text.Same(before) {
+		return
+	}
+	d.coalesce = false
+}
+
 // edit runs fn as a step of undo, joined to the last one when join is set
 // and the last edit was typing a moment ago.
 func (d *Document) edit(join bool, fn func(e *Edit)) {

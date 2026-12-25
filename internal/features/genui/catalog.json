@@ -1,0 +1,262 @@
+[
+  {
+    "group": "基础与布局", "type": "text", "label": "文本", "height": 120,
+    "spec": {"items":[{"type":"text","size":"h2","content":"把想法，留在路上。","tone":"info","align":"left"}]}
+  },
+  {
+    "group": "基础与布局", "type": "row", "label": "横向排列", "height": 120,
+    "spec": {"items":[{"type":"row","wrap":true,"justify":"start","items":[{"type":"badge","label":"已同步","tone":"success"},{"type":"text","content":"山野手记"},{"type":"button","label":"查看项目","tone":"ghost","action":"catalog_row_details"}]}]}
+  },
+  {
+    "group": "基础与布局", "type": "col", "label": "纵向排列", "height": 160,
+    "spec": {"items":[{"type":"col","gap":12,"items":[{"type":"text","size":"h3","content":"给周末留一点空白"},{"type":"text","content":"沿着山脊走，等一场日落。"},{"type":"badge","label":"旅行手记","tone":"accent"}]}]}
+  },
+  {
+    "group": "基础与布局", "type": "grid", "label": "网格布局", "height": 180,
+    "spec": {"items":[{"type":"grid","cols":2,"items":[{"type":"stat","label":"已完成","value":"24","delta":"+6"},{"type":"stat","label":"进行中","value":"8","delta":"-2"}]}]}
+  },
+  {
+    "group": "基础与布局", "type": "card", "label": "内容卡片", "height": 180,
+    "spec": {"items":[{"type":"card","eyebrow":"进行中","title":"山野手记","tone":"info","items":[{"type":"text","content":"整理这一路的照片、路线与片段。"},{"type":"button","label":"打开手记","tone":"primary","action":"catalog_card_open"}]}]}
+  },
+  {
+    "group": "输入与交互", "type": "button", "label": "动作按钮", "height": 120,
+    "spec": {"items":[{"type":"button","label":"保存更改","tone":"primary","action":"catalog_button_run"}]}
+  },
+  {
+    "group": "输入与交互", "type": "input", "label": "单行输入", "height": 150,
+    "spec": {"items":[{"type":"input","id":"catalog_project_name","label":"项目名称","inputType":"text","value":"山野手记","placeholder":"输入项目名称","action":"catalog_project_name_change"}]}
+  },
+  {
+    "group": "输入与交互", "type": "select", "label": "下拉选择", "height": 150,
+    "spec": {"items":[{"type":"select","id":"catalog_environment","label":"发布环境","options":["开发","测试","生产"],"selected":0,"action":"catalog_environment_change"}]}
+  },
+  {
+    "group": "输入与交互", "type": "date-picker", "label": "日期选择", "height": 180,
+    "spec": {"items":[{"type":"date-picker","id":"catalog_review_date","label":"评审日期","mode":"single","value":"2026-12-09","min":"2026-12-01","max":"2026-12-31"}]}
+  },
+  {
+    "group": "输入与交互", "type": "segmented-control", "label": "分段选择", "height": 150,
+    "spec": {"items":[{"type":"segmented-control","id":"catalog_period","label":"统计范围","options":["近 7 天","近 30 天","本季度"],"value":"近 7 天","action":"catalog_period_change"}]}
+  },
+  {
+    "group": "输入与交互", "type": "checkbox", "label": "复选框", "height": 120,
+    "spec": {"items":[{"type":"checkbox","label":"保留本地草稿","checked":true,"action":"catalog_keep_draft"}]}
+  },
+  {
+    "group": "媒体与链接", "type": "link", "label": "外部链接", "height": 96,
+    "spec": {"items":[{"type":"link","label":"访问项目主页","href":"https://example.com"}]}
+  },
+  {
+    "group": "媒体与链接", "type": "image", "label": "单张图片", "height": 380,
+    "spec": {"items":[{"type":"image","src":"assets/cover-a.png","alt":"山野手记 · 封面","caption":"山野手记 · 第一辑"}]}
+  },
+  {
+    "group": "媒体与链接", "type": "image-group", "label": "图片组", "height": 300,
+    "spec": {"items":[{"type":"image-group","title":"封面提案","items":[{"src":"assets/cover-a.png","alt":"封面方案 A","caption":"方案 A"},{"src":"assets/cover-b.png","alt":"封面方案 B","caption":"方案 B"}]}]}
+  },
+  {
+    "group": "媒体与链接", "type": "compare", "label": "图片对照", "height": 360,
+    "spec": {"items":[{"type":"compare","title":"封面调整","mode":"slider","height":240,"before":{"src":"assets/cover-a.png","label":"改动前","alt":"改动前的封面","caption":"封面 A"},"after":{"src":"assets/cover-b.png","label":"改动后","alt":"改动后的封面","caption":"封面 B"}}]}
+  },
+  {
+    "group": "输入与交互", "type": "choices", "label": "方案决策", "height": 340,
+    "spec": {"items":[{"type":"choices","title":"选择阅读方式","prompt":"","mode":"single","group":"catalog_verification","items":[{"label":"沿途浏览","hint":"跟着路线，慢慢看完这段旅程。","meta":"约 5 分钟","recommended":true},{"label":"只看照片","hint":"从镜头里，挑一个想去的地方。","meta":"12 张照片"}],"submit":"开始阅读","action":"catalog_verification_choose"},{"type":"submit","label":"开始阅读","groups":["catalog_verification"],"action":"catalog_verification_choose"}]}
+  },
+  {
+    "group": "媒体与链接", "type": "carousel", "label": "横向轮播", "height": 280,
+    "spec": {"items":[{"type":"carousel","title":"接下来的旅程","itemWidth":240,"gap":3,"items":[{"type":"card","title":"清晨的山径","items":[{"type":"text","content":"六点出发，赶在日出之前。"},{"type":"button","label":"查看路线","action":"catalog_carousel_check"}]},{"type":"card","title":"湖边散步","items":[{"type":"text","content":"不用赶路，绕着湖走一圈。"},{"type":"button","label":"查看路线","action":"catalog_carousel_run"}]},{"type":"card","title":"等一场日落","items":[{"type":"text","content":"带上相机，去山顶坐一会儿。"},{"type":"button","label":"查看路线","action":"catalog_carousel_review"}]}]}]}
+  },
+  {
+    "group": "媒体与链接", "type": "audio", "label": "音频播放器", "height": 160,
+    "spec": {"items":[{"type":"audio","src":"assets/sample.wav","alt":"清晨，林间"}]}
+  },
+  {
+    "group": "媒体与链接", "type": "video", "label": "视频播放器", "height": 380,
+    "spec": {"items":[{"type":"video","src":"assets/sample.mp4","poster":"assets/cover-a.png","alt":"山野之间","aspectRatio":"16:9","muted":false}]}
+  },
+  {
+    "group": "数据与状态", "type": "badge", "label": "状态徽章", "height": 96,
+    "spec": {"items":[{"type":"badge","label":"已完成","tone":"success"}]}
+  },
+  {
+    "group": "数据与状态", "type": "stat", "label": "统计指标", "height": 180,
+    "spec": {"items":[{"type":"stat","label":"本周完成任务","value":"128","delta":"+16%","spark":[72,84,81,103,112,119,128]}]}
+  },
+  {
+    "group": "数据与状态", "type": "hero", "label": "重点指标", "height": 280,
+    "spec": {"items":[{"type":"hero","label":"本月步行","value":"65","title":"走过的路，都算数。","subtitle":"比上个月多走了 12 公里","delta":"+23%","spark":[8,18,29,40,52,65],"tone":"accent"}]}
+  },
+  {
+    "group": "数据与状态", "type": "progress", "label": "进度条", "height": 120,
+    "spec": {"items":[{"type":"progress","label":"照片上传","value":72,"valueLabel":"72 / 100 张","variant":"bar","target":90}]}
+  },
+  {
+    "group": "基础与布局", "type": "divider", "label": "分隔线", "height": 96,
+    "spec": {"items":[{"type":"divider","label":"旅程详情"}]}
+  },
+  {
+    "group": "内容结构", "type": "list", "label": "内容列表", "height": 180,
+    "spec": {"items":[{"type":"list","items":[{"title":"雾里的山径","desc":"清晨出发，在第一个岔路口向北。"},{"title":"湖边的黄昏","desc":"回程顺路停一会儿，看看水面上的光。"}]}]}
+  },
+  {
+    "group": "数据与状态", "type": "table", "label": "可排序表格", "height": 280,
+    "spec": {"items":[{"type":"table","columns":["任务","已完成","工时"],"types":["text","num","num"],"rows":[["整理照片",24,6],["撰写手记",18,5],["路线标注",12,4]],"total":true,"export":true,"details":[[{"type":"text","content":"已整理 24 张照片，按拍摄时间归档。"}],null,null]}]}
+  },
+  {
+    "group": "图表与绘图", "type": "chart", "label": "可筛选图表", "height": 380,
+    "spec": {"items":[{"type":"input","id":"catalog_chart_filter","label":"筛选类别","placeholder":"搜索日期","value":"","action":"catalog_chart_filter_change"},{"type":"chart","kind":"bars","filter":"catalog_chart_filter","data":[{"label":"周一","value":12},{"label":"周二","value":18},{"label":"周三","value":15},{"label":"周四","value":24}],"palette":["#4f7ee8"]}]}
+  },
+  {
+    "group": "内容结构", "type": "tabs", "label": "标签页", "height": 180,
+    "spec": {"items":[{"type":"tabs","tabs":[{"label":"概览","items":[{"type":"text","content":"山野手记 · 第一辑"},{"type":"text","content":"两天一夜，记录山路、湖水和沿途遇见的人。","size":"muted"}]},{"label":"详情","items":[{"type":"keyvalue","pairs":[{"key":"出发日期","value":"12 月 12 日"},{"key":"目的地","value":"莫干山"}]}]}]}]}
+  },
+  {
+    "group": "基础与布局", "type": "avatar", "label": "文字头像", "height": 96,
+    "spec": {"items":[{"type":"avatar","name":"林澄","color":"#3975ce"}]}
+  },
+  {
+    "group": "基础与布局", "type": "spacer", "label": "弹性留白", "height": 96,
+    "spec": {"items":[{"type":"row","items":[{"type":"text","content":"周末计划"},{"type":"spacer"},{"type":"badge","label":"已保存","tone":"accent"}]}]}
+  },
+  {
+    "group": "图表与绘图", "type": "plot", "label": "可调函数曲线", "height": 420,
+    "spec": {"items":[{"type":"plot","title":"正弦与余弦","xMin":-6.28,"xMax":6.28,"yMin":-3,"yMax":3,"series":[{"expr":"a*sin(x)","label":"a × sin(x)","color":"#4f7ee8","kind":"line","params":[{"name":"a","value":1.5,"min":0.25,"max":2.5,"step":0.25}]},{"expr":"cos(x)","label":"cos(x)","color":"#d18a28","kind":"line"}]}]}
+  },
+  {
+    "group": "内容结构", "type": "callout", "label": "提示信息", "height": 160,
+    "spec": {"items":[{"type":"callout","tone":"info","title":"出发前记得下载离线地图","content":"山间信号较弱，提前保存路线会更方便。"}]}
+  },
+  {
+    "group": "内容结构", "type": "steps", "label": "步骤进度", "height": 280,
+    "spec": {"items":[{"type":"steps","current":1,"steps":[{"title":"确定路线","desc":"山径与沿途补给已标记。"},{"title":"准备行装","desc":"相机、电池，还有一件外套。"},{"title":"周末出发","desc":"12 月 12 日 · 早上 06:00"}]}]}
+  },
+  {
+    "group": "内容结构", "type": "keyvalue", "label": "键值信息", "height": 180,
+    "spec": {"items":[{"type":"keyvalue","pairs":[{"key":"目的地","value":"莫干山"},{"key":"行程","value":"两天一夜"},{"key":"同行","value":"林澄、周禾"}]}]}
+  },
+  {
+    "group": "代码与结构化数据", "type": "diff", "label": "代码差异", "height": 320,
+    "spec": {"items":[{"type":"diff","diffs":[{"path":"config.json","oldText":"{\n  \"theme\": \"light\",\n  \"autosave\": false\n}\n","newText":"{\n  \"theme\": \"dark\",\n  \"autosave\": true\n}\n"}]}]}
+  },
+  {
+    "group": "代码与结构化数据", "type": "json", "label": "JSON 数据树", "height": 300,
+    "spec": {"items":[{"type":"json","value":{"project":"山野手记","ready":true,"photos":65,"resources":["cover-a.png","sample.wav"],"settings":{"offline":true,"theme":"light"}}}]}
+  },
+  {
+    "group": "代码与结构化数据", "type": "code", "label": "代码块", "height": 280,
+    "spec": {"items":[{"type":"code","lang":"go","code":"package main\n\nimport \"fmt\"\n\nfunc main() {\n    fmt.Println(\"GenUI · 65 components\")\n}\n"}]}
+  },
+  {
+    "group": "输入与交互", "type": "radio", "label": "单选按钮", "height": 180,
+    "spec": {"items":[{"type":"radio","label":"外观","options":["跟随系统","浅色","深色"],"selected":0,"action":"catalog_radio_theme"}]}
+  },
+  {
+    "group": "输入与交互", "type": "submit", "label": "汇总提交", "height": 320,
+    "spec": {"items":[{"type":"input","id":"catalog_submit_name","label":"手记名称","value":"山野手记","action":"catalog_submit_name_change"},{"type":"select","id":"catalog_submit_scope","label":"可见范围","options":["所有人","仅自己"],"selected":0,"action":"catalog_submit_scope_change"},{"type":"submit","label":"发布手记","groups":["catalog_submit_name","catalog_submit_scope"],"action":"catalog_form_submit"}]}
+  },
+  {
+    "group": "输入与交互", "type": "switch", "label": "开关", "height": 120,
+    "spec": {"items":[{"type":"switch","label":"自动保存草稿","checked":true,"action":"catalog_autosave_toggle"}]}
+  },
+  {
+    "group": "输入与交互", "type": "slider", "label": "数值滑块", "height": 150,
+    "spec": {"items":[{"type":"slider","id":"catalog_volume","label":"音量","min":0,"max":100,"step":5,"value":65,"action":"catalog_volume_change"}]}
+  },
+  {
+    "group": "输入与交互", "type": "textarea", "label": "多行输入", "height": 180,
+    "spec": {"items":[{"type":"textarea","id":"catalog_notes","label":"行程备注","value":"周六清晨出发，沿北侧山径上山。\n带上相机和一件防风外套。","placeholder":"补充行程安排","rows":3,"action":"catalog_notes_change"}]}
+  },
+  {
+    "group": "内容结构", "type": "accordion", "label": "折叠面板", "height": 280,
+    "spec": {"items":[{"type":"accordion","items":[{"title":"行程如何安排？","items":[{"type":"text","content":"周六清晨上山，下午在湖边休息。周日走南侧步道返回。"}]},{"title":"需要带些什么？","items":[{"type":"text","content":"轻便徒步鞋、防风外套、饮用水，以及充好电的相机。"}]}]}]}
+  },
+  {
+    "group": "输入与交互", "type": "copy", "label": "复制文本", "height": 160,
+    "spec": {"items":[{"type":"copy","label":"复制分享链接","text":"https://example.com/notes/mountain","expandable":true,"previewLines":1}]}
+  },
+  {
+    "group": "图表与绘图", "type": "mermaid", "label": "Mermaid 流程图", "height": 320,
+    "spec": {"items":[{"type":"mermaid","code":"flowchart LR\n  A[确定目的地] --> B{天气合适?}\n  B -->|晴天| C[山径徒步]\n  B -->|下雨| D[湖边小住]\n  C --> E[记录旅程]"}]}
+  },
+  {
+    "group": "图表与绘图", "type": "svg", "label": "独立 SVG 图形", "height": 300,
+    "spec": {"items":[{"type":"svg","title":"旅程的三个时刻","height":190,"code":"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 480 190\" role=\"img\" aria-labelledby=\"title desc\"><title id=\"title\">三阶段本地流程</title><desc id=\"desc\">读取、校验、渲染三个步骤依次相连</desc><defs><marker id=\"arrow\" markerWidth=\"8\" markerHeight=\"8\" refX=\"7\" refY=\"4\" orient=\"auto\"><path d=\"M0 0L8 4L0 8Z\" fill=\"#4f7ee8\"/></marker></defs><rect x=\"1\" y=\"1\" width=\"478\" height=\"188\" rx=\"14\" fill=\"#f4f7fc\" stroke=\"#d5deeb\"/><g fill=\"#e3edff\" stroke=\"#4f7ee8\"><rect x=\"24\" y=\"65\" width=\"112\" height=\"60\" rx=\"8\"/><rect x=\"184\" y=\"65\" width=\"112\" height=\"60\" rx=\"8\"/><rect x=\"344\" y=\"65\" width=\"112\" height=\"60\" rx=\"8\"/></g><g stroke=\"#4f7ee8\" stroke-width=\"2\" marker-end=\"url(#arrow)\"><path d=\"M136 95H176\"/><path d=\"M296 95H336\"/></g><g fill=\"#173764\" font-family=\"system-ui,sans-serif\" font-size=\"18\" text-anchor=\"middle\"><text x=\"80\" y=\"102\">读取</text><text x=\"240\" y=\"102\">校验</text><text x=\"400\" y=\"102\">渲染</text></g></svg>"}]}
+  },
+  {
+    "group": "图表与绘图", "type": "visual", "label": "可运行 HTML", "height": 280,
+    "spec": {"items":[{"type":"visual","title":"旅程计数","html":"<style>.counter{padding:20px;border:1px solid var(--border);border-radius:12px}.counter h3{margin:0 0 8px}.counter p{margin:8px 0 16px}.counter button{min-height:40px;padding:8px 16px;border:0;border-radius:8px;background:var(--primary);color:HighlightText;cursor:pointer}.counter output{font-weight:700;font-variant-numeric:tabular-nums}</style><section class=\"counter\"><h3>本地点击计数</h3><p>已点击 <output id=\"count\" aria-live=\"polite\">0</output> 次</p><button type=\"button\" id=\"increment\">点击加一</button></section><script>(()=>{let value=0;document.getElementById('increment').addEventListener('click',()=>{document.getElementById('count').textContent=String(++value)})})();</script>"}]}
+  },
+  {
+    "group": "图表与绘图", "type": "scene3d", "label": "可交互 3D 场景", "height": 340,
+    "spec": {"items":[{"type":"scene3d","title":"形体研究","ambient":0.9,"background":"#eef2f6","meshes":[{"shape":"box","color":"#6684bc","position":[-1.15,0.6,0],"rotation":[0,0.35,0],"size":[1.1,1.2,1.1]},{"shape":"sphere","color":"#cf9a55","position":[1.05,0.7,0],"size":0.7},{"shape":"torus","color":"#5c9c89","position":[0,0.45,-1.4],"rotation":[1.5707963268,0,0],"size":[0.5,0.14,1]}]}]}
+  },
+  {
+    "group": "图表与绘图", "type": "map", "label": "离线位置地图", "height": 420,
+    "spec": {"items":[{"type":"map","id":"catalog_map_location","title":"外滩到豫园","height":200,"center":[121.489,31.239],"zoom":13,"selected":"bund","locations":[{"id":"bund","label":"外滩","coordinates":[121.4906,31.2411]},{"id":"garden","label":"豫园","coordinates":[121.492,31.2271]}],"routes":[{"id":"walk","label":"外滩至豫园","coordinates":[[121.4906,31.2411],[121.4884,31.2361],[121.49,31.231],[121.492,31.2271]]}]}]}
+  },
+  {
+    "group": "内容结构", "type": "timeline", "label": "事件时间线", "height": 280,
+    "spec": {"items":[{"type":"timeline","items":[{"time":"06:00","title":"沿山径出发","desc":"赶在日出前到达第一个观景点。"},{"time":"10:30","title":"林间小憩","desc":"补充饮水，拍几张路上的照片。"},{"time":"17:00","title":"湖边看日落","desc":"结束一天的步行。"}]}]}
+  },
+  {
+    "group": "时间与项目", "type": "schedule", "label": "日程安排", "height": 340,
+    "spec": {"items":[{"type":"schedule","title":"本周安排","view":"timeline","axis":{"start":"09:00","end":"18:00"},"rows":[{"group":"周一","items":[{"label":"整理照片","start":"09:00","end":"11:00","tone":"accent","action":"catalog_schedule_schema"},{"label":"撰写手记","start":"13:00","end":"16:00","tone":"success","action":"catalog_schedule_interaction"}]},{"group":"周二","items":[{"label":"路线规划","start":"10:00","end":"12:00","tone":"warning","action":"catalog_schedule_review"}]}]}]}
+  },
+  {
+    "group": "时间与项目", "type": "gantt", "label": "甘特进度图", "height": 360,
+    "spec": {"items":[{"type":"gantt","title":"手记发布计划","axis":{"start":"09:00","end":"18:00"},"now":"13:30","nowLabel":"当前","rows":[{"label":"照片整理","start":"09:00","end":"11:00","progress":100,"tone":"success","action":"catalog_gantt_schema"},{"label":"正文编辑","start":"11:00","end":"15:00","progress":60,"tone":"accent","action":"catalog_gantt_interaction"},{"label":"正式发布","start":"17:00","end":"17:00","milestone":true,"tone":"warning","action":"catalog_gantt_milestone"}]}]}
+  },
+  {
+    "group": "内容结构", "type": "file-tree", "label": "可折叠文件树", "height": 280,
+    "spec": {"items":[{"type":"file-tree","items":[{"name":"project","type":"dir","children":[{"name":"assets","type":"dir","children":[{"name":"cover-a.png","type":"file"},{"name":"sample.wav","type":"file"}]},{"name":"catalog.json","type":"file"},{"name":"main.go","type":"file"}]}]}]}
+  },
+  {
+    "group": "内容结构", "type": "breadcrumb", "label": "面包屑路径", "height": 96,
+    "spec": {"items":[{"type":"breadcrumb","items":["工作区","旅行","山野手记"]}]}
+  },
+  {
+    "group": "输入与交互", "type": "quiz", "label": "即时判分问答", "height": 360,
+    "spec": {"items":[{"type":"quiz","id":"catalog_quiz_local_media","question":"哪种资源地址可以离线加载？","options":[{"label":"assets/cover-a.png","correct":true,"feedback":"正确：这是随页面提供的本地相对地址。"},{"label":"远程图片服务地址","correct":false,"feedback":"远程地址需要网络连接。"}],"explanation":"本目录的媒体统一使用本地 assets/ 相对路径。","action":"catalog_quiz_answer"}]}
+  },
+  {
+    "group": "图表与绘图", "type": "diagram", "label": "可选择架构图", "height": 340,
+    "spec": {"items":[{"type":"diagram","id":"catalog_diagram_node","kind":"architecture","variant":"editorial","title":"本地组件渲染链路","nodes":[{"id":"source","label":"共享数据","sub":"catalog.json","description":"同一份样例数据提供给两种渲染器。","type":"input","x":24,"y":72,"w":128,"h":64},{"id":"guard","label":"协议校验","sub":"schema + guard","description":"先核对类型、字段及嵌套结构。","type":"focal","x":208,"y":72,"w":128,"h":64},{"id":"view","label":"组件视图","sub":"renderer","description":"在本地渲染并响应交互。","type":"backend","x":392,"y":72,"w":128,"h":64}],"edges":[{"from":"source","to":"guard","label":"JSON","kind":"solid","route":"orthogonal"},{"from":"guard","to":"view","label":"VALID","kind":"accent","route":"orthogonal"}]}]}
+  },
+  {
+    "group": "基础与布局", "type": "icon", "label": "内置图标", "height": 120,
+    "spec": {"items":[{"type":"icon","name":"Nodes","label":"节点连接","tone":"info","size":32,"tile":true}]}
+  },
+  {
+    "group": "图表与绘图", "type": "blocks", "label": "分块示意图", "height": 280,
+    "spec": {"items":[{"type":"blocks","title":"手记进度","columns":4,"rows":[{"label":"流程","variant":"outline","cells":[{"text":"读取","tone":"success","sub":"完成"},{"text":"校验","tone":"success","sub":"完成"},{"text":"渲染","tone":"accent","sub":"当前"},{"text":"评审","tone":"muted","sub":"待开始"}]},{"label":"覆盖","variant":"fill","cells":["字段","枚举","交互","布局"]}],"caption":""}]}
+  },
+  {
+    "group": "基础与布局", "type": "arrow", "label": "图示箭头", "height": 120,
+    "spec": {"items":[{"type":"arrow","dir":"right","length":72,"label":"数据流向"}]}
+  },
+  {
+    "group": "输入与交互", "type": "editor", "label": "可编辑正文", "height": 280,
+    "spec": {"items":[{"type":"editor","id":"catalog_editor_draft","label":"正文草稿","value":"山野手记\n\n天刚亮，雾还留在山腰。沿着林间的小路走，偶尔听见鸟鸣。","placeholder":"写下路上的见闻","rows":5}]}
+  },
+  {
+    "group": "内容结构", "type": "entity-card", "label": "实体信息卡", "height": 340,
+    "spec": {"items":[{"type":"entity-card","name":"山野手记","image":"assets/cover-b.png","imageAlt":"山野手记封面","description":"两天一夜，从清晨的山径走到湖边的黄昏。","metadata":[{"label":"目的地","value":"莫干山"},{"label":"行程","value":"两天一夜"}],"href":"https://example.com","sourceLabel":"项目主页","actions":[{"label":"打开手记","action":"catalog_entity_inspect","tone":"primary"}]}]}
+  },
+  {
+    "group": "内容结构", "type": "popover", "label": "浮层说明", "height": 180,
+    "spec": {"items":[{"type":"popover","label":"关于离线地图","content":"下载后的路线可在没有网络时查看。出发前，记得打开一次地图确认保存成功。","trigger":"click","placement":"bottom-start"}]}
+  },
+  {
+    "group": "社交预览", "type": "x-post", "label": "X 帖子预览", "height": 340,
+    "spec": {"items":[{"type":"x-post","author":{"name":"林澄","handle":"lincheng","avatar":"assets/cover-a.png","verified":false},"timestamp":"草稿","limit":280,"posts":[{"text":"周末沿着山径走了很久。清晨有雾，傍晚的湖水很安静。下一次，还想在这里多待一天。"},{"text":"把沿途的照片整理成了一本小手记。","quote":{"name":"周禾","handle":"zhouhe","text":"最喜欢湖边的那一张，光刚刚好。"}}]}]}
+  },
+  {
+    "group": "社交预览", "type": "linkedin-post", "label": "LinkedIn 帖子预览", "height": 360,
+    "spec": {"items":[{"type":"linkedin-post","author":{"name":"林澄","headline":"记录生活，也做一点设计","avatar":"assets/cover-b.png"},"timestamp":"草稿","device":"desktop","text":"最近开始认真整理旅行手记。\n\n过去总想记录每一个细节，现在更愿意留下真正记得的时刻：清晨山腰的雾，一段没有看手机的路，还有湖边的一次闲聊。\n\n照片已经整理好，文字还在慢慢写。"}]}
+  },
+  {
+    "group": "图表与绘图", "type": "echart", "label": "可缩放 ECharts", "height": 420,
+    "spec": {"items":[{"type":"echart","title":"每日完成量","height":320,"option":{"animation":false,"color":["#4f7ee8","#d18a28"],"tooltip":{"trigger":"axis","renderMode":"richText"},"legend":{"data":["完成","目标"],"top":0},"grid":{"left":44,"right":20,"top":40,"bottom":68,"containLabel":true},"xAxis":{"type":"category","boundaryGap":false,"data":["周一","周二","周三","周四","周五","周六","周日"]},"yAxis":{"type":"value","min":0,"name":"任务数"},"dataZoom":[{"type":"inside","start":0,"end":100},{"type":"slider","bottom":4,"height":24,"start":0,"end":100}],"series":[{"name":"完成","type":"line","smooth":false,"showSymbol":true,"data":[12,18,15,24,21,28,32]},{"name":"目标","type":"line","lineStyle":{"type":"dashed"},"data":[16,16,18,20,24,26,30]}]}}]}
+  }
+]

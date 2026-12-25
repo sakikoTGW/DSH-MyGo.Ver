@@ -1,6 +1,8 @@
 package app
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"unicode"
@@ -13,15 +15,20 @@ import (
 // Desktop file intake retains absolute paths, including a folder's trailing
 // slash (ui-conversation/src/client/apply.ts:498-533).
 type composerReference struct {
-	Kind  string
-	ID    string // Session id, or absolute local file/directory path.
-	Title string // Display label; never used to reconstruct a file's path.
+	Kind          string
+	ID            string // Session id, or absolute local file/directory path.
+	Title         string // Display label; never used to reconstruct a file's path.
+	Source        string // Registered input-trigger source for plugin-owned references.
+	ClipboardText string // Plain-text projection for plugin-owned references.
 }
 
 const (
 	composerReferenceSession = "session"
 	composerReferenceFile    = "file"
 	composerReferenceFolder  = "folder"
+	// composerReferenceCommand is a claimed command chip: its clipboard text is
+	// the token without the argument separator (CommandChip.tsx:1-28).
+	composerReferenceCommand = "command"
 	composerChipFont         = 14
 )
 
@@ -48,6 +55,9 @@ func composerFileMention(path string, directory bool) (string, bool) {
 }
 
 func composerReferenceMention(ref composerReference) string {
+	if ref.Source != "" {
+		return ref.ClipboardText
+	}
 	if ref.Kind == composerReferenceFile || ref.Kind == composerReferenceFolder {
 		mention, _ := composerFileMention(ref.ID, ref.Kind == composerReferenceFolder)
 		return mention
@@ -56,7 +66,46 @@ func composerReferenceMention(ref composerReference) string {
 	if title == "" {
 		title = ref.ID
 	}
-	return "@[" + title + "](dsh-session:" + ref.ID + ")"
+	title = strings.NewReplacer(`\`, `\\`, `]`, `\]`).Replace(title)
+	return "@[" + title + "](" + composerSessionReferenceURI(ref.ID) + ")"
+}
+
+// composerSessionReferenceURI matches session-reference/src/uri.ts:16-18.
+// JSON.stringify leaves HTML characters and U+2028/U+2029 literal; Go's JSON
+// encoder escapes them. Decode only those escapes, preserving escaped backslashes.
+func composerSessionReferenceURI(id string) string {
+	quoted, _ := json.Marshal(id) // A string is always JSON-serializable.
+	canonical := make([]byte, 0, len(quoted))
+	for i := 0; i < len(quoted); {
+		if quoted[i] != '\\' {
+			canonical = append(canonical, quoted[i])
+			i++
+			continue
+		}
+		if i+6 <= len(quoted) {
+			literal := ""
+			switch string(quoted[i : i+6]) {
+			case `\u003c`:
+				literal = "<"
+			case `\u003e`:
+				literal = ">"
+			case `\u0026`:
+				literal = "&"
+			case `\u2028`:
+				literal = "\u2028"
+			case `\u2029`:
+				literal = "\u2029"
+			}
+			if literal != "" {
+				canonical = append(canonical, literal...)
+				i += 6
+				continue
+			}
+		}
+		canonical = append(canonical, quoted[i:i+2]...)
+		i += 2
+	}
+	return "dsh-session:" + base64.RawURLEncoding.EncodeToString(canonical)
 }
 
 func composerReferenceAttachment(ref composerReference) *richtext.Attachment {
@@ -74,11 +123,55 @@ func (a *desktop) composerReferenceAttachment(ref composerReference) *richtext.A
 	})
 }
 
+// composerCommandAttachment draws the claimed command chip: the token alone in
+// the reference chip's business-primary ink (CommandChip.tsx:12-28,
+// ReferenceChip.module.css `.chip`).
+func composerCommandAttachment(ref composerReference, font ui.Font) *richtext.Attachment {
+	name := strings.TrimSpace(ref.Title)
+	if name == "" {
+		name = strings.TrimSpace(ref.ClipboardText)
+	}
+	if name == "" {
+		name = ref.ID
+	}
+	const adornment = float32(8)
+	label := name
+	layout := ui.ShapeText(label, font, 0)
+	textWidth, _ := layout.Size()
+	if textWidth > 240-adornment {
+		runes := []rune(name)
+		lo, hi := 0, len(runes)
+		for lo < hi {
+			mid := (lo + hi + 1) / 2
+			trial := ui.ShapeText(string(runes[:mid])+"…", font, 0)
+			width, _ := trial.Size()
+			if width <= 240-adornment {
+				lo = mid
+			} else {
+				hi = mid - 1
+			}
+		}
+		label = string(runes[:lo]) + "…"
+		layout = ui.ShapeText(label, font, 0)
+		textWidth, _ = layout.Size()
+	}
+	return &richtext.Attachment{
+		Name: name, Width: textWidth + adornment, Height: font.Size + 10, Data: ref,
+		Draw: func(p *ui.Painter, r ui.Rect) {
+			_, lineHeight := layout.Size()
+			p.TextLayout(layout, r.X+4, r.Y+(r.H-lineHeight)/2, p.Theme().Accent)
+		},
+	}
+}
+
 // ReferenceChip.module.css:3-25 / composer-editor.module.css:2-16:
 // transparent resting background, 4px horizontal padding, regular 14px domain
 // icon, 3px gap, inherited text size and a truncating label capped at 240px.
 // The old permanently tinted pill and invented circular dot were not upstream.
 func composerReferenceAttachmentWithFont(ref composerReference, font ui.Font) *richtext.Attachment {
+	if ref.Kind == composerReferenceCommand {
+		return composerCommandAttachment(ref, font)
+	}
 	name := ref.Title
 	if ref.Kind == composerReferenceSession {
 		name = strings.TrimSpace(name)
@@ -87,11 +180,20 @@ func composerReferenceAttachmentWithFont(ref composerReference, font ui.Font) *r
 		name = ref.ID
 	}
 	icon := "queue-outline-regular" // ReferenceIcon.tsx uses this shared geometry.
-	url := "dsh-session:" + ref.ID
+	url := ""
+	if ref.Source == "" {
+		url = composerSessionReferenceURI(ref.ID)
+	}
 	if ref.Kind == composerReferenceFile {
-		icon, url = "browse-outline-regular", composerReferenceMention(ref)
+		icon = "browse-outline-regular"
+		if ref.Source == "" {
+			url = composerReferenceMention(ref)
+		}
 	} else if ref.Kind == composerReferenceFolder {
-		icon, url = "folder-close-regular", composerReferenceMention(ref)
+		icon = "folder-close-regular"
+		if ref.Source == "" {
+			url = composerReferenceMention(ref)
+		}
 	}
 	const adornment = float32(4 + 14 + 3 + 4)
 	label := name
@@ -129,7 +231,7 @@ func composerReferenceAttachmentWithFont(ref composerReference, font ui.Font) *r
 func (a *desktop) composerReferenceAttributes(ref composerReference) richtext.Attributes {
 	attachment := a.composerReferenceAttachment(ref)
 	attributes := richtext.Attributes{Attachment: attachment}
-	if ref.Kind == composerReferenceFile {
+	if ref.Kind == composerReferenceFile && ref.Source == "" {
 		attributes.Link = attachment.URL
 	}
 	return attributes
@@ -149,6 +251,62 @@ func (a *desktop) insertComposerReference(ref composerReference) {
 		e.Select(start+1, start+1)
 	})
 	a.syncComposerDraftFromDocument()
+}
+
+func (a *desktop) replaceComposerDraftRangeWithReference(start, end int, ref composerReference) bool {
+	if ref.ID == "" || ref.Source == "" || ref.ClipboardText == "" {
+		return false
+	}
+	doc := a.composerDraftDocument()
+	runes := []rune(doc.Text().String())
+	if start < 0 || end < start || end > len(runes) {
+		return false
+	}
+	insertSpace := end == len(runes) || runes[end] != ' '
+	replacement := richtext.NewText("").Append(string(richtext.ObjectReplacement), a.composerReferenceAttributes(ref))
+	caret := start + 1
+	if insertSpace {
+		replacement = replacement.Append(" ", richtext.Attributes{})
+		caret++
+	}
+	doc.Edit(func(e *richtext.Edit) {
+		e.Replace(start, end, replacement)
+		e.Select(caret, caret)
+	})
+	a.syncComposerDraftFromDocument()
+	return true
+}
+
+// insertComposerCommandChip inserts a claimed command chip followed by the
+// claim token's own separator (editor/runtime.ts:334-342 inserts claim.token's
+// suffix), keeping one existing separator when the draft already has it.
+func (a *desktop) insertComposerCommandChip(start, end int, ref composerReference, separator string) bool {
+	if ref.ID == "" || ref.Source == "" || ref.ClipboardText == "" {
+		return false
+	}
+	if separator == "" {
+		separator = " "
+	}
+	doc := a.composerDraftDocument()
+	runes := []rune(doc.Text().String())
+	if start < 0 || end < start || end > len(runes) {
+		return false
+	}
+	separatorRunes := []rune(separator)
+	insertSeparator := end+len(separatorRunes) > len(runes) ||
+		string(runes[end:end+len(separatorRunes)]) != separator
+	replacement := richtext.NewText("").Append(string(richtext.ObjectReplacement), a.composerReferenceAttributes(ref))
+	caret := start + 1
+	if insertSeparator {
+		replacement = replacement.Append(separator, richtext.Attributes{})
+		caret += len(separatorRunes)
+	}
+	doc.Edit(func(e *richtext.Edit) {
+		e.Replace(start, end, replacement)
+		e.Select(caret, caret)
+	})
+	a.syncComposerDraftFromDocument()
+	return true
 }
 
 // Desktop paste/drop preserves selected text and inserts after the selection,
@@ -235,7 +393,9 @@ func composerDraftPlainText(text richtext.Text) string {
 			if ref, ok := attachmentReference(run.Attributes.Attachment); ok && run.Text == string(richtext.ObjectReplacement) {
 				// A pick inserts the trailing space itself, as every menu row
 				// settles its token; the plain view must not add a second one.
-				if ref.Kind == composerReferenceFile || ref.Kind == composerReferenceFolder {
+				if ref.Source != "" {
+					out.WriteString(ref.ClipboardText)
+				} else if ref.Kind == composerReferenceFile || ref.Kind == composerReferenceFolder {
 					out.WriteString(composerReferenceMention(ref))
 				} else {
 					out.WriteString("@" + ref.Title)

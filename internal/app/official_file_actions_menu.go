@@ -20,6 +20,9 @@ type fileActionState struct {
 	menuRefreshCancel   context.CancelFunc
 	associationAnswers  map[string]fileAssociationAnswer
 	associationRevision uint64
+	originals           *fileOriginalOperations
+	sourcePolicy        fileSourcePolicy
+	saveDialog          func(mygo.SaveDialogOptions) (string, error)
 }
 
 type fileActionSavedNotice struct {
@@ -64,6 +67,9 @@ func (a *desktop) fileMenuCanRevealDirectory() bool {
 
 // fileMenuItems composes the official open-in-app, original-byte and reference contributions.
 func (a *desktop) fileMenuItems(c *ui.Context, source fileActionSource, available bool) []fileActionItem {
+	if fileActionHasOriginal(source) {
+		return a.fileActionItems(c, source, available)
+	}
 	if source.DirectoryTarget {
 		return []fileActionItem{
 			{ID: "reveal", Label: a.fileMenuRevealLabel(c), IconKey: "folder-open-regular", Disabled: !a.fileMenuCanRevealDirectory()},
@@ -98,7 +104,7 @@ func (a *desktop) fileMenuItems(c *ui.Context, source fileActionSource, availabl
 		{ID: "copyPath", Label: fileMenuText(c, "复制文件路径"), IconKey: "copy-outline-regular", Disabled: source.Path == ""},
 	}
 	items = append(items, a.fileActionItems(c, source, available)...)
-	items = append(items, fileActionItem{ID: "addToChat", Label: fileReferenceMenuText(c, "添加到对话"), IconKey: "plus-outline-regular", SeparatorBefore: true, Disabled: !a.fileMenuCanReference(source)})
+	items = append(items, fileActionItem{ID: "addToChat", Label: fileReferenceMenuText(c, "添加到对话"), IconKey: "plus-outline-regular", SeparatorBefore: true, Disabled: !available || !a.fileMenuCanReference(source)})
 	return items
 }
 
@@ -142,26 +148,7 @@ func (a *desktop) fileHeaderDirectoryApplications() *fileHeaderDirectoryApps {
 	if state.ready || state.pending || a.window == nil {
 		return state
 	}
-	a.ensureBridge()
-	state.pending = true
-	opener, win := a.bridge.OpenIn, a.window
-	go func() {
-		apps, err := opener.List(a.appContext())
-		win.Update(func() {
-			state.pending, state.ready = false, true
-			if err == nil {
-				state.apps = apps
-			}
-			if source := state.openAfterLoad; source != nil {
-				state.openAfterLoad = nil
-				if err != nil {
-					a.notice = officialTextForLocale("打开失败，请重试")
-				} else if app, ok := state.preferred(a.settings.openInAppChoice); ok {
-					a.fileLaunchDirectory(*source, app, state, officialTextForLocale("打开失败，请重试"), false)
-				}
-			}
-		})
-	}()
+	a.loadDirectoryApplications(state)
 	return state
 }
 
@@ -205,7 +192,11 @@ func (a *desktop) fileHeaderLaunchDirectory(c *ui.Context, source fileActionSour
 
 func (a *desktop) fileLaunchDirectory(source fileActionSource, app openApp, state *fileHeaderDirectoryApps, failureLabel string, remember bool) {
 	path, available := a.fileActionPath(source)
-	if !available || state.busy {
+	if state.busy {
+		return
+	}
+	if !available {
+		a.notice = failureLabel
 		return
 	}
 	state.busy = true
@@ -313,7 +304,8 @@ func (a *desktop) runFileMenuAction(c *ui.Context, source fileActionSource, id s
 	case "sidebar", "float":
 		a.fileMenuOpenResource(c, source, id == "float")
 	case "addToChat":
-		if !a.fileMenuCanReference(source) {
+		_, available := a.fileActionPath(source)
+		if !available || !a.fileMenuCanReference(source) {
 			a.notice = fileReferenceMenuText(c, "无法添加文件，请返回对话后重试")
 			return true
 		}

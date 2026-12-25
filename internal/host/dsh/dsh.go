@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,7 +30,8 @@ import (
 	"unicode"
 )
 
-//go:embed administration.mjs bridge.mjs native_account_notices.mjs native_actions.mjs native_actions_creation.mjs native_actions_creation_guides.mjs native_actions_generated.mjs native_connectors.mjs native_connectors_cli.mjs native_connectors_cli_executor.mjs native_connectors_cli_runtime.mjs native_connectors_mcp.mjs native_connectors_mcp_locales.mjs native_mcp.mjs native_mcp_client.mjs native_mcp_manager.mjs native_mcp_runtime.mjs native_platform.mjs native_profile.mjs native_remotion.mjs native_remotion_vendor.json native_services.mjs native_status.mjs presentation.mjs session_markdown.mjs session_operations.mjs terminal_stream.mjs
+//go:embed administration.mjs bridge.mjs bridge_binary.mjs bridge_output.mjs native_account_notices.mjs native_actions.mjs native_actions_creation.mjs native_actions_creation_guides.mjs native_actions_generated.mjs native_boot_cache.mjs native_draft.mjs native_compat.mjs native_connectors.mjs native_connectors_cli.mjs native_connectors_cli_executor.mjs native_connectors_cli_runtime.mjs native_connectors_mcp.mjs native_connectors_mcp_locales.mjs native_liveshare_auth.mjs native_liveshare_viewer.mjs native_mcp.mjs native_mcp_client.mjs native_mcp_manager.mjs native_mcp_runtime.mjs native_optional_transport.mjs native_platform.mjs native_profile.mjs native_profile_hosts.mjs native_services.mjs native_status.mjs presentation.mjs remote_arguments.mjs session_markdown.mjs session_operations.mjs terminal_stream.mjs
+//go:embed pocket_mix.mjs
 var bridgeSources embed.FS
 
 // bridgeSourceNames is every adapter module staged into the project adapter
@@ -37,28 +39,37 @@ var bridgeSources embed.FS
 var bridgeSourceNames = []string{
 	"administration.mjs",
 	"bridge.mjs",
+	"bridge_binary.mjs",
+	"bridge_output.mjs",
 	"native_account_notices.mjs",
 	"native_actions.mjs",
 	"native_actions_creation.mjs",
 	"native_actions_creation_guides.mjs",
 	"native_actions_generated.mjs",
+	"native_boot_cache.mjs",
+	"native_draft.mjs",
+	"native_compat.mjs",
 	"native_connectors.mjs",
 	"native_connectors_cli.mjs",
 	"native_connectors_cli_executor.mjs",
 	"native_connectors_cli_runtime.mjs",
 	"native_connectors_mcp.mjs",
 	"native_connectors_mcp_locales.mjs",
+	"native_liveshare_auth.mjs",
+	"native_liveshare_viewer.mjs",
 	"native_mcp.mjs",
 	"native_mcp_client.mjs",
 	"native_mcp_manager.mjs",
 	"native_mcp_runtime.mjs",
+	"native_optional_transport.mjs",
 	"native_platform.mjs",
 	"native_profile.mjs",
-	"native_remotion.mjs",
-	"native_remotion_vendor.json",
+	"native_profile_hosts.mjs",
 	"native_services.mjs",
 	"native_status.mjs",
+	"pocket_mix.mjs",
 	"presentation.mjs",
+	"remote_arguments.mjs",
 	"session_markdown.mjs",
 	"session_operations.mjs",
 	"terminal_stream.mjs",
@@ -82,6 +93,9 @@ type Config struct {
 	// Administration selects the configuration, plugins, and account runtime.
 	// StateDir and ManagementStateDir identify the same managed home in this mode.
 	Administration bool
+	// Unified serves desktop management requests on the workspace Host while
+	// keeping the managed profile and credentials in ManagementStateDir.
+	Unified bool
 	// AgentsDir is the isolated DSH_AGENTS_HOME. Defaults below StateDir.
 	AgentsDir string
 	// WorkingDirectory is the default project cwd for new sessions.
@@ -103,6 +117,9 @@ type Config struct {
 	EventBuffer int
 	// MaxMessageBytes bounds a JSON-line protocol message; defaults to 16 MiB.
 	MaxMessageBytes int
+	// OnStartup receives each startup phase the bridge reports. It may run on
+	// the reader goroutine; phases arrive in the order the bridge sent them.
+	OnStartup func(StartupProgress)
 }
 
 // Session is a DSH conversation scoped to a project directory.
@@ -122,9 +139,18 @@ type Session struct {
 	// Sessions and how many of those children had a running Agent when the list
 	// was taken. The sidebar badge shows the running count, matching the
 	// official Rows.tsx runningSubagentCount.
-	SubagentCount        int       `json:"subagentCount,omitempty"`
-	RunningSubagentCount int       `json:"runningSubagentCount,omitempty"`
-	Messages             []Message `json:"messages,omitempty"`
+	SubagentCount        int `json:"subagentCount,omitempty"`
+	RunningSubagentCount int `json:"runningSubagentCount,omitempty"`
+	// ReadOnly marks a history the shell decoded itself because the installed
+	// kernel refused the log. The conversation cannot continue.
+	ReadOnly bool      `json:"readOnly,omitempty"`
+	Messages []Message `json:"messages,omitempty"`
+	// HistoryBefore is the exclusive cursor for the next older page, or
+	// zero when Messages already reaches the beginning of the log.
+	HistoryBefore int64 `json:"historyBefore,omitempty"`
+	// InheritedEventCount is the runtime's exact copied fork prefix length.
+	// Events with seq below it cannot offer action cards or decisions.
+	InheritedEventCount int64 `json:"inheritedEventCount,omitempty"`
 }
 
 // Message is a restored user-facing history item.
@@ -313,8 +339,10 @@ type ChangesHunk struct {
 // Event is a session-scoped live update. Raw retains the official DSH event
 // envelope for consumers that need fields beyond this adapter's first slice.
 type Event struct {
-	SessionID string          `json:"sessionId,omitempty"`
-	Type      string          `json:"type"`
+	SessionID string `json:"sessionId,omitempty"`
+	Type      string `json:"type"`
+	// WindowID is set only on native, non-journaled CUA preview events.
+	WindowID  string          `json:"windowId,omitempty"`
 	Seq       *int64          `json:"seq,omitempty"`
 	Time      int64           `json:"time,omitempty"`
 	Role      string          `json:"role,omitempty"`
@@ -389,6 +417,7 @@ type command struct {
 	Op                 string          `json:"op"`
 	CWD                string          `json:"cwd,omitempty"`
 	AgentPreset        string          `json:"agentPreset,omitempty"`
+	WarmDraft          bool            `json:"warmDraft,omitempty"`
 	SessionID          string          `json:"sessionId,omitempty"`
 	ParentSessionID    string          `json:"parentSessionId,omitempty"`
 	Prompt             string          `json:"prompt,omitempty"`
@@ -404,6 +433,7 @@ type command struct {
 	Data               string          `json:"data,omitempty"`
 	Cols               int             `json:"cols,omitempty"`
 	Rows               int             `json:"rows,omitempty"`
+	Title              string          `json:"title,omitempty"`
 	Answer             json.RawMessage `json:"answer,omitempty"`
 	Outcome            string          `json:"outcome,omitempty"`
 	Service            string          `json:"service,omitempty"`
@@ -425,52 +455,77 @@ type command struct {
 	IncludeDescendants bool            `json:"includeDescendants,omitempty"`
 }
 
-// AttachmentRef is one staged file receipt a prompt carries, as the official
-// Session prompt content does (`{type:"file", receiptId}`,
-// ui-conversation/src/client/service.ts:276-283).
+// AttachmentRef is one prompt attachment: a staged ordinary-session file
+// receipt, or an encoded inline image for a child continuation
+// (ui-conversation/src/client/service.ts:257-277).
 type AttachmentRef struct {
 	Type      string `json:"type"`
-	ReceiptID string `json:"receiptId"`
+	ReceiptID string `json:"receiptId,omitempty"`
+	MediaType string `json:"mediaType,omitempty"`
+	Data      string `json:"data,omitempty"`
+	Name      string `json:"name,omitempty"`
 }
 
 type response struct {
-	Kind  string          `json:"kind"`
-	ID    string          `json:"id"`
-	OK    bool            `json:"ok"`
-	Value json.RawMessage `json:"value,omitempty"`
-	Error *RuntimeError   `json:"error,omitempty"`
-	Event json.RawMessage `json:"event,omitempty"`
-	Frame json.RawMessage `json:"frame,omitempty"`
-	Done  bool            `json:"done,omitempty"`
+	Kind      string                     `json:"kind"`
+	ID        string                     `json:"id"`
+	OK        bool                       `json:"ok"`
+	Value     json.RawMessage            `json:"value,omitempty"`
+	Binary    []bridgeBinaryReference    `json:"binary,omitempty"`
+	Undefined []bridgeUndefinedReference `json:"undefined,omitempty"`
+	Error     *RuntimeError              `json:"error,omitempty"`
+	Event     json.RawMessage            `json:"event,omitempty"`
+	Frame     json.RawMessage            `json:"frame,omitempty"`
+	Done      bool                       `json:"done,omitempty"`
+
+	// Phase names the startup step in a kind:"startup" line.
+	Phase string `json:"phase,omitempty"`
+	// Optional measurements must never make a valid ready handshake fail.
+	StartupMs json.RawMessage `json:"startupMs,omitempty"`
 
 	ModuleRelease *ModuleRelease `json:"moduleRelease,omitempty"`
+	// ClientModules lists the package ids whose client halves are active in
+	// this Host, from the official clientModules graph at ready.
+	ClientModules          []string `json:"clientModules,omitempty"`
+	PluginManagerAvailable bool     `json:"pluginManagerAvailable,omitempty"`
 }
 
 // Client owns one DSH Cordis process, its exact session operations, and events.
 type Client struct {
-	moduleRelease      *ModuleRelease
-	proxyRedactions    *strings.Replacer
-	cmd                *exec.Cmd
-	stdin              io.WriteCloser
-	stdout             io.ReadCloser
-	stderr             io.ReadCloser
-	events             chan Event
-	eventMu            sync.Mutex
-	eventQ             []Event
-	eventWake          chan struct{}
-	done               chan struct{}
-	closed             atomic.Bool
-	seq                atomic.Uint64
-	writeMu            sync.Mutex
-	pendingMu          sync.Mutex
-	pending            map[string]chan response
-	streamsMu          sync.Mutex
-	streams            map[string]*TerminalStream
-	sessionsMu         sync.Mutex
-	sessionConnections map[string]*SessionConnection
-	closeOnce          sync.Once
-	closeErr           error
-	maxLine            int
+	unified                bool
+	pluginManagerAvailable bool
+	moduleRelease          *ModuleRelease
+	moduleMu               sync.RWMutex
+	clientModules          map[string]struct{}
+	proxyRedactions        *strings.Replacer
+	cmd                    *exec.Cmd
+	stdin                  io.WriteCloser
+	stdout                 io.ReadCloser
+	stderr                 io.ReadCloser
+	events                 chan Event
+	eventMu                sync.Mutex
+	eventQ                 []Event
+	eventWake              chan struct{}
+	done                   chan struct{}
+	closed                 atomic.Bool
+	seq                    atomic.Uint64
+	writeMu                sync.Mutex
+	pendingMu              sync.Mutex
+	pending                map[string]chan response
+	transportErr           error // guarded by pendingMu; first reader/process failure wins
+	streamsMu              sync.Mutex
+	streams                map[string]*TerminalStream
+	sessionsMu             sync.Mutex
+	sessionConnections     map[string]*SessionConnection
+	closeOnce              sync.Once
+	closeErr               error
+	maxLine                int
+	// startup tracks the latest boot phase so a timeout names where the runtime
+	// stopped instead of only the context error.
+	startup *startupRecorder
+	// stderrDone closes when the stderr reader reached EOF, so a failure error
+	// can include the tail the child wrote just before it died.
+	stderrDone chan struct{}
 	// stderrTail keeps the bridge's last diagnostics so a failed handshake names
 	// the cause instead of only "EOF".
 	stderrMu   sync.Mutex
@@ -482,6 +537,10 @@ type Client struct {
 func New(ctx context.Context, cfg Config) (*Client, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	started := time.Now()
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	cfg, err := normalizeConfig(cfg)
 	if err != nil {
@@ -498,6 +557,10 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 	// create it without a console instead.
 	cmd.SysProcAttr = hiddenChildProcess()
 	if err := prepareBridge(cfg); err != nil {
+		return nil, err
+	}
+	// A caller that is already cancelled must not spawn a process only to kill it.
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	cmd.Env = childEnvironment(cfg)
@@ -521,12 +584,17 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 	}
 
 	c := &Client{
+		unified:         cfg.Unified,
 		proxyRedactions: newProxyRedactions(cfg.ProxyURL),
 		cmd:             cmd, stdin: stdin, stdout: stdout, stderr: stderr,
 		events: make(chan Event, cfg.EventBuffer), eventWake: make(chan struct{}, 1),
 		done: make(chan struct{}), pending: make(map[string]chan response),
 		streams: make(map[string]*TerminalStream), maxLine: cfg.MaxMessageBytes,
+		startup: newStartupRecorder(cfg, started), stderrDone: make(chan struct{}),
 	}
+	// The first summary lands once state preparation succeeded, so a crash after
+	// this point names the phase it reached.
+	c.startup.persist(false, "")
 	go c.dispatchEvents()
 	ready := make(chan error, 1)
 	go c.readStdout(ready)
@@ -536,13 +604,27 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 	case err := <-ready:
 		if err != nil {
 			_ = c.terminate()
-			return nil, err
+			c.awaitExit()
+			c.awaitStderr()
+			c.startup.finish(err)
+			return nil, c.startupError(err)
 		}
+		c.startup.finish(nil)
 	case <-ctx.Done():
 		_ = c.terminate()
-		return nil, ctx.Err()
+		c.awaitExit()
+		c.awaitStderr()
+		cause := ctx.Err()
+		c.startup.finish(cause)
+		return nil, c.startupError(cause)
 	case <-c.done:
-		return nil, c.startupFailure()
+		cause := c.startupFailure()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			cause = ctxErr
+		}
+		c.awaitStderr()
+		c.startup.finish(cause)
+		return nil, c.startupError(cause)
 	}
 	return c, nil
 }
@@ -574,13 +656,14 @@ func prepareBridge(cfg Config) error {
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
-			return fmt.Errorf("dsh: materialize %s: %w", name, err)
+		// Compare bytes, not timestamps: a changed adapter must still be
+		// repaired on launch even when its size and mtime are unchanged.
+		path := filepath.Join(dir, name)
+		if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, data) {
+			continue
 		}
-	}
-	if cfg.Administration {
-		if _, err := stageRemotionRuntime(dir); err != nil {
-			return fmt.Errorf("dsh: stage embedded Remotion runtime: %w", err)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			return fmt.Errorf("dsh: materialize %s: %w", name, err)
 		}
 	}
 	return nil
@@ -588,6 +671,15 @@ func prepareBridge(cfg Config) error {
 
 func ensureIsolatedState(stateDir, agentsDir string) error {
 	return ensureState(stateDir, agentsDir, false)
+}
+
+// EnsureIsolatedHome prepares a home under MyGo's ownership: the marker file,
+// the internal directories and the agents directory. A caller that wants to put
+// sessions in a home before the Host that reads it starts uses this instead of
+// creating the directory itself, which would make the home unmarked and the
+// Host refuse to start on it.
+func EnsureIsolatedHome(stateDir string) error {
+	return ensureIsolatedState(stateDir, filepath.Join(stateDir, "agents"))
 }
 
 func ensureManagedAdminState(stateDir, agentsDir string) error {
@@ -689,6 +781,36 @@ func onlyHostPreferenceFiles(stateDir string) bool {
 	return true
 }
 
+// Primary runtimes are executable payloads. Never discover one from a
+// project's working directory, PATH or a different application's user data.
+// An explicit empty override opts out, including when the app ships one.
+func primaryRuntimeSource(runtimeRoot, exe string) string {
+	if override, ok := os.LookupEnv("DSH_PRIMARY_RUNTIME"); ok {
+		if filepath.IsAbs(override) {
+			return filepath.Clean(override)
+		}
+		return ""
+	}
+	roots := []string{runtimeRoot}
+	if filepath.IsAbs(exe) {
+		dir := filepath.Dir(exe)
+		roots = append(roots, filepath.Join(dir, "runtime"), filepath.Join(dir, "resources", "runtime"))
+		if runtime.GOOS == "darwin" {
+			roots = append(roots, filepath.Join(dir, "..", "Resources", "runtime"))
+		}
+	}
+	for _, root := range roots {
+		if !filepath.IsAbs(root) {
+			continue
+		}
+		dir := filepath.Join(root, "primary-runtime")
+		if info, err := os.Stat(filepath.Join(dir, "runtime.json")); err == nil && info.Mode().IsRegular() {
+			return dir
+		}
+	}
+	return ""
+}
+
 func childEnvironment(cfg Config) []string {
 	allowedBase := map[string]bool{
 		"PATH": true, "PATHEXT": true, "SYSTEMROOT": true, "WINDIR": true,
@@ -716,10 +838,29 @@ func childEnvironment(cfg Config) []string {
 	values["XDG_CONFIG_HOME"] = filepath.Join(cfg.StateDir, "config")
 	values["XDG_DATA_HOME"] = filepath.Join(cfg.StateDir, "data")
 	values["XDG_CACHE_HOME"] = filepath.Join(cfg.StateDir, "cache")
+	// On Windows the unified desktop Host paid for over 1,300 synchronous
+	// cache writes on first launch with little warm-start benefit. Other Hosts
+	// still share their private cache. Never inherit or delete a user's cache.
+	if runtime.GOOS != "windows" || !cfg.Unified {
+		base := cfg.ManagementStateDir
+		if base == "" {
+			base = cfg.StateDir
+		}
+		compileCache := filepath.Join(base, "cache", "node-compile")
+		if err := os.MkdirAll(compileCache, 0o700); err == nil {
+			values["NODE_COMPILE_CACHE"] = compileCache
+		}
+	}
 	values["DSH_HOME"] = cfg.StateDir
 	values["DSH_AGENTS_HOME"] = cfg.AgentsDir
 	values["DSH_PERMISSION_MODE"] = cfg.PermissionMode
 	values["DSH_RUNTIME_ROOT"] = cfg.RuntimeRoot
+	if cfg.ManagementStateDir != "" {
+		exe, _ := os.Executable()
+		if source := primaryRuntimeSource(cfg.RuntimeRoot, exe); source != "" {
+			values["DSH_PRIMARY_RUNTIME"] = source
+		}
+	}
 	values["DSH_RUNTIME_HOME"] = cfg.StateDir
 	values["DSH_RUNTIME_AGENTS_HOME"] = cfg.AgentsDir
 	values["DSH_RUNTIME_CWD"] = cfg.WorkingDirectory
@@ -728,6 +869,9 @@ func childEnvironment(cfg Config) []string {
 	}
 	if cfg.Administration {
 		values["DSH_RUNTIME_ADMINISTRATION"] = "1"
+	}
+	if cfg.Unified {
+		values["DSH_RUNTIME_UNIFIED"] = "1"
 	}
 	values["DSH_RUNTIME_INHERIT_CREDENTIALS"] = "0"
 	if cfg.InheritProviderCredentials {
@@ -961,6 +1105,31 @@ func redactURLCredentials(value string) string {
 	return value
 }
 
+// InstalledRuntimeRoot returns the directory holding
+// node_modules/@deepseek-ai/dsh for a path a user may name instead: that
+// node_modules directory, or the @deepseek-ai/dsh package itself (what a
+// global `npm install -g` shows). Any other path is returned unchanged.
+func InstalledRuntimeRoot(dir string) string {
+	exists := func(path string) bool {
+		info, err := os.Stat(path)
+		return err == nil && info.Mode().IsRegular()
+	}
+	boot := filepath.Join("lib", "profile-boot.js")
+	if dir == "" || exists(filepath.Join(dir, "node_modules", "@deepseek-ai", "dsh", boot)) {
+		return dir
+	}
+	if strings.EqualFold(filepath.Base(dir), "node_modules") && exists(filepath.Join(dir, "@deepseek-ai", "dsh", boot)) {
+		return filepath.Dir(dir)
+	}
+	scope := filepath.Dir(dir)
+	modules := filepath.Dir(scope)
+	if strings.EqualFold(filepath.Base(dir), "dsh") && strings.EqualFold(filepath.Base(scope), "@deepseek-ai") &&
+		strings.EqualFold(filepath.Base(modules), "node_modules") && exists(filepath.Join(dir, boot)) {
+		return filepath.Dir(modules)
+	}
+	return dir
+}
+
 func normalizeConfig(cfg Config) (Config, error) {
 	cfg, err := normalizeHostRuntimeOptions(cfg)
 	if err != nil {
@@ -973,9 +1142,16 @@ func normalizeConfig(cfg Config) (Config, error) {
 	if err != nil {
 		return cfg, fmt.Errorf("dsh: resolve RuntimeRoot: %w", err)
 	}
-	cfg.RuntimeRoot = filepath.Clean(root)
+	cfg.RuntimeRoot = InstalledRuntimeRoot(filepath.Clean(root))
 	if cfg.NodePath == "" {
 		cfg.NodePath = "node"
+	} else if !filepath.IsAbs(cfg.NodePath) && filepath.Base(cfg.NodePath) != cfg.NodePath {
+		// exec.Command resolves relative executable paths against the child
+		// working directory. Resolve explicit paths now, before cmd.Dir changes.
+		cfg.NodePath, err = filepath.Abs(cfg.NodePath)
+		if err != nil {
+			return cfg, fmt.Errorf("dsh: resolve NodePath: %w", err)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(cfg.RuntimeRoot, "node_modules", "@deepseek-ai", "dsh", "lib", "profile-boot.js")); err != nil {
 		return cfg, fmt.Errorf("dsh: installed runtime not found under %s: %w", cfg.RuntimeRoot, err)
@@ -990,6 +1166,9 @@ func normalizeConfig(cfg Config) (Config, error) {
 	cfg.StateDir, err = filepath.Abs(cfg.StateDir)
 	if err != nil {
 		return cfg, fmt.Errorf("dsh: resolve StateDir: %w", err)
+	}
+	if cfg.Unified && (cfg.Administration || cfg.ManagementStateDir == "") {
+		return cfg, errors.New("dsh: unified mode requires a workspace and a management directory")
 	}
 	if cfg.Administration && cfg.ManagementStateDir == "" {
 		cfg.ManagementStateDir = cfg.StateDir
@@ -1106,6 +1285,61 @@ func (c *Client) SearchSessionsLimit(ctx context.Context, query string, limit in
 	return result, nil
 }
 
+// WorkspaceFilesSearchRequest selects what the Host's workspaceFiles.search
+// includes for one Session's workspace.
+type WorkspaceFilesSearchRequest struct {
+	Query            string   `json:"query"`
+	ExcludedPaths    []string `json:"excludedPaths"`
+	IncludeHidden    bool     `json:"includeHidden"`
+	RespectGitignore bool     `json:"respectGitignore"`
+}
+
+// WorkspaceFilesSearchMatch is one Host-matched workspace-relative entry.
+type WorkspaceFilesSearchMatch struct {
+	Path string `json:"path"`
+	Kind string `json:"type"`
+}
+
+// WorkspaceFilesSearchResult is the bounded result of one Host Files search.
+type WorkspaceFilesSearchResult struct {
+	Matches    []WorkspaceFilesSearchMatch `json:"matches"`
+	Truncated  bool                        `json:"truncated,omitempty"`
+	Incomplete bool                        `json:"incomplete,omitempty"`
+}
+
+type workspaceFilesSearchWireRequest struct {
+	SessionID string `json:"sessionId"`
+	WorkspaceFilesSearchRequest
+}
+
+// SearchWorkspaceFiles delegates the Files search to the Host's
+// workspaceFiles.search. The Session scopes the workspace; ripgrep owns ignore
+// semantics (including nested/parent .gitignore, .git/info/exclude, global Git
+// excludes, .ignore, and the repository gate) on the Host.
+func (c *Client) SearchWorkspaceFiles(ctx context.Context, sessionID string, request WorkspaceFilesSearchRequest) (WorkspaceFilesSearchResult, error) {
+	if sessionID == "" {
+		return WorkspaceFilesSearchResult{}, &RequestError{Code: "native/bad-request", Message: "session id is required"}
+	}
+	if strings.TrimSpace(request.Query) == "" {
+		return WorkspaceFilesSearchResult{}, &RequestError{Code: "native/bad-request", Message: "search query is required"}
+	}
+	if request.ExcludedPaths == nil {
+		request.ExcludedPaths = []string{}
+	}
+	value, err := c.Call(ctx, "workspaceFiles", "search", workspaceFilesSearchWireRequest{
+		SessionID:                   sessionID,
+		WorkspaceFilesSearchRequest: request,
+	})
+	if err != nil {
+		return WorkspaceFilesSearchResult{}, err
+	}
+	var result WorkspaceFilesSearchResult
+	if err := json.Unmarshal(value, &result); err != nil {
+		return WorkspaceFilesSearchResult{}, fmt.Errorf("dsh: decode workspace Files search: %w", err)
+	}
+	return result, nil
+}
+
 // ListCommands lists the effective Host slash-command catalog for one session
 // (`commands/list`, packages/interaction/commands/lib/typert.remote-client.js:
 // 137-174). The Host resolves the Agent from the session id, so the catalog is
@@ -1120,15 +1354,21 @@ func (c *Client) ListCommands(ctx context.Context, sessionID string) ([]CommandD
 }
 
 // ExecuteCommand parses and runs one complete slash-command line against the
-// session's Agent without sending it to the model (`commands/execute`). A nil
-// execution means the line did not parse or named no command; a handler error
-// is a normal execution whose Result.Kind is "error".
-func (c *Client) ExecuteCommand(ctx context.Context, sessionID, line string) (*CommandExecution, error) {
+// session's Agent without sending it to the model (`commands/execute`). The
+// attachments are the composer's staged receipts in intake order, the same
+// CommandSubmitAttachment values a prompt carries (commands/index.ts:360-403);
+// a nil slice sends the empty list. A nil execution means the line did not
+// parse or named no command; a handler error is a normal execution whose
+// Result.Kind is "error".
+func (c *Client) ExecuteCommand(ctx context.Context, sessionID, line string, attachments []AttachmentRef) (*CommandExecution, error) {
 	if sessionID == "" || line == "" {
 		return nil, &RequestError{Code: "native/bad-request", Message: "session id and line are required"}
 	}
+	if attachments == nil {
+		attachments = []AttachmentRef{}
+	}
 	var execution *CommandExecution
-	err := c.call(ctx, command{Op: "call", Service: "commands", Method: "execute", Args: []any{sessionID, line, []any{}}}, &execution)
+	err := c.call(ctx, command{Op: "call", Service: "commands", Method: "execute", Args: []any{sessionID, line, attachments}}, &execution)
 	return execution, err
 }
 
@@ -1295,13 +1535,56 @@ func (c *Client) Open(ctx context.Context, cwd, id string) (Session, error) {
 	return session, err
 }
 
-// OpenSubagent reads a continuable child's history without activating it and
-// follows it under the official direct-parent address. Subsequent sends and
-// interrupts on childID use that same validated address for this client.
-func (c *Client) OpenSubagent(ctx context.Context, parentID, childID, cwd string) (Session, error) {
+// OpenWindow restores the newest page and attaches the live feed at the
+// same cursor. Open keeps its complete-history contract for other consumers.
+func (c *Client) OpenWindow(ctx context.Context, cwd, id, parent, mode string) (Session, error) {
+	request := command{Op: "open", CWD: cwd, SessionID: id, MaxMessages: 24}
+	if parent != "" {
+		request.Op, request.ParentSessionID, request.Mode = "open-subagent", parent, mode
+	}
 	var session Session
-	err := c.call(ctx, command{Op: "open-subagent", CWD: cwd, SessionID: childID, ParentSessionID: parentID}, &session)
+	err := c.call(ctx, request, &session)
 	return session, err
+}
+
+// OpenSubagent opens a continuable child under its direct-parent address.
+func (c *Client) OpenSubagent(ctx context.Context, parentID, childID, cwd string) (Session, error) {
+	return c.OpenSubagentAddress(ctx, parentID, childID, "continuable", cwd)
+}
+
+// OpenSubagentAddress reads and follows a child without activating it or its
+// parent. The Host validates parentID and mode against the child's durable
+// descriptor. mode must be one-shot, continuable or unknown; external entries
+// have no local Session. Subsequent child operations use the validated address.
+func (c *Client) OpenSubagentAddress(ctx context.Context, parentID, childID, mode, cwd string) (Session, error) {
+	if parentID == "" || childID == "" || parentID == childID {
+		return Session{}, &RequestError{Code: "native/bad-request", Message: "distinct parent and child session ids are required"}
+	}
+	switch mode {
+	case "one-shot", "continuable", "unknown":
+	default:
+		return Session{}, &RequestError{Code: "native/bad-request", Message: "subagent mode must be one-shot, continuable or unknown"}
+	}
+	var session Session
+	err := c.call(ctx, command{Op: "open-subagent", CWD: cwd, SessionID: childID, ParentSessionID: parentID, Mode: mode}, &session)
+	return session, err
+}
+
+// RenameSession writes a Session's real title through the Host's session
+// controller, the call the official Session menu makes
+// (packages/api/session-controller/src/client/sessions/manager.ts:565-566).
+// The returned title is the Host's accepted one after any normalization.
+func (c *Client) RenameSession(ctx context.Context, sessionID, title string) (string, error) {
+	if sessionID == "" || strings.TrimSpace(title) == "" {
+		return "", &RequestError{Code: "native/bad-request", Message: "session id and title are required"}
+	}
+	var result struct {
+		Title string `json:"title"`
+	}
+	if err := c.call(ctx, command{Op: "session-rename", SessionID: sessionID, Title: strings.TrimSpace(title)}, &result); err != nil {
+		return "", err
+	}
+	return result.Title, nil
 }
 
 // ForkSession forks sessionID at its latest completed turn and returns the new
@@ -1381,9 +1664,6 @@ func (c *Client) SendWithMode(ctx context.Context, id, prompt, mode string) erro
 // official Session prompt content that carries `{type:"file", receiptId}`
 // parts beside the text (ui-conversation/src/client/service.ts:276-312).
 func (c *Client) SendWithAttachments(ctx context.Context, id, prompt, mode string, receipts []string) error {
-	if mode != "queue" && mode != "steer" {
-		return &RequestError{Code: "native/bad-request", Message: fmt.Sprintf("invalid prompt mode %q; use queue or steer", mode)}
-	}
 	attachments := make([]AttachmentRef, 0, len(receipts))
 	for _, receipt := range receipts {
 		if receipt == "" {
@@ -1391,7 +1671,40 @@ func (c *Client) SendWithAttachments(ctx context.Context, id, prompt, mode strin
 		}
 		attachments = append(attachments, AttachmentRef{Type: "file", ReceiptID: receipt})
 	}
-	return c.call(ctx, command{Op: "send", SessionID: id, Prompt: prompt, PromptID: randomID(), Mode: mode, Attachments: attachments}, nil)
+	return c.SendWithPromptAttachments(ctx, id, prompt, mode, attachments)
+}
+
+// SendWithPromptAttachments uses the foreground send path for staged file
+// receipts and encoded inline images. The shared bridge prompt dispatcher owns
+// child admission and the local IANA/UTC clientTimeZone for both Session kinds.
+func (c *Client) SendWithPromptAttachments(ctx context.Context, id, prompt, mode string, attachments []AttachmentRef) error {
+	return c.SendPromptWithID(ctx, id, prompt, mode, attachments, "")
+}
+
+// SendPromptWithID carries the local submission identity through the inbox
+// and user/message source.rpcId. Callers without a local echo get a fresh ID.
+func (c *Client) SendPromptWithID(ctx context.Context, id, prompt, mode string, attachments []AttachmentRef, promptID string) error {
+	if mode != "queue" && mode != "steer" {
+		return &RequestError{Code: "native/bad-request", Message: fmt.Sprintf("invalid prompt mode %q; use queue or steer", mode)}
+	}
+	for _, attachment := range attachments {
+		switch attachment.Type {
+		case "file":
+			if attachment.ReceiptID == "" || attachment.MediaType != "" || attachment.Data != "" || attachment.Name != "" {
+				return &RequestError{Code: "native/bad-request", Message: "a file prompt attachment requires only a receiptId"}
+			}
+		case "image":
+			if attachment.MediaType == "" || attachment.Data == "" || attachment.ReceiptID != "" {
+				return &RequestError{Code: "native/bad-request", Message: "an inline image requires mediaType and base64 data"}
+			}
+		default:
+			return &RequestError{Code: "native/bad-request", Message: fmt.Sprintf("unsupported prompt attachment type %q", attachment.Type)}
+		}
+	}
+	if promptID == "" {
+		promptID = randomID()
+	}
+	return c.call(ctx, command{Op: "send", SessionID: id, Prompt: prompt, PromptID: promptID, Mode: mode, Attachments: attachments}, nil)
 }
 
 // UpdateQueue mutates one pending inbox item with the official QueueAction:
@@ -1554,6 +1867,28 @@ func (c *Client) AnswerQuestion(ctx context.Context, sessionID, callID string, a
 	return c.call(ctx, command{Op: "answer-question", SessionID: sessionID, CallID: callID, Answer: payload}, nil)
 }
 
+// DismissQuestion closes a question using the Host waterfall's dismissal semantics.
+// It returns true when a keyed request was hidden; false means an unkeyed
+// waterfall was cancelled and ended.
+func (c *Client) DismissQuestion(ctx context.Context, sessionID, callID string) (hidden bool, err error) {
+	var result struct {
+		Accepted  bool   `json:"accepted"`
+		Dismissal string `json:"dismissal"`
+	}
+	if err := c.call(ctx, command{Op: "dismiss-question", SessionID: sessionID, CallID: callID}, &result); err != nil {
+		return false, err
+	}
+	if !result.Accepted || (result.Dismissal != "hide" && result.Dismissal != "cancel") {
+		return false, fmt.Errorf("dsh: Host did not accept question dismissal")
+	}
+	return result.Dismissal == "hide", nil
+}
+
+// HoldQuestion asks the Host to stop a blocking approval's rejection timer.
+func (c *Client) HoldQuestion(ctx context.Context, sessionID, callID string) error {
+	return c.call(ctx, command{Op: "hold-question", SessionID: sessionID, CallID: callID}, nil)
+}
+
 // TimeoutQuestion ends one timed question's foreground wait at the Client's
 // countdown: the call stays answerable through the continued path.
 func (c *Client) TimeoutQuestion(ctx context.Context, sessionID, callID string) error {
@@ -1573,6 +1908,30 @@ func (c *Client) AnswerApproval(ctx context.Context, sessionID, callID, outcome 
 // has the service's value shape, not a transport envelope. Cancelling ctx aborts
 // cancellable Host reads; it does not roll back an already committed change.
 func (c *Client) Call(ctx context.Context, service, method string, args ...any) (json.RawMessage, error) {
+	// A missing card payload is an omitted optional argument in the SDK.
+	// Go also serializes a typed nil map as null, which Typert rejects.
+	if service == "actionCards" && method == "act" && len(args) == 4 {
+		if payload, ok := args[3].(map[string]any); args[3] == nil || (ok && payload == nil) {
+			args = args[:3]
+		}
+	}
+	return c.callJSON(ctx, "call", service, method, args)
+}
+
+// AdminCall selects the management dispatch on a unified desktop Host. A
+// standalone bridge retains its original role and enforces its own restrictions.
+func (c *Client) AdminCall(ctx context.Context, service, method string, args ...any) (json.RawMessage, error) {
+	return c.callJSON(ctx, c.adminOperation(), service, method, args)
+}
+
+func (c *Client) adminOperation() string {
+	if c != nil && c.unified {
+		return "admin-call"
+	}
+	return "call"
+}
+
+func (c *Client) callJSON(ctx context.Context, op, service, method string, args []any) (json.RawMessage, error) {
 	if service == "" || method == "" {
 		return nil, &RequestError{Code: "native/bad-request", Message: "service and method are required"}
 	}
@@ -1580,14 +1939,44 @@ func (c *Client) Call(ctx context.Context, service, method string, args ...any) 
 		return nil, ctx.Err()
 	}
 	var value json.RawMessage
-	if err := c.call(ctx, command{Op: "call", Service: service, Method: method, Args: args}, &value); err != nil {
+	if err := c.call(ctx, command{Op: op, Service: service, Method: method, Args: args}, &value); err != nil {
+		return nil, err
+	}
+	return value, nil
+}
+
+// CallValue has Call's invocation contract and restores binary result fields as
+// []byte and JavaScript undefined as UndefinedValue. Ordinary Call retains its
+// JSON projection: byte fields are base64, root undefined is null, object fields
+// are omitted and undefined array slots are null.
+func (c *Client) CallValue(ctx context.Context, service, method string, args ...any) (any, error) {
+	return c.callValue(ctx, "call", service, method, args)
+}
+
+// AdminCallValue preserves the same binary and undefined results as CallValue.
+func (c *Client) AdminCallValue(ctx context.Context, service, method string, args ...any) (any, error) {
+	return c.callValue(ctx, c.adminOperation(), service, method, args)
+}
+
+func (c *Client) callValue(ctx context.Context, op, service, method string, args []any) (any, error) {
+	if service == "" || method == "" {
+		return nil, &RequestError{Code: "native/bad-request", Message: "service and method are required"}
+	}
+	var value any
+	if err := c.call(ctx, command{Op: op, Service: service, Method: method, Args: args}, &value); err != nil {
 		return nil, err
 	}
 	return value, nil
 }
 
 func (c *Client) call(ctx context.Context, request command, out any) error {
-	if c == nil || c.closed.Load() {
+	if c == nil {
+		return errors.New("dsh: client is closed")
+	}
+	if err := c.transportFailure(); err != nil {
+		return err
+	}
+	if c.closed.Load() {
 		return errors.New("dsh: client is closed")
 	}
 	if ctx == nil {
@@ -1596,6 +1985,9 @@ func (c *Client) call(ctx context.Context, request command, out any) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if c.pending == nil || c.stdin == nil {
+		return errors.New("dsh: client is not connected")
+	}
 	request.CorrelationID = fmt.Sprintf("%d", c.seq.Add(1))
 	payload, err := json.Marshal(request)
 	if err != nil {
@@ -1603,9 +1995,19 @@ func (c *Client) call(ctx context.Context, request command, out any) error {
 	}
 	reply := make(chan response, 1)
 	c.pendingMu.Lock()
+	if c.transportErr != nil {
+		err := c.transportErr
+		c.pendingMu.Unlock()
+		return err
+	}
 	c.pending[request.CorrelationID] = reply
 	c.pendingMu.Unlock()
 	c.writeMu.Lock()
+	if err := c.transportFailure(); err != nil {
+		c.writeMu.Unlock()
+		c.forget(request.CorrelationID)
+		return err
+	}
 	if c.closed.Load() {
 		c.writeMu.Unlock()
 		c.forget(request.CorrelationID)
@@ -1615,10 +2017,16 @@ func (c *Client) call(ctx context.Context, request command, out any) error {
 	c.writeMu.Unlock()
 	if writeErr != nil {
 		c.forget(request.CorrelationID)
+		if err := c.transportFailure(); err != nil {
+			return err
+		}
 		return fmt.Errorf("dsh: write request: %w", writeErr)
 	}
 	select {
-	case result := <-reply:
+	case result, ok := <-reply:
+		if !ok {
+			return c.transportFailure()
+		}
 		if !result.OK {
 			if result.Error == nil {
 				return errors.New("dsh: runtime rejected request")
@@ -1629,6 +2037,17 @@ func (c *Client) call(ctx context.Context, request command, out any) error {
 				Details: c.redactProxyJSON(result.Error.Details),
 			}
 		}
+		_, wantsValue := out.(*any)
+		if len(result.Binary) > 0 || len(result.Undefined) > 0 || wantsValue {
+			decoded, err := decodeBridgeValue(result.Value, result.Binary, result.Undefined...)
+			if err != nil {
+				return fmt.Errorf("dsh: decode binary response: %w", err)
+			}
+			if target, ok := out.(*any); ok {
+				*target = decoded
+				return nil
+			}
+		}
 		if out != nil && len(result.Value) > 0 {
 			if err := json.Unmarshal(result.Value, out); err != nil {
 				return fmt.Errorf("dsh: decode response: %w", err)
@@ -1637,16 +2056,51 @@ func (c *Client) call(ctx context.Context, request command, out any) error {
 		return nil
 	case <-ctx.Done():
 		c.forget(request.CorrelationID)
+		if err := c.transportFailure(); err != nil {
+			return err
+		}
 		// Terminal attachments already own an ordered detach protocol. Only
 		// requests that pass a per-request signal into Host need this frame.
 		switch request.Op {
-		case "call", "session-search", "send", "session-call", "session-attach", "session-connect", "session-page":
+		case "call", "admin-call", "pocket-mix", "session-search", "send", "open", "open-subagent", "session-call", "session-attach", "session-connect", "session-page":
 			c.cancelRequest(request.CorrelationID, ctx)
 		}
 		return ctx.Err()
 	case <-c.done:
 		c.forget(request.CorrelationID)
+		if err := c.transportFailure(); err != nil {
+			return err
+		}
 		return c.startupFailure()
+	}
+}
+
+// transportFailure is separate from process completion: a broken stdout pipe
+// must fail RPCs even while the child is still alive and winding down.
+func (c *Client) transportFailure() error {
+	c.pendingMu.Lock()
+	defer c.pendingMu.Unlock()
+	return c.transportErr
+}
+
+func (c *Client) failTransport(cause error) {
+	c.pendingMu.Lock()
+	if c.transportErr != nil {
+		c.pendingMu.Unlock()
+		return
+	}
+	c.transportErr = cause
+	for id, reply := range c.pending {
+		delete(c.pending, id)
+		close(reply)
+	}
+	c.pendingMu.Unlock()
+	// Closing stdin releases a writer blocked on the failed child's pipe and
+	// tells the bridge to shut down. Do not wait for writeMu or close done here:
+	// only waitProcess owns process completion and the process may still need
+	// to be terminated by Close/startup cleanup.
+	if c.stdin != nil {
+		_ = c.stdin.Close()
 	}
 }
 
@@ -1691,26 +2145,100 @@ func (c *Client) forget(id string) {
 	c.pendingMu.Unlock()
 }
 
+const maxBridgeMultipartBytes = 256 << 20
+
+// bridgeMultipart retains at most one logical message. Sender writes every
+// fragment contiguously, so any interleaving is a protocol failure, not a cache
+// of unfinished messages that could grow without bound.
+type bridgeMultipart struct {
+	id   string
+	next int
+	data []byte
+}
+
+func (m *bridgeMultipart) decode(line []byte) (response, bool, error) {
+	var message response
+	if err := json.Unmarshal(bytes.TrimSpace(line), &message); err != nil {
+		return response{}, false, fmt.Errorf("dsh: invalid bridge output: %w", err)
+	}
+	if message.Kind != "multipart" {
+		if m.id != "" {
+			return response{}, false, errors.New("dsh: multipart interrupted by another bridge message")
+		}
+		return message, true, nil
+	}
+	var part struct {
+		Kind  string  `json:"kind"`
+		ID    string  `json:"id"`
+		Index *int    `json:"index"`
+		Last  *bool   `json:"last"`
+		Data  *string `json:"data"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&part); err != nil {
+		return response{}, false, fmt.Errorf("dsh: invalid multipart frame: %w", err)
+	}
+	if part.ID == "" || part.Index == nil || *part.Index < 0 || part.Last == nil || part.Data == nil {
+		return response{}, false, errors.New("dsh: invalid multipart frame fields")
+	}
+	if m.id == "" {
+		m.id = part.ID
+	}
+	if part.ID != m.id || *part.Index != m.next {
+		return response{}, false, errors.New("dsh: multipart frame out of order or interleaved")
+	}
+	if len(*part.Data) > maxBridgeMultipartBytes-len(m.data) {
+		return response{}, false, fmt.Errorf("dsh: multipart message exceeds %d bytes", maxBridgeMultipartBytes)
+	}
+	m.data = append(m.data, *part.Data...)
+	m.next++
+	if !*part.Last {
+		return response{}, false, nil
+	}
+	if err := json.Unmarshal(m.data, &message); err != nil {
+		return response{}, false, fmt.Errorf("dsh: invalid reassembled bridge output: %w", err)
+	}
+	*m = bridgeMultipart{}
+	if message.Kind == "multipart" {
+		return response{}, false, errors.New("dsh: nested multipart bridge message")
+	}
+	return message, true, nil
+}
+
 func (c *Client) readStdout(ready chan<- error) {
 	reader := bufio.NewReaderSize(c.stdout, 64<<10)
 	announced := false
+	var multipart bridgeMultipart
 	for {
 		line, err := readLineBounded(reader, c.maxLine)
 		if len(line) > 0 {
-			var message response
-			if decodeErr := json.Unmarshal(bytes.TrimSpace(line), &message); decodeErr != nil {
+			message, complete, decodeErr := multipart.decode(line)
+			if decodeErr != nil {
+				c.failTransport(decodeErr)
 				if !announced {
 					announced = true
-					ready <- fmt.Errorf("dsh: invalid bridge output: %w", decodeErr)
+					ready <- decodeErr
 				}
 				return
+			}
+			if !complete {
+				continue
 			}
 			switch message.Kind {
 			case "ready":
 				if !announced {
 					c.moduleRelease = message.ModuleRelease
+					c.pluginManagerAvailable = message.PluginManagerAvailable
+					c.setClientModules(message.ClientModules)
+					c.startup.recordBridgeTimes(message.StartupMs)
 					announced = true
 					ready <- nil
+				}
+			case "startup":
+				// Progress only: a startup line never completes the handshake.
+				if message.Phase != "" && c.startup != nil {
+					c.startup.record(message.Phase)
 				}
 			case "event":
 				var event Event
@@ -1720,6 +2248,9 @@ func (c *Client) readStdout(ready chan<- error) {
 				if decodeErr := json.Unmarshal(message.Event, &event); decodeErr != nil {
 					c.publish(Event{Type: "error", Status: "error", Error: &RuntimeError{Code: "bridge/protocol", Message: decodeErr.Error()}})
 					continue
+				}
+				if event.Type == "client-modules/changed" {
+					c.applyClientModulesEvent(event.Raw)
 				}
 				c.publish(c.redactEventDiagnostics(event))
 			case "session-event":
@@ -1756,14 +2287,21 @@ func (c *Client) readStdout(ready chan<- error) {
 			}
 		}
 		if err != nil {
+			failure := fmt.Errorf("dsh: read bridge stdout: %w", err)
+			if multipart.id != "" {
+				failure = fmt.Errorf("dsh: incomplete multipart bridge message: %w", err)
+			} else if errors.Is(err, io.EOF) {
+				failure = fmt.Errorf("%w: %w", errRuntimeExited, failure)
+			}
 			if !announced {
 				announced = true
-				failure := fmt.Errorf("dsh: runtime exited before ready: %w", err)
+				failure = fmt.Errorf("dsh: runtime exited before ready: %w", err)
 				if tail := c.stderrSummary(); tail != "" {
 					failure = fmt.Errorf("%w (bridge: %s)", failure, tail)
 				}
 				ready <- failure
 			}
+			c.failTransport(failure)
 			return
 		}
 	}
@@ -1790,6 +2328,7 @@ func readLineBounded(reader *bufio.Reader, limit int) ([]byte, error) {
 }
 
 func (c *Client) readStderr() {
+	defer close(c.stderrDone)
 	reader := bufio.NewReaderSize(c.stderr, 16<<10)
 	for {
 		line, err := readLineBounded(reader, 64<<10)
@@ -1860,15 +2399,10 @@ func (c *Client) dispatchEvents() {
 
 func (c *Client) waitProcess() {
 	_ = c.cmd.Wait()
+	c.failTransport(c.startupFailure())
 	c.closed.Store(true)
 	close(c.done)
 	c.failStreams("终端连接已结束")
-	c.pendingMu.Lock()
-	for id, reply := range c.pending {
-		delete(c.pending, id)
-		close(reply)
-	}
-	c.pendingMu.Unlock()
 }
 
 // errRuntimeExited is returned when the runtime process is gone; Close treats
@@ -1887,6 +2421,43 @@ func (c *Client) terminate() error {
 		return nil
 	}
 	return c.cmd.Process.Kill()
+}
+
+// awaitExit waits a bounded time for a killed bridge to exit, so a retry cannot
+// start a second process on the same state directory while the first one is
+// still winding down.
+func (c *Client) awaitExit() {
+	if c == nil {
+		return
+	}
+	select {
+	case <-c.done:
+	case <-time.After(startupExitGrace):
+	}
+}
+
+// awaitStderr waits a bounded time for the stderr reader to finish, so a failure
+// names what the child wrote before it died.
+func (c *Client) awaitStderr() {
+	if c == nil || c.stderrDone == nil {
+		return
+	}
+	select {
+	case <-c.stderrDone:
+	case <-time.After(startupExitGrace):
+	}
+}
+
+// startupError names the phase and elapsed time behind a startup failure and
+// appends the bridge's own stderr tail. The cause stays reachable through
+// errors.Is (notably context.Canceled and context.DeadlineExceeded).
+func (c *Client) startupError(cause error) error {
+	phase, elapsed := c.startup.snapshot()
+	detail := fmt.Sprintf("dsh: startup stopped in phase %s after %s", phase, elapsed.Round(time.Millisecond))
+	if tail := c.stderrSummary(); tail != "" {
+		detail += " (bridge: " + tail + ")"
+	}
+	return fmt.Errorf("%w: %s", cause, detail)
 }
 
 // Close shuts down the Cordis tree and its live session followers. It is safe

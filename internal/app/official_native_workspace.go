@@ -14,7 +14,10 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-const nativeWorkspacePreviewLimit = 256 * 1024
+const (
+	nativeWorkspacePreviewLimit   = 256 * 1024
+	nativeWorkspaceDirectoryLimit = 5000
+)
 
 var (
 	errNativeWorkspacePreviewTooLarge = errors.New("file is too large to preview")
@@ -31,6 +34,7 @@ type nativeWorkspaceState struct {
 // load lazily as the tree expands; the selected file replaces the tree with its
 // preview, as the official narrow pane shows the preview over its navigator.
 type nativeWorkspaceSession struct {
+	filesTab *rightbarTabRecord // nil for the Session's legacy workspace pane
 	id       string
 	open     bool
 	dirs     map[string]*nativeWorkspaceDir
@@ -39,6 +43,7 @@ type nativeWorkspaceSession struct {
 	text     string
 	fileErr  error
 	loading  bool
+	revision uint64 // selected-file reads; invalidated on close or refresh
 	list     ui.ListState
 }
 
@@ -49,9 +54,10 @@ type nativeWorkspaceDir struct {
 }
 
 type nativeWorkspaceContents struct {
-	entries []nativeWorkspaceEntry
-	text    string
-	err     error
+	entries   []nativeWorkspaceEntry
+	truncated bool
+	text      string
+	err       error
 }
 
 type nativeWorkspaceEntry struct {
@@ -70,6 +76,12 @@ func (a *desktop) nativeWorkspaceAvailable() bool {
 	return a.project.Path != "" && a.sessionID != "" && a.panel == ""
 }
 
+// A connected workspace has a draft before DSH gives it a Session. Only the
+// local pane can use that scope. Session commands still need a real ID.
+func (a *desktop) nativeWorkspacePaneAvailable() bool {
+	return a.project.Path != "" && a.panel == "" && (a.sessionID != "" || a.client != nil && !a.connecting && !a.opening)
+}
+
 func (a *desktop) syncNativeWorkspace() {
 	state := &a.nativeWorkspace
 	if state.project != a.project.Path {
@@ -78,34 +90,24 @@ func (a *desktop) syncNativeWorkspace() {
 }
 
 func (a *desktop) toggleNativeWorkspacePane(c *ui.Context) {
-	if !a.nativeWorkspaceAvailable() {
+	if !a.nativeWorkspacePaneAvailable() {
 		return
 	}
 	a.syncNativeWorkspace()
-	state := &a.nativeWorkspace
-	if state.sessions == nil {
-		state.sessions = make(map[string]*nativeWorkspaceSession)
-	}
-	pane := state.sessions[a.sessionID]
-	if pane == nil {
-		pane = &nativeWorkspaceSession{id: a.sessionID}
-		state.sessions[a.sessionID] = pane
-	}
-	// Hydrate the saved layout before applying this direct user gesture.
-	panel := a.rightbarPanel()
-	surface := a.rightbarDockSurface(panel)
-	pane = state.sessions[a.sessionID]
-	pane.open = !pane.open
-	surface.SetExpanded(pane.open)
-	if pane.open {
+	// Hydrate first, then toggle the presentation the user can actually see.
+	// Committing the gesture also retires any older occupant report.
+	panel := a.rightbarPanelOwner()
+	a.rightbarDockSurface(panel)
+	open := !a.rightbarPaneOpen()
+	a.nativeSidebarRightSetExpandedIn(panel, open)
+	if open {
 		// Opening the right panel dismisses the temporary narrow left sidebar
 		// (ui-layout/stores.ts openRightbar). Its wide preference stays intact.
 		if width, _ := c.Size(); width > 0 && width < 1024 {
 			a.narrowExpanded = false
 		}
-		a.showNativeWorkspaceRoot(pane)
+		a.showNativeWorkspaceRoot(a.nativeWorkspace.sessions[panel.session])
 	}
-	a.persistRightbarPanel(panel)
 	c.Invalidate()
 }
 
@@ -167,6 +169,7 @@ func (a *desktop) loadNativeWorkspaceDir(pane *nativeWorkspaceSession, dir strin
 // refreshNativeWorkspace reloads the tree from its root, dropping the expanded
 // children and the preview, as the files page's reload control does.
 func (a *desktop) refreshNativeWorkspace(pane *nativeWorkspaceSession) {
+	pane.revision++
 	pane.dirs = make(map[string]*nativeWorkspaceDir)
 	pane.expanded = map[string]bool{".": true}
 	pane.file, pane.text, pane.fileErr = "", "", nil
@@ -187,11 +190,20 @@ func (a *desktop) toggleNativeWorkspaceDir(c *ui.Context, pane *nativeWorkspaceS
 
 // openNativeWorkspaceFile shows one file's text in place of the tree.
 func (a *desktop) openNativeWorkspaceFile(pane *nativeWorkspaceSession, path string) {
+	pane.revision++
+	revision := pane.revision
 	pane.file, pane.text, pane.fileErr, pane.loading = path, "", nil, true
 	project := a.project.Path
+	current := func() bool { return project == a.project.Path && a.nativeWorkspace.sessions[pane.id] == pane }
+	if tab := pane.filesTab; tab != nil {
+		owner := a.rightbarPanelOwner()
+		// A read follows its retained tab across hosts; it must not settle into
+		// another Files tab or depend on the main window's later selection.
+		current = func() bool { return owner.record(tab.id) == tab && tab.filesPane == pane }
+	}
 	dir, name := filepath.Dir(path), filepath.Base(path)
 	apply := func(contents nativeWorkspaceContents) {
-		if project != a.project.Path || a.nativeWorkspace.sessions[pane.id] != pane || pane.file != path {
+		if pane.revision != revision || !current() || pane.file != path {
 			return
 		}
 		pane.text, pane.fileErr, pane.loading = contents.text, contents.err, false
@@ -210,11 +222,19 @@ func (a *desktop) openNativeWorkspaceFile(pane *nativeWorkspaceSession, path str
 // closeNativeWorkspaceFile returns the pane to the tree, as closing the
 // preview tab does in the official sidebar.
 func (a *desktop) closeNativeWorkspaceFile(c *ui.Context, pane *nativeWorkspaceSession) {
+	pane.revision++
 	pane.file, pane.text, pane.fileErr, pane.loading = "", "", nil, false
 	c.Invalidate()
 }
 
 func readNativeWorkspace(project, dir, file string) nativeWorkspaceContents {
+	return readNativeWorkspaceWithLimit(project, dir, file, nativeWorkspaceDirectoryLimit)
+}
+
+// readNativeWorkspaceWithLimit bounds work by raw directory entries, including
+// entries the explorer omits. One lookahead entry distinguishes a full listing
+// from a truncated one without scanning the rest of a large directory.
+func readNativeWorkspaceWithLimit(project, dir, file string, limit int) nativeWorkspaceContents {
 	root, err := os.OpenRoot(project)
 	if err != nil {
 		return nativeWorkspaceContents{err: err}
@@ -229,9 +249,14 @@ func readNativeWorkspace(project, dir, file string) nativeWorkspaceContents {
 		return nativeWorkspaceContents{err: err}
 	}
 	defer folder.Close()
-	entries, err := folder.ReadDir(-1)
-	if err != nil {
+	limit = max(1, min(limit, nativeWorkspaceDirectoryLimit))
+	entries, err := folder.ReadDir(limit + 1)
+	if err != nil && !errors.Is(err, io.EOF) {
 		return nativeWorkspaceContents{err: err}
+	}
+	truncated := len(entries) > limit
+	if truncated {
+		entries = entries[:limit]
 	}
 	out := make([]nativeWorkspaceEntry, 0, len(entries))
 	for _, entry := range entries {
@@ -249,7 +274,7 @@ func readNativeWorkspace(project, dir, file string) nativeWorkspaceContents {
 		}
 		return strings.Compare(a.name, b.name)
 	})
-	return nativeWorkspaceContents{entries: out}
+	return nativeWorkspaceContents{entries: out, truncated: truncated}
 }
 
 func readNativeWorkspaceFile(root *os.Root, path string) (string, error) {
@@ -268,7 +293,36 @@ func readNativeWorkspaceFile(root *os.Root, path string) (string, error) {
 		return "", err
 	}
 	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, nativeWorkspacePreviewLimit+1))
+	return readNativeWorkspacePreviewText(file)
+}
+
+// readNativeWorkspaceExternalFile applies the same regular-file and 256 KiB
+// boundary to a message-linked file outside the workspace root. The workspace
+// path already gets an os.Root containment check; this path is opened only when
+// a user explicitly selects a linked local file for preview.
+func readNativeWorkspaceExternalFile(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", errNativeWorkspacePreviewNotText
+	}
+	if info.Size() > nativeWorkspacePreviewLimit {
+		return "", errNativeWorkspacePreviewTooLarge
+	}
+	return readNativeWorkspacePreviewText(file)
+}
+
+// readNativeWorkspacePreviewText reads at most one byte beyond the preview cap,
+// even if the source grows after a metadata size check.
+func readNativeWorkspacePreviewText(source io.Reader) (string, error) {
+	data, err := io.ReadAll(io.LimitReader(source, nativeWorkspacePreviewLimit+1))
 	if err != nil {
 		return "", err
 	}
@@ -307,8 +361,9 @@ func (a *desktop) nativeWorkspaceWidth(c *ui.Context) float32 {
 func (a *desktop) nativeWorkspacePathRow(c *ui.Context, pane *nativeWorkspaceSession) {
 	ui.Row(c).Height(38).FillWidth().Shrink(0).Padding(0, 6, 0, 16).Gap(4).AlignItems(ui.Center).
 		BorderWidth(0, 0, .5, 0).BorderColor(c.Theme().Border).Children(func() {
-		appText(c, a.project.Path).FontSize(13).FixedLineHeight(20).SingleLine().Grow(1).MinWidth(0).
+		path := appText(c, a.project.Path).FontSize(13).FixedLineHeight(20).SingleLine().Grow(1).MinWidth(0).
 			Margin(0, 12, 0, 0).TextColor(c.Theme().TextMuted).Tooltip(a.project.Path)
+		a.mountShelfTreeEntry(c, path, pane.id, a.project.Path, true)
 		reload := ui.ButtonBase(c).Size(28, 28).Center().Radius(8).Label(officialText(c, "重新读取")).
 			Tooltip(officialText(c, "重新读取")).Cursor(ui.CursorPointer).TextColor(c.Theme().TextMuted)
 		if reload.Hovered() {
@@ -378,6 +433,7 @@ func (a *desktop) nativeWorkspaceRows(c *ui.Context, pane *nativeWorkspaceSessio
 		row := ui.ButtonBase(c).Key("native-workspace-"+path).Row().FillWidth().Height(30).
 			Padding(0, 10, 0, float32(10+depth*22)).Gap(6).Radius(12).AlignItems(ui.Center).
 			Label(entry.name).Cursor(ui.CursorPointer)
+		a.mountShelfTreeEntry(c, row, pane.id, path, entry.dir)
 		if row.Hovered() {
 			row.Background(c.Theme().SurfaceHover)
 		}
@@ -433,7 +489,8 @@ func (a *desktop) nativeWorkspacePreview(c *ui.Context, pane *nativeWorkspaceSes
 			a.closeNativeWorkspaceFile(c, pane)
 		}
 		fileTypeImage(c, "other", 16).TextColor(c.Theme().TextMuted)
-		appText(c, pane.file).FontSize(13).FixedLineHeight(20).SingleLine().Grow(1).MinWidth(0).Tooltip(pane.file)
+		label := appText(c, pane.file).FontSize(13).FixedLineHeight(20).SingleLine().Grow(1).MinWidth(0).Tooltip(pane.file)
+		a.mountShelfTreeEntry(c, label, pane.id, pane.file, false)
 	})
 	switch {
 	case pane.loading:

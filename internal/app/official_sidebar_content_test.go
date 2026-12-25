@@ -42,11 +42,11 @@ func TestBrowserPanelAddressFollowsOfficialSchemeRules(t *testing.T) {
 		want  string
 		fail  browserAddressFailure
 	}{
-		{"example.com", "https://example.com", ""},
-		{" example.com ", "https://example.com", ""},
-		{"localhost:3000", "https://localhost:3000", ""},
-		{"foo:123", "https://foo:123", ""},
-		{"[::1]:8080", "https://[::1]:8080", ""},
+		{"example.com", "https://example.com/", ""},
+		{" example.com ", "https://example.com/", ""},
+		{"localhost:3000", "https://localhost:3000/", ""},
+		{"foo:123", "https://foo:123/", ""},
+		{"[::1]:8080", "https://[::1]:8080/", ""},
 		{"HTTP://Example.com/Path", "http://example.com/Path", ""},
 		{"http://127.0.0.1:5173/app", "http://127.0.0.1:5173/app", ""},
 		{"", "", browserFailureEmpty},
@@ -153,9 +153,11 @@ func TestBrowserPanelRestoreCardKeepsSavedAddress(t *testing.T) {
 
 // TestDocumentPreviewUnviewableSuffixesStartNoRead is the official unviewable
 // list: a known binary container shows the unsupported state without reading
-// (unviewable.ts:10-28, TextPreview.tsx:227-243).
+// (unviewable.ts:10-28, TextPreview.tsx:227-243). Office documents are not in
+// this list: they have a renderer now (official_document_office.go), covered by
+// TestDocumentOffice*.
 func TestDocumentPreviewUnviewableSuffixesStartNoRead(t *testing.T) {
-	for _, name := range []string{"clip.mp4", "song.mp3", "bundle.zip", "tool.exe", "photo.avif", "report.docx"} {
+	for _, name := range []string{"clip.mp4", "song.mp3", "bundle.zip", "tool.exe", "photo.avif"} {
 		t.Run(name, func(t *testing.T) {
 			a := rightbarFixture(t)
 			path := filepath.Join(a.project.Path, name)

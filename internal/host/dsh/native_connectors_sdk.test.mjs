@@ -8,6 +8,12 @@ import { installNativeConnectors } from './native_connectors.mjs';
 import { registerNativeCLIAccounts } from './native_connectors_cli.mjs';
 import { CliCommandExecutor } from './native_connectors_cli_executor.mjs';
 import { registerNativeMCPAccounts } from './native_connectors_mcp.mjs';
+test('registerNativeCLIAccounts reuses an official cliAccounts service', async () => {
+    const existing = { register() {} };
+    const root = { get(name, strict) { assert.equal(strict, false); return name === 'cliAccounts' ? existing : undefined; } };
+    assert.equal(await registerNativeCLIAccounts(root, {}), existing);
+});
+
 
 const RUNTIME = process.env.DSH_MYGO_RUNTIME_ROOT;
 const sdkTest = (name, fn) => test(name, { skip: RUNTIME ? false : 'set DSH_MYGO_RUNTIME_ROOT to the installed SDK', timeout: 30_000 }, fn);

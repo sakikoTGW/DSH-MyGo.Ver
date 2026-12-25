@@ -601,6 +601,9 @@ type node struct {
 	orient Orientation
 	// tip marks an element with a tooltip (TooltipBase).
 	tip bool
+	// tipDelay overrides how long the pointer rests on the element before
+	// its tooltip shows (TooltipDelay), 0 taking the theme's.
+	tipDelay time.Duration
 	// highlighted is set on the option of a select the pointer or the
 	// arrows are on, and keepOpen on an item of a menu that leaves the
 	// menu open as it is chosen (KeepOpen). focusHighlights marks an
@@ -2167,7 +2170,9 @@ func (e *node) TabStop(stop bool) *node {
 
 // DragWindow makes the element a handle that moves the window, such as the
 // title bar of a frameless window. A double click on it maximizes the
-// window, as on a title bar.
+// window, as on a title bar. On a button explicitly marked DragWindow,
+// a click still activates the button. Moving past the drag threshold
+// moves the window instead.
 func (e *node) DragWindow() *node { e.flags |= flagDragWindow; return e }
 
 // WindowDoubleClicked reports a double click on a DragWindow handle,

@@ -267,6 +267,40 @@ func TestSettingsReadFailureOffersRetry(t *testing.T) {
 	}
 }
 
+func TestSettingsReadTimeoutWaitsForAdminConnection(t *testing.T) {
+	a := settingsFallbackFixture(t)
+	a.settings.loaded, a.settings.loading = false, true
+	a.settings.loadStarted = time.Now().Add(-time.Minute)
+	a.admin.queue = []adminRequest{{service: "settings", method: "describe"}}
+	view := settingsFallbackView(a)
+	view.Frame()
+	if view.HasText("无法读取设置：设置读取超时") || a.settings.loadRetried || !a.settings.loading || len(a.admin.queue) != 1 {
+		t.Fatalf("settings timed out while the administration Host was still connecting: %v", view.Texts())
+	}
+	// The Host has now connected. Its cold-start wait must not count against
+	// the settings read budget, so the old queued timestamp cannot fail it now.
+	a.admin.client = &dsh.Client{}
+	a.admin.connectedAt = time.Now()
+	a.settings.loadRetried = true
+	view.Frame()
+	if view.HasText("无法读取设置：设置读取超时") {
+		t.Fatal("settings timeout counted the administration Host startup time")
+	}
+}
+
+func TestSettingsReadTimeoutAfterAdminConnection(t *testing.T) {
+	a := settingsFallbackFixture(t)
+	a.settings.loaded, a.settings.loading, a.settings.loadRetried = false, true, true
+	a.settings.loadStarted = time.Now().Add(-time.Minute)
+	a.admin.client = &dsh.Client{}
+	a.admin.connectedAt = time.Now().Add(-time.Minute)
+	view := settingsFallbackView(a)
+	view.Frame()
+	if !view.HasText("无法读取设置：设置读取超时") {
+		t.Fatal("a settings read that outlived the post-connection budget did not offer the error row")
+	}
+}
+
 func TestSettingsGenericPermissionRequiresAcknowledgement(t *testing.T) {
 	a := settingsFallbackFixture(t)
 	a.settings.namespaces = []settingsNamespaceView{{NS: "permission", Value: json.RawMessage(`{"defaultPreset":"workspace-write"}`), Schema: json.RawMessage(`{"uid":1,"refs":{"1":{"type":"object","dict":{"defaultPreset":2}},"2":{"type":"union","list":[3,4]},"3":{"type":"const","value":"workspace-write"},"4":{"type":"const","value":"danger-full-access"}}}`)}}

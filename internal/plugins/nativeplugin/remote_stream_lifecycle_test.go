@@ -31,7 +31,9 @@ func newInstalledRemoteFixture(t *testing.T) installedRemoteFixture {
 	if root == "" {
 		t.Skip("set DSH_MYGO_RUNTIME_ROOT for installed SDK")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	// Some lifecycle checks boot a replacement carrier under the same fixture.
+	// Give both real SDK startups a budget while each New keeps its own deadline.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	t.Cleanup(cancel)
 	bridge := t.TempDir()
 	sources, err := filepath.Glob("../../host/dsh/*.mjs")

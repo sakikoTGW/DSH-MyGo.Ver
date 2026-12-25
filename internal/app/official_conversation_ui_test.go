@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"dsh-mygo/internal/core/workspace"
+	"dsh-mygo/internal/host/dsh"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -144,5 +145,52 @@ func TestContextRingSVGCoversEveryPercent(t *testing.T) {
 	}
 	if contextRingSVG(-5) == nil || contextRingSVG(150) == nil {
 		t.Fatal("out-of-range percentages must clamp instead of failing")
+	}
+}
+
+func TestBlankConversationRightbarOpensWorkspace(t *testing.T) {
+	for _, name := range []string{"new", "archived"} {
+		t.Run(name, func(t *testing.T) {
+			var messages []dsh.Message
+			if name == "archived" {
+				messages = readingMessages(1)
+			}
+			a := readingDesktop(t, messages)
+			a.sidebarCollapsed = false
+			a.settings.modelsClient = a.client
+			if name == "archived" {
+				a.sessions = []dsh.Session{{ID: a.sessionID, State: "ready"}}
+				a.requestSessionArchive(a.sessionID)
+				if a.sessionID != "" {
+					t.Fatal("archive retained session")
+				}
+			}
+			writeNativeWorkspaceFixture(t, a.project.Path, "hero-sidebar.txt", "workspace content")
+			id := a.sessionID
+			a.setComposerDraftText("draft stays")
+			view := ui.NewTester(a.view, 1266, 812)
+			view.SetLocale("zh-CN")
+			view.Frame()
+			if id == "" && a.rightbar.sessions[a.project.Path+"\x00"] != nil {
+				t.Fatal("blank view eagerly created rightbar state")
+			}
+			if b, ok := view.Find("展开右侧边栏"); !ok || b.X < 1166 || b.Y > 90 {
+				t.Fatalf("missing top-right control on %s draft: %v", name, b)
+			}
+			readingShot(t, view, "hero-"+name)
+			clickNativeWorkspace(t, view, "展开右侧边栏")
+			view.Frame()
+			requireNativeWorkspaceText(t, view, "展开右侧边栏", false)
+			chooseNativeWorkspaceFiles(t, view)
+			requireNativeWorkspaceText(t, view, "hero-sidebar.txt", true)
+			clickNativeWorkspace(t, view, "hero-sidebar.txt")
+			requireNativeWorkspaceText(t, view, "workspace content", true)
+			readingShot(t, view, "hero-sidebar-"+name)
+			clickNativeWorkspace(t, view, "收起右侧边栏")
+			requireNativeWorkspaceText(t, view, "展开右侧边栏", true)
+			if a.sessionID != id || a.composerDraftText() != "draft stays" {
+				t.Fatal("browsing the workspace changed the active Session or draft")
+			}
+		})
 	}
 }

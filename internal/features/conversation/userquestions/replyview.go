@@ -3,7 +3,7 @@ package userquestions
 import (
 	"github.com/egoist/mygo/ui"
 
-	"dsh-mygo/internal/plugins/nativeplugin/primitives"
+	"dsh-mygo/internal/plugins/shared/primitives"
 )
 
 // ReplyProps is everything the settled answer bubble renders

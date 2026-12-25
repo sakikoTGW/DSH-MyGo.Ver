@@ -54,7 +54,10 @@ function drive(...args) {
 }
 const nodes = () => JSON.parse(drive('snapshot', '--json')).nodes
 const windows = () => JSON.parse(drive('windows', '--json'))
-const current = () => JSON.parse(readFileSync(path.join(state, 'workspace.json'), 'utf8')).projects[0].path
+const current = () => {
+  const workspace = JSON.parse(readFileSync(path.join(state, 'workspace.json'), 'utf8'))
+  return workspace.selectedPath ?? workspace.projects[0].path
+}
 const runtimes = () => existsSync(path.join(state, 'runtimes')) ? readdirSync(path.join(state, 'runtimes')).sort() : []
 function assertAlive() {
   if (desktop.startError) throw desktop.startError
@@ -83,6 +86,16 @@ function shot(name) {
   drive('screenshot', file)
   writeFileSync(path.join(evidence, name + '.snapshot.json'), JSON.stringify({ windows: windows(), nodes: nodes() }, null, 2) + '\n')
   report.screenshots.push(file)
+}
+async function quit() {
+  drive('key', 'Esc', '--settle', '--timeout', '2s')
+  click('应用')
+  const exit = await until(() => nodes().find(node => node.role === 'menuItem' && node.label === '退出' && node.actions?.includes('press')), 'quit menu item')
+  drive('click', 'id=' + exit.id)
+  const deadline = Date.now() + 15000
+  while (desktop.exitCode === null && desktop.signalCode === null && Date.now() < deadline) await delay(100)
+  assert.equal(desktop.exitCode, 0, 'native app must shut down gracefully')
+  attached = false
 }
 function assertSteady(expected, draft) {
   assertAlive()
@@ -139,8 +152,11 @@ try {
   if (attached) { try { shot('failure') } catch (captureError) { report.captureError = String(captureError) } }
 } finally {
   if (attached && desktop.exitCode === null) {
-    try { drive('key', 'Ctrl+W', '--timeout', '2s'); await until(() => desktop.exitCode !== null, 'normal window shutdown', 10000) }
-    catch (closeError) { if (desktop.exitCode === null) { desktop.kill(); report.forcedCleanup = String(closeError) } }
+    try { await quit() }
+    catch (closeError) {
+      report.forcedCleanup = String(closeError)
+      if (desktop.exitCode === null) desktop.kill()
+    }
   } else if (desktop && desktop.exitCode === null) desktop.kill()
   report.finishedAt = new Date().toISOString()
   writeFileSync(path.join(evidence, 'result.json'), JSON.stringify(report, null, 2) + '\n')

@@ -9,6 +9,18 @@ param(
 )
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
+function Resolve-MakeNSIS([string]$Path) {
+ # -MakeNSIS wins, then PATH, then this machine's fixed NSIS install.
+ if ($Path) {
+  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "makensis was not found: $Path" }
+  return $Path
+ }
+ $command=Get-Command makensis.exe -ErrorAction SilentlyContinue
+ if ($command) { return $command.Source }
+ $fallback='E:\nsis-dist\Bin\makensis.exe'
+ if (Test-Path -LiteralPath $fallback -PathType Leaf) { return $fallback }
+ throw 'makensis.exe was not found. Pass -MakeNSIS, put makensis.exe on PATH, or install NSIS at E:\nsis-dist\Bin\makensis.exe.'
+}
 Push-Location -LiteralPath $root
 try {
  if ($Version -notmatch '^[0-9A-Za-z][0-9A-Za-z.+-]*$') { throw 'Invalid Version.' }
@@ -24,8 +36,7 @@ try {
  Assert-WindowsReleaseIntegrity -Path $outputAncestor | Out-Null
  New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
  Assert-WindowsReleaseIntegrity -Path $OutputDir | Out-Null
- if (-not $MakeNSIS) { $MakeNSIS=(Get-Command makensis.exe -ErrorAction Stop).Source }
- $MakeNSIS=(Resolve-Path -LiteralPath $MakeNSIS).Path
+ $MakeNSIS=(Resolve-Path -LiteralPath (Resolve-MakeNSIS $MakeNSIS)).Path
  Assert-WindowsReleaseIntegrity -Path $MakeNSIS | Out-Null
  if (-not $RuntimeSource) { throw 'Supply -RuntimeSource or DSH_MYGO_PACKAGE_RUNTIME with the installed SDK root.' }
  if (-not $NodeSource) { $nodeCommand=Get-Command node.exe -ErrorAction Stop; $NodeSource=$nodeCommand.Source }
@@ -39,19 +50,26 @@ try {
  New-Item -ItemType Directory -Path $stage -Force | Out-Null
  Copy-Item -LiteralPath (Join-Path $OutputDir 'DSH-MyGo.exe') -Destination $stage
  Get-ChildItem -LiteralPath $OutputDir -Filter '*.dll' -File | Copy-Item -Destination $stage
+ & (Join-Path $PSScriptRoot 'stage-genui-licenses.ps1') -Destination $stage | Out-Null
  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'scripts/stage-runtime.ps1') -RuntimeSource $RuntimeSource -NodeSource $NodeSource -Destination (Join-Path $stage 'runtime') -Target windows-amd64 | Out-Host
  if ($LASTEXITCODE -ne 0) { throw "Runtime staging failed with exit code $LASTEXITCODE." }
  $exe=Join-Path $stage 'DSH-MyGo.exe'
+ $runtimeMetadata=Get-Content -LiteralPath (Join-Path $stage 'runtime/mygo-runtime.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+ $kernel=[string]$runtimeMetadata.runtimeVersion
+ if ($runtimeMetadata.product -ne 'DSH-MyGo' -or $runtimeMetadata.target -ne 'windows-amd64' -or $kernel -notmatch '^[0-9A-Za-z][0-9A-Za-z.+-]*$') { throw 'Staged runtime metadata is invalid.' }
+ # The payload stays the full package (shell plus runtime). Its name carries the
+ # kernel it ships, so an installer never masquerades as a shell-only package.
+ $releaseName="$Version+dsh-$kernel"
  if ($env:DSH_SIGN_THUMBPRINT) {
   $signtool=Get-Command signtool.exe -ErrorAction Stop
   & $signtool.Source sign /fd SHA256 /tr 'http://timestamp.digicert.com' /td SHA256 /sha1 $env:DSH_SIGN_THUMBPRINT $exe
   if ($LASTEXITCODE -ne 0) { throw "signtool failed with exit code $LASTEXITCODE." }
  }
- $bundle=Join-Path $OutputDir "DSH-MyGo-$Version-windows-amd64.zip"
- & (Join-Path $PSScriptRoot 'build-bundle.ps1') -PayloadRoot $stage -Destination $bundle -Version $Version -Target 'windows-amd64' | Out-Host
+ $bundle=Join-Path $OutputDir "DSH-MyGo-$releaseName-windows-amd64.zip"
+ & (Join-Path $PSScriptRoot 'build-bundle.ps1') -PayloadRoot $stage -Destination $bundle -Version $Version -Target 'windows-amd64' -Kernel $kernel | Out-Host
  $ownedFilesInclude=Join-Path $root ('.cache/installer-owned-'+[guid]::NewGuid().ToString('N')+'.nsh')
  & (Join-Path $PSScriptRoot "generate-installer-owned-files.ps1") -PayloadDir $stage -OutputPath $ownedFilesInclude | Out-Null
- $installer=Join-Path $OutputDir "DSH-MyGo-Setup-$Version.exe"
+ $installer=Join-Path $OutputDir "DSH-MyGo-Setup-$releaseName.exe"
  & $MakeNSIS /INPUTCHARSET UTF8 "/DVERSION=$Version" "/DPAYLOAD_DIR=$stage" "/DOUTPUT_FILE=$installer" "/DOWNED_FILES_INCLUDE=$ownedFilesInclude" (Join-Path $root 'ops/installer.nsi')
  if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE." }
  if ($env:DSH_SIGN_THUMBPRINT) {
@@ -60,7 +78,7 @@ try {
  }
  Assert-WindowsReleaseIntegrity -Path $installer | Out-Null
  $installerIntegrityRid=Get-WindowsReleaseIntegrityRid -Path $installer
- $audit=@{installerIntegrityRid=$installerIntegrityRid; product='DSH-MyGo'; version=$Version; runtimeSource=(Resolve-Path -LiteralPath $RuntimeSource).Path; stage=$stage; installer=$installer; executableSHA256=(Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant(); installerSHA256=(Get-FileHash -LiteralPath $installer).Hash.ToLowerInvariant(); signed=[bool]$env:DSH_SIGN_THUMBPRINT;bundle=$bundle;bundleSHA256=(Get-FileHash -LiteralPath $bundle).Hash.ToLowerInvariant() }
+ $audit=@{installerIntegrityRid=$installerIntegrityRid; product='DSH-MyGo'; version=$Version; kernel=$kernel; runtimeSource=(Resolve-Path -LiteralPath $RuntimeSource).Path; stage=$stage; installer=$installer; executableSHA256=(Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant(); installerSHA256=(Get-FileHash -LiteralPath $installer).Hash.ToLowerInvariant(); signed=[bool]$env:DSH_SIGN_THUMBPRINT;bundle=$bundle;bundleSHA256=(Get-FileHash -LiteralPath $bundle).Hash.ToLowerInvariant() }
  $audit | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $stage 'build-audit.json') -Encoding UTF8
  Get-Item -LiteralPath $installer
 } finally { Pop-Location }

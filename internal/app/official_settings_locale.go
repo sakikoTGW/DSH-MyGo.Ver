@@ -42,11 +42,13 @@ func settingsSectionName(c *ui.Context, id string) string {
 		return officialTextFrom(c, "dsh-client-ui-agent-preset", "Agent 预设") // nav
 	case "account":
 		return officialTextFrom(c, "dsh-client-ui-settings-account", "账号与余额") // nav
-	// The four official plugin pages: each package names its page in `title`
+	// The official plugin pages: each package names its page in `title`
 	// (ui-settings-shell/locales.ts:32, ui-settings-agent-loop/locales.ts:29,
 	// ui-settings-subagent/locales.ts:72, ui-settings-web-search/locales.ts:70).
 	case "shell":
 		return officialTextFrom(c, "dsh-client-ui-settings-shell", "终端")
+	case "ui-cua":
+		return localizedText(c, "自动电脑操作", "Computer use")
 	case "agent-loop":
 		return officialTextFrom(c, "dsh-client-ui-settings-agent-loop", "Agent 循环")
 	case "subagent":

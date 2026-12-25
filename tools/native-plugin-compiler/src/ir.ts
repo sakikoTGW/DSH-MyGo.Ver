@@ -444,6 +444,12 @@ export interface IrSlot {
   label?: string;
   /** Thunked display label lowered to an expression id: `() => t('title')`. */
   labelExpr?: string;
+  /**
+   * Keyed dispatch key lowered to an expression id: the plugin computes the key
+   * at registration time (`key: id`), so the IR carries the lowering and the
+   * runtime dispatches the entry under the value it evaluates to.
+   */
+  keyExpr?: string;
 }
 
 /**
@@ -1256,6 +1262,10 @@ export function validate(ir: unknown, logicIds?: {
       if (slot.labelExpr !== undefined) {
         if (typeof slot.labelExpr !== 'string' || !/^e\d+$/.test(slot.labelExpr)) problems.push(`${where}.labelExpr: expression id (e<number>) required`);
         else if (logicIds !== undefined && !logicIds.exprs.has(slot.labelExpr)) problems.push(`${where}.labelExpr: expression '${slot.labelExpr}' missing from logic.js`);
+      }
+      if (slot.keyExpr !== undefined) {
+        if (typeof slot.keyExpr !== 'string' || !/^e\d+$/.test(slot.keyExpr)) problems.push(`${where}.keyExpr: expression id (e<number>) required`);
+        else if (logicIds !== undefined && !logicIds.exprs.has(slot.keyExpr)) problems.push(`${where}.keyExpr: expression '${slot.keyExpr}' missing from logic.js`);
       }
       if (slot.inject !== undefined) {
         if (!Array.isArray(slot.inject)) problems.push(`${where}.inject: an array of injected-face names is required`);

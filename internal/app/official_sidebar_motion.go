@@ -14,8 +14,9 @@ var (
 )
 
 type sidebarListIdentity struct {
-	query, order               string
-	archived, reduced, loading bool
+	query, order           string
+	archived, archivedOnly bool
+	reduced, loading       bool
 }
 
 type sidebarMotionState struct {
@@ -96,7 +97,7 @@ func (a *desktop) beginSidebarRows(c *ui.Context, list ui.Element) {
 	if list.PressedInside() || list.FocusWithin() && len(c.KeysDown()) > 0 {
 		state.armed = true
 	}
-	reset := mode + ":" + a.workspaceQuery + ":" + a.workspaceSort + ":" + strconv.FormatBool(a.showArchived)
+	reset := mode + ":" + a.workspaceViewGroupBy() + ":" + a.workspaceQuery + ":" + a.workspaceSort + ":" + strconv.FormatBool(a.showArchived) + ":" + strconv.FormatBool(a.archiveOnly)
 	ready := !a.connecting
 	state.animate = mode == "tree" && state.armed && state.ready && ready && state.reset == reset && !c.Preferences().ReduceMotion
 	state.ready, state.reset = ready, reset
@@ -108,16 +109,23 @@ func (a *desktop) beginSidebarRows(c *ui.Context, list ui.Element) {
 	}
 }
 
+func (a *desktop) sidebarPositionTransition() ui.ElementTransition {
+	transition := ui.ElementTransition{Duration: -1, ExitDuration: -1, Position: true}
+	if a.sidebarMotion.rows.animate {
+		transition.Duration = 200 * time.Millisecond
+		transition.Ease = sidebarRowsEase
+	}
+	return transition
+}
+
 func (a *desktop) sidebarAnimatedRow(c *ui.Context, key string) ui.Element {
 	state := &a.sidebarMotion.rows
 	if state.items == nil {
 		state.items = map[string]sidebarItemMotion{}
 	}
 	row := ui.ButtonBase(c.Key(key))
-	transition := ui.ElementTransition{Duration: -1, ExitDuration: -1, Position: true}
+	transition := a.sidebarPositionTransition()
 	if state.animate {
-		transition.Duration = 200 * time.Millisecond
-		transition.Ease = sidebarRowsEase
 		transition.ExitDuration = 100 * time.Millisecond
 		transition.ExitEase = sidebarRowsEase
 		transition.Exit = &ui.Motion{}

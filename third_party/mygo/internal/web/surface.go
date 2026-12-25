@@ -37,7 +37,7 @@ type surface struct {
 	request              js.Value // the requestAnimationFrame pending
 	frame                js.Func
 	funcs                []js.Func
-	global               []listener
+	listeners            []listener
 	observer             js.Value
 	closed               bool
 	composing            bool
@@ -93,10 +93,9 @@ func (s *surface) on(target js.Value, event string, passive bool, fn func(e js.V
 	})
 	s.funcs = append(s.funcs, f)
 	target.Call("addEventListener", event, f, map[string]any{"passive": passive})
-	// Listeners on window and document go with the surface.
-	if target.Equal(js.Global()) || target.Equal(js.Global().Get("document")) {
-		s.global = append(s.global, listener{target, event, f})
-	}
+	// Detached canvases can still receive context-loss and input events.
+	// Remove every listener before releasing its Go callback on close.
+	s.listeners = append(s.listeners, listener{target, event, f})
 }
 
 type listener struct {
@@ -855,29 +854,39 @@ func (s *surface) NewWebView(*platform.WindowOptions, platform.WindowHandler) (p
 }
 
 func (s *surface) close() {
+	if s.closed {
+		return
+	}
 	s.closed = true
 	if s.pending {
 		js.Global().Call("cancelAnimationFrame", s.request)
+		s.pending = false
+		s.request = js.Undefined()
 	}
-	if !s.observer.IsUndefined() {
+	if !s.observer.IsUndefined() && !s.observer.IsNull() {
 		s.observer.Call("disconnect")
+		s.observer = js.Undefined()
 	}
-	for _, l := range s.global {
+	for _, l := range s.listeners {
 		l.target.Call("removeEventListener", l.event, l.fn)
 	}
-	// The functions may still be called back once: they find the surface
-	// closed. They are released after the frame.
-	funcs, frame := s.funcs, s.frame
-	var release js.Func
-	release = js.FuncOf(func(js.Value, []js.Value) any {
-		for _, f := range funcs {
-			f.Release()
-		}
-		frame.Release()
-		release.Release()
-		return nil
-	})
-	js.Global().Call("setTimeout", release, 1000)
+	s.listeners = nil
+	// No browser source can call these functions now. A callback already
+	// running can finish safely after Release and observes s.closed.
+	for _, f := range s.funcs {
+		f.Release()
+	}
+	s.funcs = nil
+	s.frame.Release()
+	if s.gl != nil {
+		// Removing a canvas does not release its WebGL context. Explicitly
+		// lose it, after detaching its context-loss listener, so repeated
+		// windows never reach the browser's active-context limit.
+		s.gl.Close()
+	}
+	s.presenter = gl.Presenter{}
+	s.image, s.ctx2d = js.Undefined(), js.Undefined()
+	s.rgba = nil
 }
 
 func itoa(n int) string     { return strconv.Itoa(n) }

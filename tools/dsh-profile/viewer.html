@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>DSH · 服务依赖与启动成本</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#192c43;--muted:#526579;--line:#dee5ea;--accent:#106a60;--tint:#e2f3ed;--mono:Consolas,monospace}
+body{margin:0;background:#f4f6f8;color:var(--ink);font:14px/1.65 "Segoe UI","Microsoft YaHei",sans-serif}
+main{max-width:1440px;padding:0 4% 48px;margin:auto}
+header{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:30px 0 20px;flex-wrap:wrap}
+h1,h2,h3,p{margin:0}h1{font-size:25px;letter-spacing:.4px}h2{font-size:19px}h3{font-size:14px;margin:16px 0 6px}
+small,.hint{color:var(--muted);font-size:13px}
+strong{color:var(--accent)}
+code{font:14px/1.4 var(--mono);overflow-wrap:anywhere}
+button,input,select{font:inherit;color:inherit;border:1px solid var(--line);background:white;border-radius:6px;padding:6px 10px}
+button{cursor:pointer}button:hover{background:#ecf3f8}button:focus-visible,input:focus,select:focus{outline:2px solid #126e89;outline-offset:1px}
+#summary{display:grid;grid-template-columns:repeat(4,1fr);background:#152f46;color:#f8fcff;padding:19px 0;border-radius:12px}
+#summary div{border-left:1px solid #335168;padding:0 22px}#summary div:first-child{border:0}
+b{font-size:26px;font-weight:600;font-variant-numeric:tabular-nums;display:block;line-height:1.35}#summary span{color:#c5d8e5;font-size:13px}
+nav{margin:17px 0;display:flex;gap:20px;border-bottom:1px solid #d2dae2;flex-wrap:wrap}
+nav button{font-weight:600;background:none;border:0;padding:7px 0 10px;border-radius:0}
+nav button[aria-pressed=true]{color:var(--accent);box-shadow:inset 0 -3px var(--accent)}
+#host{display:grid;grid-template-columns:minmax(245px,26%) minmax(0,1fr);gap:14px}
+[hidden]{display:none!important}
+section,article,aside{min-width:0;background:white;border:1px solid var(--line);border-radius:10px}
+article,section{padding:19px 22px}
+aside{padding:12px;align-self:start}
+input,select{width:100%;margin-bottom:8px}
+#list{margin-top:7px;max-height:61vh;overflow:auto}
+.item{width:100%;display:flex;gap:8px;align-items:center;text-align:left;border:0;padding:9px 6px}
+.item[aria-pressed=true]{background:var(--tint);color:var(--accent);font-weight:600}
+.dot{display:inline-block;width:7px;height:7px;flex-shrink:0;border-radius:50%;background:#aebbc6}
+.dot.active{background:#168772}.dot.failed{background:#c34a2e}
+.title{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.pill{font-size:12px;background:#e7eef7;color:#385776;border-radius:4px;padding:2px 8px}
+.sub{overflow-wrap:anywhere;display:block;color:var(--muted);margin:5px 0}
+.note{background:#f2f7f9;padding:9px 12px;border-radius:6px;margin:12px 0;color:#3d5369}
+.trace{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.edge{width:100%;padding:6px 9px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 8px;border:0;border-bottom:1px solid #e6ecf0;border-radius:0;text-align:left;align-items:center}
+.edge code{font-size:13px;color:var(--accent)}.edge small{font-size:12px;overflow-wrap:anywhere}
+.edge:disabled{background:#fafafa;cursor:default}
+.wrap{overflow:auto}table{width:100%;border-collapse:collapse;margin-top:10px;font-size:13px;font-variant-numeric:tabular-nums}
+td,th{text-align:left;vertical-align:top;padding:8px 12px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+th{background:#f1f5f7;white-space:nowrap}
+td:first-child{font-family:var(--mono)}
+td button{font-size:12px;padding:1px 5px;margin:1px}
+.bar{min-width:120px;background:linear-gradient(to right,#d6efe6 var(--w),transparent var(--w))}
+summary{cursor:pointer;padding:10px 0;font-weight:600}
+footer{margin-top:15px}
+@media(max-width:850px){#host{grid-template-columns:1fr}#list{max-height:160px}#summary{grid-template-columns:1fr 1fr;row-gap:14px}main{padding:0 14px 28px}article,section{padding:15px}#summary div{padding:0 14px}b{font-size:21px}.trace{grid-template-columns:1fr}header{margin-top:18px}h1{font-size:21px}nav{gap:15px}}
+</style>
+<main>
+<header><div><small>DSH-MYGO　/　NATIVE DESKTOP</small><h1>服务依赖与启动成本</h1></div><code id="version"></code></header>
+<div id="summary"></div>
+<nav><button data-tab="host">Host 依赖</button><button data-tab="cost">启动与内存</button><button data-tab="preset">会话预设</button><button data-tab="client">客户端模块</button><button data-tab="diff" hidden>升级差异</button></nav>
+<div id="host"><aside>
+<input id="search" type="search" placeholder="搜索插件、模块或服务" aria-label="搜索插件、模块或服务">
+<select id="filter" aria-label="选择分类"></select>
+<small id="count"></small><div id="list"></div>
+</aside><article id="detail"></article></div>
+<section id="cost" hidden></section><section id="preset" hidden></section><section id="client" hidden></section><section id="diff" hidden></section>
+<footer class="hint">仅含隔离配置的启动快照。动态读取、事件订阅、远程调用和会话执行中的依赖可能不会出现在图中。无依赖方的条目仍可能负责关键工作。</footer>
+</main>
+<script>
+const {report:r,tiers,changes}=/*PAYLOAD*/;
+const el=id=>document.getElementById(id);
+const x=v=>String(v??"").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");
+const short=id=>id?.replace(/^include:/,"")||"未绑定";
+const rows=r.entries, data=new Map(rows.map(e=>[e.id,e]));
+const nav=[...document.querySelectorAll("[data-tab]")];
+const state=e=>e.state==="active"?"活动":e.enabled?(e.state||"未激活"):"停用";
+const num=v=>v==null?"—":v.toLocaleString("zh-CN",{maximumFractionDigits:1});
+const mid=a=>[...a].sort((a,b)=>a-b)[Math.floor(a.length/2)];
+const warm=r.plain.slice(1);
+el("version").textContent="DSH "+r.dsh+"   ·   Cordis "+r.cordis+"   ·   Node "+r.node;
+el("summary").innerHTML=[
+  ["Host 活动 / 清单",rows.filter(e=>e.state==="active").length+" / "+rows.length],
+  ["启动依赖链覆盖",rows.filter(e=>e.tier==="core").length+" 条"],
+  ["复用配置到就绪 · 中位",(mid(warm.map(t=>t.phases.ready))/1000).toFixed(2)+" 秒"],
+  ["就绪时进程 RSS · 中位",num(mid(warm.map(t=>t.memory.rss))/1048576)+" MiB"]
+].map(([k,v])=>'<div><span>'+x(k)+'</span><b>'+x(v)+'</b></div>').join("");
+function openTab(id){
+  for(const btn of nav){const on=btn.dataset.tab===id;btn.setAttribute("aria-pressed",on);el(btn.dataset.tab).hidden=!on}
+}
+function table(head,body){
+ return '<div class="wrap"><table><thead><tr>'+head.map(h=>'<th>'+x(h)+'</th>').join("")+'</tr></thead><tbody>'+
+ body.map(row=>'<tr>'+row.map(cell=>'<td>'+cell+'</td>').join("")+'</tr>').join("")+'</tbody></table></div>'
+}
+function link(id,service,secondary){
+ const text=id==="(runtime)"?"运行时 / 清单外":short(id);
+ return '<button class="edge" '+(data.has(id)?'data-id="'+x(id)+'"':'disabled')+'><code>'+x(service)+'</code><small>'+x(text)+(secondary?" · 子功能":"")+'</small></button>'
+}
+const jump=id=>'<button data-id="'+x(id)+'">'+x(short(id))+'</button>';
+let selected=r.roots[0];
+el("filter").innerHTML='<option value="">所有条目</option>'+Object.entries(tiers).map(([key,label])=>'<option value="'+key+'">'+label+' · '+rows.filter(e=>e.tier===key).length+'</option>').join("");
+function showList(reset){
+ const f=el("filter").value,q=el("search").value.toLowerCase().trim();
+ const items=rows.filter(e=>(!f||e.tier===f)&&[e.name,e.id,...e.provides,...e.needs.map(n=>n.service)].join(" ").toLowerCase().includes(q));
+ if(reset&&!items.some(e=>e.id===selected))selected=items[0]?.id;
+ el("count").textContent=items.length+" 条记录　·　绿色圆点表示活动";
+ el("list").innerHTML=items.map(e=>'<button class="item" aria-pressed="'+(selected===e.id)+'" data-id="'+x(e.id)+'"><span class="dot '+x(e.state)+'"></span><code>'+x(short(e.id))+'</code></button>').join("");
+ if(reset)el("list").scrollTop=0;
+ detail();
+}
+function detail(){
+ const e=data.get(selected);
+ if(!e){el("detail").textContent="没有匹配项。试试服务名 sessionQuery 或 attachments。";return}
+ const main=e.needs.filter(n=>n.kind==="main").length;
+ const needs=e.needs.map(n=>link(n.source,n.service,n.kind==="child"));
+ const uses=rows.flatMap(row=>row.needs.filter(n=>n.source===e.id).map(n=>link(row.id,n.service,n.kind==="child")));
+ const p=r.packages.find(p=>p.name===e.package);
+ const tip=e.via.length?"从 "+e.via.join("、")+" 沿主依赖可达。":e.tier==="inactive"?"此条目在 Host 顶层未活动。":"需另查远程调用、事件及动态读取。";
+ const presets=e.inPresets.length?"同模块在预设 "+e.inPresets.join("、")+" 中活动。":"";
+ const column=(title,a)=>'<div><h3>'+title+' · '+a.length+'</h3>'+(a.join("")||'<small>未观测到对应绑定</small>')+'</div>';
+ el("detail").innerHTML='<div class="title"><h2>'+x(short(e.id))+'</h2><span class="pill">'+x(state(e))+'　/　'+tiers[e.tier]+'</span></div>'+
+ '<code class="sub">'+x(e.name)+'</code><div class="note">'+x(tip+presets+(e.protected?" 模块命中插件管理器保护名单。":""))+'</div>'+
+ '<p>提供服务　<strong>'+x(e.provides.join(" · ")||"无已记录的服务")+'</strong></p>'+
+ '<p>主实例依赖 '+main+' 项　·　子功能依赖 '+(needs.length-main)+' 项　·　主实例依赖方 '+e.direct.length+' 个</p>'+
+ '<p>激活跨度　'+(e.ms==null?"未计时":num(e.ms)+" ms")+'</p>'+
+ (p?'<p>整包采样　'+num(p.cpu)+'% CPU 样本　·　'+num(p.kib)+' KiB 存活分配</p>':'<p>整包采样　缺少独立样本</p>')+
+ '<div class="trace">'+column("依赖的服务 → 提供方",needs)+column("使用的服务 → 依赖方",uses)+'</div>'+
+ '<div class="note">点击任意已绑定的条目可继续追踪。子功能的绑定只约束对应的子实例。跨度包含加载、异步等待和并行工作，不能相加。包级开销可能被多个条目共享。</div>';
+}
+el("filter").onchange=el("search").oninput=()=>showList(true);
+document.addEventListener("click",ev=>{
+ const b=ev.target.closest("button");
+ if(!b)return;
+ if(b.dataset.tab)openTab(b.dataset.tab);
+ if(b.dataset.id){
+  selected=b.dataset.id;
+  if(!b.classList.contains("item")){el("filter").value="";el("search").value=""}
+  openTab("host");showList(false);
+  const current=el("list").querySelector('[aria-pressed="true"]');
+  if(current)el("list").scrollTop=current.offsetTop-el("list").firstChild.offsetTop-el("list").clientHeight/2+16;
+  if(!b.classList.contains("item") || matchMedia("(max-width:850px)").matches)el("detail").scrollIntoView({block:"nearest"});
+ }
+});
+const pct=v=>'<div class="bar" style="--w:'+Math.min(100,v*2)+'%">'+num(v)+'%</div>';
+const cacheState = r.compileCache == null ? "未记录" : r.compileCache ? "启用" : "关闭";
+el("cost").innerHTML='<h2>启动分段</h2><p class="hint">时间单位为毫秒，从 Node 进程启动计至 MyGo 桥准备发送就绪信号。首次使用空的临时配置，后续复用同一目录。Node 编译缓存'+cacheState+'。缓存刷新已计入扩展与缓存耗时。</p>'+
+ table(["批次","配置","加载插件","扩展与缓存","其中缓存刷新","总计","就绪 RSS","JS 堆","首读两份清单","再次读取"],r.plain.map(({phases:t,memory:m,catalog},i)=>[
+ i?"复用 "+i:"首次",num(t.plugins-t.profile),num(t.history-t.plugins),num(t.ready-t.extensions),num(t.flush==null ? null : t.ready-t.flush),num(t.ready),num(m.rss/1048576)+" MiB",num(m.heapUsed/1048576)+" MiB",num(catalog?.[0].ms),num(catalog?.[1].ms)]))+
+ '<h3>按包归属 · '+r.sampleRuns+' 次中位数</h3><p class="hint">CPU 统计采样栈中最近的包。堆列是 V8 在握手前采样到的存活分配估计，不含全部原生内存。0 可能表示低于采样精度。括号项表示适配器或未能归属的工作。</p>'+
+ table(["包名","CPU 样本占比","存活分配 KiB","关联 Host 条目"],r.packages.map(p=>[x(p.name),pct(p.cpu),num(p.kib),p.ids.map(jump).join("")]))+
+ '<h3>高频调用栈</h3><p class="hint">同一样本可能同时经过多个函数，以下占比不能相加。</p>'+
+ table(["包与函数名","包含该函数的 CPU 样本占比"],r.functions.map(p=>[x(p.name),pct(p.cpu)]));
+el("preset").innerHTML='<h2>预设装配的插件</h2><p class="hint">此处是每个预设的组成。最终发送给模型的工具还受配置、平台和动态注册影响。</p>'+
+ r.presets.map(p=>'<details '+(p.default?"open":"")+'><summary>'+x(p.id)+(p.default?" · 默认":"")+(p.broken?" · 加载异常":"")+'　'+p.rows.filter(v=>v.state==="active").length+' / '+p.rows.length+' 活动</summary>'+
+ table(["预设内 ID","模块","状态","同模块的 Host 条目"],p.rows.map(v=>[x(v.id),x(v.name),x(v.state|| (v.enabled===false?"停用":"未确认")),rows.filter(e=>e.name===v.name).map(e=>jump(e.id)).join("")]))+'</details>').join("");
+el("client").innerHTML='<h2>活动客户端模块 · '+r.modules.length+'</h2><p class="hint">来源为 Host 的 clientModules 图。模块已活动不保证其所有界面已被 MyGo 原生实现。</p>'+table(["模块 ID","同名 Host 条目"],r.modules.map(m=>[x(m),rows.filter(e=>e.name===m).map(e=>jump(e.id)).join("")]));
+if(changes){
+ document.querySelector('[data-tab="diff"]').hidden=false;
+ const value=v=>v==null?"—":typeof v==="string"?x(v):'<details><summary>展开查看</summary><code>'+x(JSON.stringify(v))+'</code></details>';
+ el("diff").innerHTML='<h2>结构变化 · '+changes.length+'</h2><p class="hint">对照基线 '+x(r.baseline)+' 与当前 '+x(r.dsh)+'。同一预设的条目、顺序或状态发生变化合并计为一项。表中差异需结合行为测试判断兼容性。</p>'+
+ table(["范围","ID","变化","之前","现在"],changes.map(c=>[x(c.scope),x(c.id),c.before==null?"新增":c.after==null?"移除":"修改",value(c.before),value(c.after)]));
+}
+openTab("host");showList(true);
+const focusRow=el("list").querySelector('[aria-pressed="true"]');
+if(focusRow)el("list").scrollTop=focusRow.offsetTop-el("list").firstChild.offsetTop-60;
+</script>
+</html>

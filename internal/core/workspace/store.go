@@ -218,6 +218,9 @@ func (s *Store) Rename(path, name string) error {
 // It does not change recent-project order. An empty ID clears the association.
 func (s *Store) SetSession(path, id string) error {
 	_, err := s.update(path, func(project *Project) bool {
+		if project.Drafts != nil && project.SessionID == id && project.Draft == project.Drafts[id].Text {
+			return false
+		}
 		project.migrateDraft()
 		project.SessionID = id
 		project.Draft = project.Drafts[id].Text

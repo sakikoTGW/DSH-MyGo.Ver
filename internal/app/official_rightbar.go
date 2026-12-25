@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"dsh-mygo/internal/features/rightbar/dockkit"
-	"dsh-mygo/internal/plugins/slotsapi"
+	"dsh-mygo/internal/plugins/shared/slotsapi"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
@@ -286,7 +286,6 @@ type rightbarPanelState struct {
 	tab              string // active kind, retained for existing resource-open callers
 	activeID         string
 	tabs             []*rightbarTabRecord
-	rendering        *rightbarTabRecord
 	dock             *dockkit.Surface
 	minter           *dockkit.IDMinter
 	persistence      rightbarPersistenceState
@@ -303,7 +302,7 @@ type rightbarPanelState struct {
 // rightbarPanel preserves a separate layout for every desktop/project/Session.
 func (a *desktop) rightbarPanel() *rightbarPanelState {
 	state := a.rightbarPanelOwner()
-	if tab := state.rendering; tab != nil && tab.kind == "guide" {
+	if tab := a.rightbar.rendering; tab != nil && tab.kind == "guide" {
 		// GuideBody owns a value ScrollState in its panel scope. Give each retained
 		// guide a separate scope without changing its existing extension signature.
 		if tab.guidePanel == nil {
@@ -311,7 +310,7 @@ func (a *desktop) rightbarPanel() *rightbarPanelState {
 		}
 		scope := tab.guidePanel
 		scope.project, scope.session = state.project, state.session
-		scope.dock, scope.minter, scope.tabs, scope.rendering = state.dock, state.minter, state.tabs, tab
+		scope.dock, scope.minter, scope.tabs = state.dock, state.minter, state.tabs
 		scope.projectDockSelection()
 		return scope
 	}
@@ -353,7 +352,7 @@ func (a *desktop) rightbarPaneOpen() bool {
 }
 
 func (a *desktop) nativeRightbarOwnerExpanded() bool {
-	if !a.nativeWorkspaceAvailable() {
+	if !a.nativeWorkspacePaneAvailable() {
 		return false
 	}
 	pane := a.nativeWorkspace.sessions[a.sessionID]
@@ -364,7 +363,7 @@ func (a *desktop) nativeRightbarOwnerExpanded() bool {
 // ctx.sidebarRight.openTab: "the panel expands, because content the user cannot
 // see is not open" (ui-sidebar-right/README.zh.md:95).
 func (a *desktop) rightbarOpenTab(c *ui.Context, kind string) {
-	if !a.nativeWorkspaceAvailable() {
+	if !a.nativeWorkspacePaneAvailable() {
 		return
 	}
 	resource := ""
@@ -380,18 +379,13 @@ func (a *desktop) rightbarOpenTab(c *ui.Context, kind string) {
 	c.Invalidate()
 }
 
-// rightbarClosePane collapses the docked column, as the strip's collapse control
-// and the chip close control do (ui-sidebar-right/README.zh.md:74: the last
-// tab's close collapses the column).
+// A layout report can show the column while its saved dock is collapsed.
+// A direct close must clear that report even if the saved flag is already off.
 func (a *desktop) rightbarClosePane(c *ui.Context) {
-	pane := a.nativeWorkspace.sessions[a.sessionID]
-	if pane == nil || !pane.open {
+	if !a.rightbarPaneOpen() {
 		return
 	}
-	pane.open = false
-	state := a.rightbarPanel()
-	a.rightbarDockSurface(state).SetExpanded(false)
-	a.rightbarDockCommit(state)
+	a.nativeSidebarRightSetExpanded(false)
 	c.Invalidate()
 }
 
@@ -402,6 +396,9 @@ func (a *desktop) rightbarClosePane(c *ui.Context) {
 // the centre's 400px floor leaves, and closed when not even the 300px floor fits.
 func (a *desktop) rightbarPane(c *ui.Context) {
 	a.nativeSidebarCaptureContext(c)
+	if a.sessionID == "" && !a.rightbarPaneOpen() {
+		return
+	}
 	a.rightbarApplyDockActions(c)
 	if !a.rightbarPaneOpen() {
 		return
@@ -410,7 +407,7 @@ func (a *desktop) rightbarPane(c *ui.Context) {
 	if width <= 0 {
 		return
 	}
-	ui.Column(c.Key("rightbar-" + a.sessionID)).Width(width).Shrink(0).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+	ui.Column(c.Key("rightbar-" + a.sessionID)).Width(width).FillHeight().Shrink(0).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 		if a.rightbarIsFullscreen(c) {
 			return
 		}
@@ -548,23 +545,18 @@ func init() {
 	})
 }
 
-// rightbarFilesBody is the files tab: the existing workspace navigator
-// (ui-sidebar-files FilesBody .header/.path/.tool plus the file tree), keeping
-// its path row, reload control and preview exactly as the single-tab pane drew
-// them (official_native_workspace.go:355-510).
+// rightbarFilesBody keeps the Files page's tree shown. Picking a file opens a
+// resource tab instead of replacing this page (pinned FilesBody.tsx:2-8,47-50).
 func rightbarFilesBody(a *desktop, c *ui.Context) {
-	pane := a.nativeWorkspace.sessions[a.sessionID]
-	if pane == nil {
+	if a.nativeWorkspace.sessions[a.sessionID] == nil {
 		a.rightbarNote(c, officialText(c, "这个会话没有工作区目录。"))
 		return
 	}
-	if pane.file != "" {
-		a.nativeWorkspacePreview(c, pane)
+	tab := a.rightbarCurrentTab()
+	if tab == nil || tab.kind != "files" {
 		return
 	}
-	// The official files page (ui-sidebar-files FilesBody): header, navigator and
-	// search state come from internal/sidebarfiles, not the older inline tree.
 	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
-		a.sidebarFilesPage(c, pane)
+		a.sidebarFilesPage(c)
 	})
 }

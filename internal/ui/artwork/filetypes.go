@@ -45,6 +45,52 @@ func FileTypeImage(c *ui.Context, kind string, size float32) ui.Element {
 	return ui.Image(c, icon).Fit(ui.Contain).Size(size, size).Shrink(0)
 }
 
+// FileTypeSVG returns the official category glyph for a painter that draws a
+// chip icon itself: the code subtype sheet first, then the file type's, then
+// the generic sheet. nil when the build bundles no artwork.
+func FileTypeSVG(name string) *ui.SVG {
+	loadCodeFileIcons()
+	if len(fileTypeIcons) == 0 {
+		loadFileTypeIcons()
+	}
+	kind := ClassifyFileType(name)
+	if icon, ok := codeFileIcons[kind]; ok {
+		return icon
+	}
+	if icon := fileTypeIcons[kind]; icon != nil {
+		return icon
+	}
+	return fileTypeIcons["other"]
+}
+
+// SkillSVG returns the skill glyph for a painter that draws an inline chip's own
+// icon; nil when the artwork is missing.
+func SkillSVG() *ui.SVG { return IconSVG("skill-outline-regular") }
+
+// iconCache keeps the official line glyphs a painter loads by name.
+var iconCache = map[string]*ui.SVG{}
+
+// IconSVG loads one official line glyph by asset name (without the .svg suffix)
+// for a painter that draws an icon itself; nil when the asset is missing.
+func IconSVG(name string) *ui.SVG {
+	if name == "" {
+		return nil
+	}
+	if svg, ok := iconCache[name]; ok {
+		return svg
+	}
+	data, err := bundledassets.Files().ReadFile("official/" + name + ".svg")
+	if err != nil {
+		return nil
+	}
+	svg, err := ui.ParseSVG(data)
+	if err != nil {
+		return nil
+	}
+	iconCache[name] = svg
+	return svg
+}
+
 func loadFileTypeIcons() {
 	entries, err := fs.ReadDir(fileTypeArtwork, "official/filetypes")
 	if err != nil {
@@ -71,6 +117,11 @@ func loadFileTypeIcons() {
 // subtypes collapse to the `code` sheet this build ships, and the detailed code
 // types are classified before this table.
 var fileTypeExtensions = map[string]string{
+	// MyGo adds an archive sheet for compressed files and tar variants.
+	"zip": "archive", "zipx": "archive", "7z": "archive", "rar": "archive", "tar": "archive",
+	"gz": "archive", "gzip": "archive", "tgz": "archive", "bz2": "archive", "tbz": "archive",
+	"tbz2": "archive", "xz": "archive", "txz": "archive", "zst": "archive", "tzst": "archive",
+	"lz4": "archive", "lzma": "archive", "cab": "archive", "jar": "archive",
 	"scss": "code", "sass": "code", "less": "code", "vue": "code", "svelte": "code",
 	"astro": "code", "bat": "code", "cmd": "code",
 	"ts": "code", "tsx": "code", "js": "code", "jsx": "code", "mjs": "code", "cjs": "code",

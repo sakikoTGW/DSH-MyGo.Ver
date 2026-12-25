@@ -1,6 +1,6 @@
 package userquestions
 
-import "dsh-mygo/internal/plugins/slotsapi"
+import "dsh-mygo/internal/plugins/shared/slotsapi"
 
 // The three official seats this package contributes to.
 const (

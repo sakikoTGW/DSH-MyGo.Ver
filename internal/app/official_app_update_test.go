@@ -149,3 +149,38 @@ func TestAppUpdateDialogMandatoryHasNoDismiss(t *testing.T) {
 		t.Fatalf("ordinary update has no later action: %v", view.AccessAll())
 	}
 }
+
+func TestManualAppUpdateCheckReopensReadyPromptAfterLater(t *testing.T) {
+	t.Setenv("DSH_MYGO_APP_UPDATE_URL", "https://updates.example.invalid/latest.json")
+	a := &desktop{}
+	a.appUpdate = appUpdateState{show: true, ready: true, version: "0.2.4", staged: "staged.zip"}
+	a.settings.updateStatus = "ready"
+	view := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(workbenchTheme)
+		ui.Column(c).Fill().Children(func() {
+			a.titleStrip(c)
+			a.appUpdateDialog(c)
+		})
+	}, 1024, 768)
+	view.SetLocale("zh-CN")
+	click := func(label string) {
+		t.Helper()
+		if err := view.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		view.Frame()
+	}
+
+	click("稍后")
+	if a.appUpdate.show {
+		t.Fatal("Later did not hide the ready update prompt")
+	}
+	click("应用")
+	click("检查更新")
+	if !a.appUpdate.show {
+		t.Fatal("manual update check did not reopen the ready update prompt")
+	}
+	if _, ok := view.AccessByRole(ui.RoleButton, "安装并重启"); !ok {
+		t.Fatalf("reopened ready prompt omitted the install action: %v", view.AccessAll())
+	}
+}

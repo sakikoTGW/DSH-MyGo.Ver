@@ -1,7 +1,7 @@
 package workflowui
 
 import (
-	"dsh-mygo/internal/plugins/nativeplugin/primitives"
+	"dsh-mygo/internal/plugins/shared/primitives"
 	"github.com/egoist/mygo/ui"
 )
 

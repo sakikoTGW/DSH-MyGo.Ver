@@ -9,9 +9,26 @@ import (
 
 func resetWindowChromeForNoticeTest(t *testing.T) {
 	t.Helper()
-	previous := shellWindow
-	shellWindow = windowChrome{}
-	t.Cleanup(func() { shellWindow = previous })
+	// windowChrome owns a mutex; reset fields under the lock instead of copying
+	// the struct (go vet's copylocks).
+	shellWindow.mu.Lock()
+	tray := shellWindow.tray
+	quitConfirmed, quitPending, hidePending := shellWindow.quitConfirmed, shellWindow.quitPending, shellWindow.hidePending
+	stateDir, acknowledged := shellWindow.backgroundStateDir, shellWindow.backgroundAcknowledged
+	quitEpoch, exclusiveQuit := shellWindow.quitEpoch, shellWindow.exclusiveQuit
+	shellWindow.tray = nil
+	shellWindow.quitConfirmed, shellWindow.quitPending, shellWindow.hidePending = false, false, false
+	shellWindow.backgroundStateDir, shellWindow.backgroundAcknowledged = "", false
+	shellWindow.quitEpoch, shellWindow.exclusiveQuit = 0, false
+	shellWindow.mu.Unlock()
+	t.Cleanup(func() {
+		shellWindow.mu.Lock()
+		shellWindow.tray = tray
+		shellWindow.quitConfirmed, shellWindow.quitPending, shellWindow.hidePending = quitConfirmed, quitPending, hidePending
+		shellWindow.backgroundStateDir, shellWindow.backgroundAcknowledged = stateDir, acknowledged
+		shellWindow.quitEpoch, shellWindow.exclusiveQuit = quitEpoch, exclusiveQuit
+		shellWindow.mu.Unlock()
+	})
 }
 
 func TestBackgroundNoticeCancelLeavesWindowAndMarkerUntouched(t *testing.T) {

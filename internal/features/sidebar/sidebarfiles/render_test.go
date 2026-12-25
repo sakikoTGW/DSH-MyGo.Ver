@@ -1,6 +1,7 @@
 package sidebarfiles
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -306,10 +307,9 @@ func TestNavigatorShowsTheTreeBeforeASearchSettles(t *testing.T) {
 }
 
 // TestFileTreeMetricsMatchTheSheet pins the numbers the rows are built from
-// (FileTree.module.css: `.action` padding 5px 10px and gap 6px, `.level .level`
-// `padding-left: calc(16px + 6px)`, `.note` padding 3px 10px at 12px,
-// `--dsw-radius-md`; FilesBody.module.css: `.header` 38px, `.tool` 28px with a
-// 15px glyph, `--files-search-bar-height: 42px`, `.body` 8px 0 8px 8px).
+// (FileTree.module.css:8-10 nested indent 18px; `.action` padding 5px 10px and
+// gap 6px; `.note` padding 3px 10px at 12px; `--dsw-radius-md`; FilesBody.module.css:
+// `.header` 38px, `.tool` 28px with a 15px glyph, `--files-search-bar-height: 42px`, `.body` 8px 0 8px 8px).
 func TestFileTreeMetricsMatchTheSheet(t *testing.T) {
 	cases := []struct {
 		name string
@@ -319,7 +319,7 @@ func TestFileTreeMetricsMatchTheSheet(t *testing.T) {
 		{"row height", RowHeight, 30},
 		{"row inset", RowPaddingX, 10},
 		{"glyph gap", RowGap, 6},
-		{"level indent", LevelIndent, 22},
+		{"level indent", LevelIndent, 18},
 		{"glyph size", GlyphSize, 16},
 		{"name font size", NameFontSize, 13},
 		{"name line height", NameLineHeight, 20},
@@ -359,5 +359,142 @@ func TestTitleAndToggle(t *testing.T) {
 	}, 240, 80)
 	if !closed.HasText("显示文件树") {
 		t.Fatalf("a closed navigator must offer to show it: %v", closed.Texts())
+	}
+}
+
+// TestLevelIndentMatchesOfficialFileTree guards the 18px nested level from
+// FileTree.module.css:8-10.
+func TestLevelIndentMatchesOfficialFileTree(t *testing.T) {
+	if LevelIndent != 18 {
+		t.Fatalf("nested indent = %vpx, want official 18px", LevelIndent)
+	}
+}
+
+// TestFileTreeUsesOpenAndClosedFolderGlyphs verifies FileTree.tsx:230-233's
+// expansion-specific folder glyphs and ensures directories bypass file artwork.
+func TestFileTreeUsesOpenAndClosedFolderGlyphs(t *testing.T) {
+	deps := newTreeDeps()
+	var glyphs []string
+	var fileIcons []string
+	deps.Glyph = func(c *ui.Context, name string, size float32) ui.Element {
+		glyphs = append(glyphs, name)
+		return fakeGlyph(c, name, size)
+	}
+	deps.FileIcon = func(path string, size float32) ui.Element {
+		fileIcons = append(fileIcons, path)
+		return ui.Element{}
+	}
+	input := TreeInput{
+		Root: "/w",
+		Entries: []TreeEntry{
+			{Path: "/w/closed", Name: "closed", Meta: DirectoryKind()},
+			{Path: "/w/open", Name: "open", Meta: DirectoryKind()},
+			{Path: "/w/README.md", Name: "README.md"},
+		},
+		Expanded: []string{"/w", "/w/open"},
+	}
+	_ = renderTree(t, deps, input, 320, 240)
+	want := map[string]bool{"folder-close-regular": false, "folder-open-regular": false}
+	for _, glyph := range glyphs {
+		if _, known := want[glyph]; known {
+			want[glyph] = true
+		}
+	}
+	for glyph, seen := range want {
+		if !seen {
+			t.Errorf("folder glyph %q was not drawn; glyphs=%v", glyph, glyphs)
+		}
+	}
+	if len(fileIcons) != 1 || fileIcons[0] != "/w/README.md" {
+		t.Fatalf("file-type icons = %v, want only the file path", fileIcons)
+	}
+}
+
+// TestSearchTreeUsesItsOwnToggleCallback proves FileNavigator.tsx:265-270
+// routes result expansion separately from the ordinary FileTree callback.
+func TestSearchTreeUsesItsOwnToggleCallback(t *testing.T) {
+	deps := newTreeDeps()
+	result := SearchResultOf("main", "/w", WorkspaceSearchAnswer{
+		Matches: []SearchMatch{{Path: "src/main.go", Kind: KindFile}},
+	}, DefaultSearchPreferences())
+	state := NewFilesState()
+	state.Start("pane", "/w")
+	state.Toggled("pane", "/w/src")
+	state.Pane("pane").Search = &FilesSearchState{Result: &result}
+	deps.SearchToggle = func(entry TreeEntry) { state.SearchToggled("pane", entry.Path) }
+	searchTree := SearchTreeInput(*result.Tree, result.Query, "", false)
+	view := ui.NewTester(func(c *ui.Context) {
+		Navigator(c, deps.Deps, NavigatorInput{
+			Page:       true,
+			Search:     state.Pane("pane").Search,
+			SearchTree: &searchTree,
+		})
+	}, 420, 320)
+	if err := view.Click("src"); err != nil {
+		t.Fatalf("clicking the search result directory: %v", err)
+	}
+	if containsPath(result.Tree.Expanded, "/w/src") {
+		t.Fatalf("search directory remained expanded after its click: %v", result.Tree.Expanded)
+	}
+	tree, _ := state.Tree("pane")
+	if !containsPath(tree.Expanded, "/w/src") {
+		t.Fatalf("search toggle changed ordinary tree expansion: %v", tree.Expanded)
+	}
+	if len(deps.toggled) != 0 {
+		t.Fatalf("search result called ordinary toggle: %v", deps.toggled)
+	}
+
+	normal := TreeInput{
+		Root:     "/w",
+		Entries:  []TreeEntry{{Path: "/w/src", Name: "src", Meta: DirectoryKind()}},
+		Expanded: []string{"/w"},
+	}
+	before := append([]string(nil), result.Tree.Expanded...)
+	normalView := renderTree(t, deps, normal, 320, 240)
+	if err := normalView.Click("src"); err != nil {
+		t.Fatalf("clicking the ordinary tree directory: %v", err)
+	}
+	if len(deps.toggled) != 1 || deps.toggled[0].Path != "/w/src" {
+		t.Fatalf("ordinary toggles = %v, want /w/src", deps.toggled)
+	}
+	if !slices.Equal(before, result.Tree.Expanded) {
+		t.Fatalf("ordinary toggle changed search expansion: %v -> %v", before, result.Tree.Expanded)
+	}
+}
+
+// TestNavigatorShowsZeroSearchCount and TestSearchStatusPendingUsesStateDot
+// cover FileNavigator.tsx:392-396's count and pending status presentation.
+func TestNavigatorShowsZeroSearchCount(t *testing.T) {
+	deps := newTreeDeps()
+	result := SearchResultOf("missing", "/w", WorkspaceSearchAnswer{}, DefaultSearchPreferences())
+	view := ui.NewTester(func(c *ui.Context) {
+		Navigator(c, deps.Deps, NavigatorInput{Page: true, Search: &FilesSearchState{Result: &result}})
+	}, 420, 320)
+	if !view.HasText("0 个结果") {
+		t.Fatalf("zero-result count is missing: %v", view.Texts())
+	}
+}
+
+func TestSearchStatusPendingUsesStateDot(t *testing.T) {
+	deps := newTreeDeps()
+	view := ui.NewTester(func(c *ui.Context) {
+		SearchStatus(c, deps.Deps, 0, false, true)
+	}, 120, 24)
+	if view.HasText("…") {
+		t.Fatalf("pending status is text instead of a state dot: %v", view.Texts())
+	}
+	img := view.Image()
+	background := img.RGBAAt(0, 0)
+	painted := false
+	for y := img.Bounds().Min.Y; y < img.Bounds().Max.Y && !painted; y++ {
+		for x := img.Bounds().Min.X; x < img.Bounds().Max.X; x++ {
+			if img.RGBAAt(x, y) != background {
+				painted = true
+				break
+			}
+		}
+	}
+	if !painted {
+		t.Fatal("pending state dot did not paint any pixels")
 	}
 }

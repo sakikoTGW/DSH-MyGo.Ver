@@ -26,6 +26,8 @@ type nativeConfigFormsService struct {
 	lastError    any
 	version      uint64
 	generation   uint64
+	workspace    uint64
+	bindWrite    func() nativeSettingsCall
 	loading      chan struct{}
 	rerun        bool
 	forms        map[string]*nativeConfigForm
@@ -50,15 +52,22 @@ func newNativeConfigFormsService(call nativeSettingsCall) *nativeConfigFormsServ
 
 func (a *desktop) nativeConfigFormsFace() *nativeConfigFormsService {
 	if a.nativeConfigForms == nil {
-		s := newNativeConfigFormsService(func(ctx context.Context, method string, args ...any) (json.RawMessage, error) {
-			client := a.nativePluginAdminClient("settings")
-			if client == nil {
-				return nil, errors.New("settings Host connection is unavailable")
+		call := func(client *dsh.Client) nativeSettingsCall {
+			return func(ctx context.Context, method string, args ...any) (json.RawMessage, error) {
+				if client == nil {
+					return nil, errors.New("settings Host connection is unavailable")
+				}
+				ctx, cancel := context.WithTimeout(ctx, nativePluginHostCallLimit)
+				defer cancel()
+				return client.AdminCall(ctx, "settings", method, args...)
 			}
-			ctx, cancel := context.WithTimeout(ctx, nativePluginHostCallLimit)
-			defer cancel()
-			return client.Call(ctx, "settings", method, args...)
+		}
+		s := newNativeConfigFormsService(func(ctx context.Context, method string, args ...any) (json.RawMessage, error) {
+			return call(a.nativePluginAdminClient("settings"))(ctx, method, args...)
 		})
+		if a.isolateWorkspaces {
+			s.bindWrite = func() nativeSettingsCall { return call(a.nativePluginAdminClient("settings")) }
+		}
 		s.accept = func(_ settingsDescribeView) {
 			apply := func() {
 				s.mu.Lock()
@@ -133,6 +142,25 @@ func (s *nativeConfigFormsService) form(id string) *nativeConfigForm {
 	s.forms[id] = f
 	s.deriveLocked(f)
 	return f
+}
+
+// Bound plugin faces survive navigation. Clear their snapshots in place and
+// invalidate both queued mutations and old describe responses.
+func (s *nativeConfigFormsService) changeWorkspace() {
+	s.mu.Lock()
+	s.workspace++
+	s.generation++
+	s.view, s.lastError, s.status = nil, nil, "idle"
+	s.version++
+	for _, f := range s.forms {
+		f.pendingRevision = nil
+		f.generation++
+		f.version++
+		f.snapshot = map[string]any{"status": "loading", "value": nil, "base": nil, "user": nil, "revision": nil, "writable": false}
+	}
+	listeners := s.notifyLocked()
+	s.mu.Unlock()
+	nativeConfigNotify(listeners)
 }
 
 func (s *nativeConfigFormsService) deriveLocked(f *nativeConfigForm) {
@@ -314,6 +342,10 @@ func (f *nativeConfigForm) enqueue(ops []settingsPathOp, expected *int64) func(c
 	f.tail = done
 	f.generation++
 	generation := f.generation
+	workspace, call := s.workspace, s.call
+	if s.bindWrite != nil {
+		call = s.bindWrite()
+	}
 	s.mu.Unlock()
 	return func(ctx context.Context) (any, error) {
 		defer close(done)
@@ -323,6 +355,10 @@ func (f *nativeConfigForm) enqueue(ops []settingsPathOp, expected *int64) func(c
 			return false, ctx.Err()
 		}
 		s.mu.Lock()
+		if s.workspace != workspace {
+			s.mu.Unlock()
+			return false, context.Canceled
+		}
 		revision := f.snapshot["revision"]
 		if f.pendingRevision != nil {
 			revision = *f.pendingRevision
@@ -335,7 +371,7 @@ func (f *nativeConfigForm) enqueue(ops []settingsPathOp, expected *int64) func(c
 		if revision != nil {
 			args = append(args, revision)
 		}
-		raw, err := s.call(ctx, "mutate", args...)
+		raw, err := call(ctx, "mutate", args...)
 		refused := false
 		if err != nil {
 			var requestErr *dsh.RequestError
@@ -366,6 +402,10 @@ func (f *nativeConfigForm) enqueue(ops []settingsPathOp, expected *int64) func(c
 			}
 		}
 		s.mu.Lock()
+		if s.workspace != workspace {
+			s.mu.Unlock()
+			return false, context.Canceled
+		}
 		latest := generation == f.generation
 		if !refused && !latest {
 			revision := row.Revision
@@ -382,13 +422,20 @@ func (f *nativeConfigForm) enqueue(ops []settingsPathOp, expected *int64) func(c
 			return false, nil
 		}
 		if latest {
-			s.acceptView(row)
+			s.acceptViewInWorkspace(row, &workspace)
 		}
 		return true, nil
 	}
 }
 func (s *nativeConfigFormsService) acceptView(row settingsNamespaceView) {
+	s.acceptViewInWorkspace(row, nil)
+}
+func (s *nativeConfigFormsService) acceptViewInWorkspace(row settingsNamespaceView, workspace *uint64) {
 	s.mu.Lock()
+	if workspace != nil && s.workspace != *workspace {
+		s.mu.Unlock()
+		return
+	}
 	if s.view == nil {
 		s.generation++
 		if s.loading != nil {

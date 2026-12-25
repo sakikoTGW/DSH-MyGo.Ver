@@ -1,0 +1,17 @@
+{
+  "name": "mygo-genui-computed-vendor",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "@formatjs/intl-getcanonicallocales": "2.5.6",
+    "@formatjs/intl-locale": "4.2.13",
+    "@formatjs/intl-numberformat": "8.15.6",
+    "@formatjs/intl-pluralrules": "5.4.6",
+    "cldr-numbers-full": "47.0.0",
+    "esbuild": "0.27.0",
+    "fast-xml-parser": "5.3.3"
+  }
+}

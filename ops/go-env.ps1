@@ -4,6 +4,7 @@
 # from confined processes, so builds use the workspace toolchain and caches.
 
 $workspaceRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $workspaceRoot 'scripts\windows-executable-integrity.ps1')
 $env:GOTOOLCHAIN = 'local'
 $env:GOMODCACHE = Join-Path $workspaceRoot '.research\windows-probe\go-mod'
 $env:GOCACHE = Join-Path $workspaceRoot '.research\go-build'
@@ -31,9 +32,11 @@ function global:Invoke-MyGoBuild {
     param(
         [string]$Name = 'agent',
         [switch]$Automation,
-        [switch]$Canonical
+        [switch]$Canonical,
+        [switch]$Development,
+        [string]$OutputDirectory = ''
     )
-    $outDir = if ($Canonical) { Join-Path $workspaceRoot 'dist' } else { Join-Path $workspaceRoot '.research\builds' }
+    $outDir = if ($OutputDirectory) { $OutputDirectory } elseif ($Canonical) { Join-Path $workspaceRoot 'dist' } else { Join-Path $workspaceRoot '.research\builds' }
     New-Item -ItemType Directory -Force -Path $outDir | Out-Null
     $suffix = if ($Automation) { '-automation' } else { '' }
     $output = if ($Canonical) {
@@ -41,23 +44,34 @@ function global:Invoke-MyGoBuild {
     } else {
         Join-Path $outDir "$Name$suffix.exe"
     }
+    $buildClock = [Diagnostics.Stopwatch]::StartNew()
     Push-Location $workspaceRoot
     try {
         if ($Automation) {
-            & go build -tags e2e -o $output ./cmd/dsh-mygo 2>&1 | ForEach-Object { $_ }
+            & go build -tags e2e -o $output ./cmd/dsh-mygo 2>&1 | ForEach-Object { Write-Host $_ }
         } else {
-            & go build -trimpath -ldflags '-s -w -H windowsgui -X github.com/egoist/mygo.production=1' -o $output ./cmd/dsh-mygo 2>&1 | ForEach-Object { $_ }
+            $buildArguments = @('build', '-trimpath', '-ldflags', '-s -w -H windowsgui -X github.com/egoist/mygo.production=1')
+            # This large UI package takes much longer to inline after each edit.
+            # Keep its normal optimizations in release and automation builds.
+            if ($Development) { $buildArguments += '-gcflags=dsh-mygo/internal/app=-l' }
+            $buildArguments += @('-o', $output, './cmd/dsh-mygo')
+            & go @buildArguments 2>&1 | ForEach-Object { Write-Host $_ }
         }
         $code = $LASTEXITCODE
+        if ($Development) { Write-Host ('compile: {0:N2}s' -f $buildClock.Elapsed.TotalSeconds) }
         if ($code -eq 0) {
+            Set-MyGoExecutableIntegrity $output
+            $buildClock.Restart()
             $nativeCache = $env:LOCALAPPDATA
             try {
                 $env:LOCALAPPDATA = Join-Path $workspaceRoot '.research\native-cache'
-                & go run ./tools/terminal-library $outDir 2>&1 | ForEach-Object { $_ }
+                & go run ./tools/terminal-library $outDir 2>&1 | ForEach-Object { Write-Host $_ }
                 $code = $LASTEXITCODE
             } finally {
                 $env:LOCALAPPDATA = $nativeCache
             }
+            if ($Development) { Write-Host ('terminal library: {0:N2}s' -f $buildClock.Elapsed.TotalSeconds) }
+            if ($code -eq 0) { & (Join-Path $workspaceRoot 'scripts/stage-genui-licenses.ps1') -Destination $outDir | Out-Null }
         }
     } finally {
         Pop-Location

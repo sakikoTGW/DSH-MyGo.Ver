@@ -15,10 +15,9 @@ import (
 )
 
 // workspaceSwitchFixture is the window state just before a workspace switch:
-// two known workspaces, 甲 connected and showing the shell, and 乙's runtime
-// already being started. reconnect leaves that runtime entry pending while
-// dsh.New runs (runtime.go:46-88), so the fixture seeds the same entry instead
-// of spawning a Host from a unit test.
+// two known workspaces share the connected Host, with 甲 showing the shell.
+// The sidebar has both workspace lists so these UI tests exercise navigation
+// without starting a runtime.
 func workspaceSwitchFixture(t *testing.T) (a *desktop, current, next workspace.Project) {
 	t.Helper()
 	root := t.TempDir()
@@ -41,6 +40,7 @@ func workspaceSwitchFixture(t *testing.T) (a *desktop, current, next workspace.P
 	if err != nil {
 		t.Fatal(err)
 	}
+	client := &dsh.Client{}
 	a = &desktop{
 		ctx:      context.Background(),
 		window:   &mygo.Window{},
@@ -48,9 +48,9 @@ func workspaceSwitchFixture(t *testing.T) (a *desktop, current, next workspace.P
 		stateDir: t.TempDir(),
 		projects: store.Snapshot().Projects,
 		project:  current,
-		client:   &dsh.Client{},
+		client:   client,
 		runtimes: map[string]*projectRuntime{
-			next.Path: {active: map[string]struct{}{}},
+			current.Path: {client: client, active: map[string]struct{}{}},
 		},
 		sessions: []dsh.Session{{ID: "session-a", Title: "甲会话"}},
 		workspaceSessions: map[string][]dsh.Session{
@@ -64,27 +64,23 @@ func workspaceSwitchFixture(t *testing.T) (a *desktop, current, next workspace.P
 	return a, current, next
 }
 
-// requireWorkspaceSwitchKeptTheShell checks the state a workspace switch must
-// leave: the new workspace selected, the previous project's connection released,
-// and the window still showing the shell instead of the full-window startup
-// screen, with the new workspace's known Session rows still listed.
+// requireWorkspaceSwitchKeptTheShell checks the visible result of navigation:
+// the new workspace is selected, the shell stays visible, and the new workspace's
+// known Session rows remain available. Shared-Host connection identity is not a
+// UI navigation assertion.
 func requireWorkspaceSwitchKeptTheShell(t *testing.T, a *desktop, current, next workspace.Project) {
 	t.Helper()
 	if a.project.Path != next.Path {
 		t.Fatalf("selected workspace = %q, want %q", a.project.Path, next.Path)
-	}
-	if a.client != nil {
-		t.Fatal("switching workspaces kept the previous workspace's connection")
 	}
 	view := ui.NewTester(a.view, 1448, 838)
 	view.SetLocale("zh-CN")
 	if view.HasText("正在启动 DSH…") {
 		t.Fatalf("switching %q -> %q fell back to the startup screen: %q", current.Name, next.Name, view.Texts())
 	}
-	// The shell stays: the sidebar and its workspace rows, the local connecting
-	// state inside the conversation area (official empty-session copy), and the
-	// Session rows already known for the new workspace.
-	for _, visible := range []string{"工作区", "新会话", current.Name, next.Name, "正在连接 DSH", "乙会话"} {
+	// Navigation keeps the sidebar and both workspace groups while exposing the
+	// Session rows already known for the newly selected workspace.
+	for _, visible := range []string{"工作区", "新会话", current.Name, next.Name, "乙会话"} {
 		if !view.HasText(visible) {
 			t.Fatalf("switched window lost %q: %q", visible, view.Texts())
 		}
@@ -124,7 +120,7 @@ func TestWorkspaceFoldersToggleWithoutSwitchingConversation(t *testing.T) {
 	}
 }
 
-// Explicit workspace selection reconnects in place and keeps the shell.
+// Explicit workspace selection keeps the shell while using the shared Host.
 func TestWorkspaceSwitchesFromEveryEntryKeepTheShell(t *testing.T) {
 	entries := []struct {
 		name string
@@ -170,6 +166,48 @@ func TestWorkspaceSwitchesFromEveryEntryKeepTheShell(t *testing.T) {
 	}
 }
 
+func TestNewSessionInAnotherConnectedWorkspaceStartsDuringSwitch(t *testing.T) {
+	a, current, next := workspaceSwitchFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // Prevent the zero-value fixture client from issuing runtime I/O.
+	a.ctx = ctx
+
+	view := ui.NewTester(a.view, 1024, 768)
+	view.SetLocale("zh-CN")
+	row, ok := view.Find(next.Name)
+	if !ok {
+		t.Fatalf("target workspace row %q is missing: %q", next.Name, view.Texts())
+	}
+	view.Move(row.X+row.W/2, row.Y+row.H/2)
+	view.Frame()
+	if err := view.Click("在工作区中新建会话"); err != nil {
+		t.Fatalf("click target workspace new-session action: %v; visible: %q", err, view.Texts())
+	}
+	view.Frame()
+
+	// A pending creation must not displace the current editor before DSH
+	// returns a session. The cancelled fixture never completes this request.
+	if a.project.Path != current.Path {
+		t.Fatalf("switched to %q before creation completed", a.project.Path)
+	}
+	if n := a.sessionNavigation; n == nil || !n.create || n.path != next.Path || n.client != a.client {
+		t.Fatalf("new-session request did not target %q on the connected Host", next.Path)
+	}
+	if a.nativeWorkspace.sidebar.createIn != "" {
+		t.Fatalf("new-session intent was left pending for a future workspace switch: %q", a.nativeWorkspace.sidebar.createIn)
+	}
+	if !a.opening {
+		t.Fatal("the new Session did not enter its opening state during the workspace switch")
+	}
+	if !view.HasText("正在连接 DSH") {
+		t.Fatalf("the Shell did not show the new Session's connecting state: %q", view.Texts())
+	}
+	saveSidebarEvidence(t, view, "workspace-new-session-action.png")
+	if button, ok := view.AccessByRole(ui.RoleButton, "在工作区中新建会话"); !ok || !button.Disabled {
+		t.Fatalf("the target workspace action was not disabled while its new Session opens: %+v, found=%v", button, ok)
+	}
+}
+
 // The startup screen keeps its job: before this window has ever shown a
 // connected shell, a selected project without a connection is what the user
 // sees, including its retry and 打开项目文件夹 actions (view.go startupView).
@@ -183,5 +221,45 @@ func TestFirstConnectionStillShowsTheStartupScreen(t *testing.T) {
 	view.SetLocale("zh-CN")
 	if !view.HasText("正在启动 DSH…") {
 		t.Fatalf("first connection is missing the startup screen: %q", view.Texts())
+	}
+	r := &projectRuntime{startupPhase: "plugins"}
+	a.runtimes = map[string]*projectRuntime{a.project.Path: r}
+	view.Frame()
+	if !view.HasText("正在加载 DSH 插件…") {
+		t.Fatalf("plugin startup phase is hidden: %q", view.Texts())
+	}
+	r.startupPhase = "administration"
+	view.Frame()
+	if !view.HasText("正在连接工作区…") || view.HasText("正在加载 DSH 插件…") {
+		t.Fatalf("stale plugin startup phase: %q", view.Texts())
+	}
+}
+
+func TestFirstConnectionOnlyOffersTheConversationComposer(t *testing.T) {
+	a, _, _ := workspaceSwitchFixture(t)
+	client := a.client
+	a.client, a.connecting, a.launchedWithProject = nil, true, true
+	a.project.Draft = "已有草稿"
+	a.restoreProjectComposerDraft(a.project)
+	t.Cleanup(func() { a.flushDraft() })
+	view := ui.NewTester(a.view, 1180, 800)
+	view.SetLocale("zh-CN")
+	view.Frame()
+	if _, found := view.Find("消息"); found {
+		t.Fatal("the startup screen exposed an editor")
+	}
+	if active, _ := view.TextInputActive(); active {
+		t.Fatal("the startup screen took keyboard input")
+	}
+	view.Type("启动期间")
+	view.Key(0, ui.KeyEnter)
+	if a.draft != "已有草稿" || a.sendAfterOpen || a.enterAttempt != nil {
+		t.Fatal("startup input changed or submitted the saved draft")
+	}
+	a.client, a.connecting = client, false
+	view.Frame()
+	view.Type("续写")
+	if a.draft != "已有草稿续写" {
+		t.Fatalf("the connected composer did not resume the saved draft: %q", a.draft)
 	}
 }

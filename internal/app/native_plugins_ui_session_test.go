@@ -62,7 +62,8 @@ func TestInstalledSDKUiSessionMarksReachHostAndSharedReadingOwner(t *testing.T) 
 	if runtimeRoot == "" {
 		t.Skip("set DSH_MYGO_RUNTIME_ROOT for real Session reading integration")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	// A cold Host may take the full startup budget before the UI can mark a session.
+	ctx, cancel := context.WithTimeout(context.Background(), dsh.StartupTimeout+45*time.Second)
 	defer cancel()
 	state, cwd := t.TempDir(), t.TempDir()
 	client, err := dsh.New(ctx, dsh.Config{RuntimeRoot: runtimeRoot, StateDir: state, ManagementStateDir: state, WorkingDirectory: cwd})

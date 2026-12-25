@@ -27,6 +27,19 @@ var agentPresetGuides = map[string]agentPresetGuide{
 			"> 阅读项目中的 Markdown 记录，整理已经达成的结论和仍待确认的问题，并附上对应文件链接。\n\n" +
 			"预期产出：一份带来源引用的总结，方便回到原文核对。",
 	},
+	"chat": {
+		intro: "新建任务时选择「聊天模式」，直接提问、讨论想法，或让它上网查资料。",
+		explanation: "### 包含哪些能力\n\n" +
+			"系统提示词只有一句，工具只有联网搜索和阅读链接。每次发消息时会把日期、星期和语言告诉模型。上下文压力达到阈值时自动压缩较早历史。Agent 空闲时可输入 /compact 手动压缩。内置预设不加载 Skills、计划、文件工具和终端。\n\n" +
+			"### 什么时候选\n\n" +
+			"适合对话，以及需要从网上获取最新信息的问题。它不能读取或修改工作区里的文件，也不能运行命令。这类工作请用标准模式。",
+		usage: "### 询问最近的事\n\n" +
+			"> Node.js 最新的稳定版有哪些主要变化？列出要点并附上来源链接。\n\n" +
+			"回答会附上所用网页的链接。\n\n" +
+			"### 讨论一个想法\n\n" +
+			"> 我要给工程团队做十分钟的分享，主题是提示词缓存。帮我列一个提纲，并建议一个值得展示的例子。\n\n" +
+			"提纲会直接显示在对话中，不会创建文件。",
+	},
 	"ptc": {
 		intro: "新建任务时选择「PTC 模式」，说明输入文件、处理规则和输出格式。代码由 Agent 编写。",
 		explanation: "### 怎样调用工具\n\n" +
@@ -93,7 +106,7 @@ func (a *desktop) settingsAgentPresetGuideDialog(c *ui.Context) {
 	name := a.settings.presetGuidePreset
 	for _, p := range a.settings.presets {
 		if p.ID == a.settings.presetGuidePreset {
-			name, _ = agentPresetCopy(p)
+			name, _ = localizedAgentPresetCopy(c, p)
 			break
 		}
 	}

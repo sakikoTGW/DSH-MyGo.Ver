@@ -47,6 +47,10 @@ function drive(...args) {
   assert.equal(result.status, 0, 'Driver ' + args[0] + ': ' + result.stdout + result.stderr)
   return result.stdout
 }
+function wake() {
+  const type = 'using System;using System.Runtime.InteropServices;public static class W{[DllImport("user32.dll")]public static extern bool ShowWindowAsync(IntPtr h,int n);[DllImport("user32.dll")]public static extern bool SetForegroundWindow(IntPtr h);}'
+  spawnSync('powershell.exe', ['-NoProfile', '-Command', `Add-Type -TypeDefinition '${type}'; $p=Get-Process -Id ${desktop.pid}; [W]::ShowWindowAsync($p.MainWindowHandle,9); [W]::SetForegroundWindow($p.MainWindowHandle)`], { env, cwd: root, windowsHide: true, timeout: 10000 })
+}
 const snapshot = () => JSON.parse(drive('snapshot', '--json'))
 const nodes = () => snapshot().nodes
 async function until(check, what, timeout = 45000) {
@@ -77,6 +81,17 @@ async function launch() {
   await until(() => runDriver(['open', '--socket', socket], 2000).status === 0, 'native automation socket', 20000)
   attached = true
   await until(() => {
+    const windows = JSON.parse(drive('windows', '--json')).windows ?? []
+    const content = windows.find(window => window.kind === 'content' && window.visible)
+    if (!content) return false
+    if (contentWindow !== content.id) {
+      drive('window', String(content.id))
+      contentWindow = content.id
+    }
+    return true
+  }, 'native content window')
+  wake()
+  await until(() => {
     const tree = nodes()
     const error = tree.find(n => /DSH 启动失败|打开会话失败/.test(n.label ?? ''))
     if (error) throw new Error(error.label)
@@ -86,8 +101,24 @@ async function launch() {
 async function quit() {
   // Quit flushes the real store; closing the window would only hide it to tray.
   drive('key', 'Esc', '--settle', '--timeout', '2s')
-  await click('应用', 'button')
-  const exit = await until(() => nodes().find(n => n.role === 'button' && n.label === '退出'), 'quit menu item')
+  if (contentWindow !== undefined) {
+    const windows = JSON.parse(drive('windows', '--json')).windows ?? []
+    const content = windows.find(window => window.id === contentWindow && window.visible)
+    if (content) drive('window', String(content.id))
+  }
+  let exit
+  wake()
+  for (let attempt = 0; attempt < 3 && !exit; attempt++) {
+    try {
+      const application = await until(() => nodes().find(n => n.role === 'menuButton' && n.label === '应用' && n.actions?.includes('press')), 'application menu', 2500)
+      drive('press', 'id=' + application.id, '--settle', '--timeout', '3s')
+      exit = await until(() => nodes().find(n => n.role === 'menuItem' && n.label === '退出' && n.actions?.includes('press')), 'quit menu item', 2500)
+    } catch (error) {
+      if (desktop.exitCode !== null) break
+      drive('key', 'Esc', '--settle', '--timeout', '1s')
+    }
+  }
+  assert.ok(exit, 'quit menu item')
   const clicked = runDriver(['click', 'id=' + exit.id])
   assert.ok(clicked.status === 0 || clicked.stderr.includes('no_window: window') && clicked.stderr.includes('closed'), 'Quit click failed: ' + clicked.stdout + clicked.stderr)
   const deadline = Date.now() + 15000
@@ -96,7 +127,7 @@ async function quit() {
   attached = false
 }
 
-let callSeen = false, toolSucceeded = false, originalRequestSeen = false
+let callSeen = false, toolSucceeded = false, originalRequestSeen = false, contentWindow
 const server = createServer(async (req, res) => {
   const chunks = []
   for await (const chunk of req) chunks.push(chunk)
@@ -127,15 +158,27 @@ const server = createServer(async (req, res) => {
   res.end()
 })
 function visible(text) { return nodes().some(n => n.role === 'text' && n.label === text) }
-async function control(label) {
-  for (let i = 0; i < 12; i++) {
-    const tree = nodes(), timeline = tree.find(n => n.label === '会话内容')
-    const node = tree.find(n => n.label === label && n.actions?.includes('press'))
-    if (node && (!timeline || node.bounds.y >= timeline.bounds.y && node.bounds.y + node.bounds.height <= timeline.bounds.y + timeline.bounds.height)) return node
-    assert.ok(timeline, 'conversation viewport')
-    drive('wheel', 'id=' + timeline.id, '0', '-180', '--precise', '--settle', '--timeout', '3s')
+function visibleIn(node, timeline) {
+  if (!timeline) return true
+  if (node.bounds.height <= 0) return false
+  const center = node.bounds.y + node.bounds.height / 2
+  return center >= timeline.bounds.y && center <= timeline.bounds.y + timeline.bounds.height
+}
+async function reveal(predicate, description) {
+  for (const direction of [-1, 1]) {
+    for (let scroll = 0; scroll < 24; scroll++) {
+      const tree = nodes()
+      const timeline = tree.find(n => n.role === 'list' && n.label === '会话内容')
+      const node = timeline && tree.find(n => predicate(n) && visibleIn(n, timeline))
+      if (node) return node
+      if (!timeline || scroll === 23) break
+      drive('wheel', 'id=' + timeline.id, '0', String(direction * 180), '--precise', '--settle', '--timeout', '3s')
+    }
   }
-  throw new Error('Missing visible control ' + label)
+  throw new Error('Missing visible ' + description + '; labels=' + nodes().map(n => n.role + ':' + n.label).filter(Boolean).join(' | '))
+}
+async function control(label) {
+  return reveal(n => n.label === label && n.actions?.includes('press'), 'control ' + label)
 }
 try {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -145,17 +188,17 @@ try {
   await launch()
   stage = 'real read tool invocation'
   await click('新会话', 'button')
-  const input = nodes().find(n => n.role === 'textField' && n.label === '消息')
+  const input = await until(() => nodes().find(n => n.role === 'textField' && n.label === '消息' && n.actions?.includes('setValue')), 'composer after new session')
   drive('fill', 'id=' + input.id, '读取 long.txt，检查长行排版。', '--settle', '--timeout', '3s')
   drive('key', 'Ctrl+Enter', '--settle', '--timeout', '3s')
   await until(() => visible('读取验收完成。'), 'real read response')
   assert.ok(callSeen && toolSucceeded && originalRequestSeen, 'installed runtime must read the project file successfully')
-  const process = nodes().find(n => n.actions?.includes('press') && /已完成.*用时/.test(n.label ?? ''))
-  if (process) drive('click', 'id=' + process.id, '--settle', '--timeout', '3s')
-  if (!nodes().some(n => n.label === '自动换行')) {
-    const row = await until(() => nodes().find(n => n.role === 'button' && n.actions?.includes('press') && /long\.txt/.test(n.label ?? '')), 'read disclosure row')
-    drive('click', 'id=' + row.id, '--settle', '--timeout', '3s')
-  }
+  const turnFold = await reveal(n => n.role === 'button' && n.actions?.includes('press') && (n.label ?? '').startsWith('已完成'), 'completed turn fold')
+  drive('press', 'id=' + turnFold.id, '--settle', '--timeout', '3s')
+  const group = await reveal(n => n.role === 'button' && n.actions?.includes('press') && /已读取文件/.test(n.label ?? ''), 'read process group')
+  drive('press', 'id=' + group.id, '--settle', '--timeout', '3s')
+  const row = await reveal(n => n.role === 'button' && n.actions?.includes('press') && /long\.txt/.test(n.label ?? ''), 'read disclosure row')
+  drive('press', 'id=' + row.id, '--settle', '--timeout', '3s')
   let toggle = await control('自动换行')
   const source = () => nodes().find(n => n.role === 'text' && n.label === longLine)
   const initial = source()

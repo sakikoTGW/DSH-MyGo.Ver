@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"dsh-mygo/internal/plugins/kernel/slots"
+	"dsh-mygo/internal/plugins/shared/slots"
 	mygoui "dsh-mygo/packages/mygo-ui"
 	"github.com/egoist/mygo/ui"
 )

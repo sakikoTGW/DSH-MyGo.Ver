@@ -257,7 +257,6 @@ async function focusComposer() {
 }
 const workspace = () => JSON.parse(readFileSync(path.join(state, 'workspace.json'), 'utf8'))
 const layoutOnly = process.argv.includes('--layout-only')
-const remotionSmoke = process.argv.includes('--remotion-smoke')
 const browserTitle = layoutOnly ? '浏览器' : 'Sidebar fixture one'
 const initialRequests = layoutOnly ? 0 : 1
 const blockedChecks = layoutOnly ? ['Real browser navigation, content retention and explicit page restore require separate verification'] : []
@@ -275,20 +274,14 @@ async function selectSession(session) {
   sessionTransitions.push({ previous, selected: workspace().projects[0].sessionId, commandKey: target.key })
 }
 try {
-  if (!remotionSmoke) {
-    const helper = path.join(root, 'scripts/fixtures/sidebar-dock-sessions.mjs')
-    for (const mode of ['create', 'verify']) command(process.execPath, [helper, '--runtime', path.resolve(runtime), '--scratch', scratch, '--mode', mode])
-    sessionFixture = JSON.parse(readFileSync(path.join(scratch, 'seeded-sessions.json'), 'utf8'))
-    assert.ok(sessionFixture.coldReadVerified, 'the three fixture Sessions survive a fresh SDK process')
-    writeFileSync(path.join(evidence, 'session-fixture.json'), JSON.stringify(sessionFixture, null, 2) + '\n', 'utf8')
-    writeFileSync(path.join(state, 'workspace.json'), JSON.stringify({ selectedPath: project, projects: [{ path: project, name: path.basename(project), sessionId: sessionFixture.sessions[0].id, draft: '' }] }, null, 2) + '\n', 'utf8')
-  }
+  const helper = path.join(root, 'scripts/fixtures/sidebar-dock-sessions.mjs')
+  for (const mode of ['create', 'verify']) command(process.execPath, [helper, '--runtime', path.resolve(runtime), '--scratch', scratch, '--mode', mode])
+  sessionFixture = JSON.parse(readFileSync(path.join(scratch, 'seeded-sessions.json'), 'utf8'))
+  assert.ok(sessionFixture.coldReadVerified, 'the three fixture Sessions survive a fresh SDK process')
+  writeFileSync(path.join(evidence, 'session-fixture.json'), JSON.stringify(sessionFixture, null, 2) + '\n', 'utf8')
+  writeFileSync(path.join(state, 'workspace.json'), JSON.stringify({ selectedPath: project, projects: [{ path: project, name: path.basename(project), sessionId: sessionFixture.sessions[0].id, draft: '' }] }, null, 2) + '\n', 'utf8')
   await launch()
-  if (remotionSmoke) await click('新会话')
-  await until(() => {
-    const id = workspace().projects[0].sessionId
-    return remotionSmoke ? id : id === sessionFixture.sessions[0].id
-  }, 'first Session saved')
+  await until(() => workspace().projects[0].sessionId === sessionFixture.sessions[0].id, 'first Session saved')
   const firstSession = workspace().projects[0].sessionId
   await focusComposer()
   drive('key', 'Ctrl+Alt+B', '--settle', '--timeout', '5s')
@@ -301,269 +294,245 @@ try {
   await until(tree => tree.some(n => n.label === '文件' && n.role === 'button'), 'guide entry opens the files page')
   checks.push('first sidebar open shows the official start page and choosing Files replaces it')
   await capture('01-docked-files')
-  if (remotionSmoke) {
-    await click('收起右侧边栏')
-    await click('Remotion')
-    await control('新建视频')
-    await capture('remotion-01-library')
-    await click('新建视频')
-    const title = 'Native Remotion sidebar acceptance'
-    const titleField = await control('视频标题', n => n.role === 'textField')
-    drive('fill', 'id=' + titleField.id, title, '--settle')
-    const bodyField = await control('视频正文', n => n.role === 'textField')
-    drive('fill', 'id=' + bodyField.id, 'Created through the native sidebar and real MediaWorkbench.', '--settle')
-    await click('保存工程')
-    await control(title, n => n.role === 'button')
-    await capture('remotion-02-saved-project')
-    checks.push('Remotion sidebar opens its real workbench and creates a saved project')
-    await stop()
-    await launch()
-    await click('Remotion')
-    await control(title, n => n.role === 'button')
-    await capture('remotion-03-restored-project')
-    checks.push('the saved Remotion project remains in the library after restarting the native application')
+  const dockedWidth = panes()[0].bounds.width
+  await click('新标签页', n => n.key === 'add')
+  await click('浏览器', n => n.key === 'browser')
+  const field = await control('输入 HTTP(S) 地址', n => n.role === 'textField')
+  drive('fill', 'id=' + field.id, origin + '/one', '--settle')
+  if (!layoutOnly) {
+    await click('前往')
+    await until(tree => requests.one === 1 && tree.some(n => n.label === browserTitle && n.role === 'button'), 'real page and title')
+    await assertLivePage('initial navigation')
   }
-  if (!remotionSmoke) {
-    const dockedWidth = panes()[0].bounds.width
+  await capture(layoutOnly ? '02-browser-start' : '02-browser-loaded')
+  await click('全屏')
+  const fullscreen = await until(tree => tree.find(n => n.label === '右侧边栏全屏'), 'manual fullscreen')
+  assert.ok(fullscreen.bounds.width > dockedWidth + 200, 'fullscreen expands the native panel')
+  await click('退出全屏')
+  await until(tree => !tree.some(n => n.label === '右侧边栏全屏') && panes(tree).length === 1, 'return to dock')
+  assert.ok(Math.abs(panes()[0].bounds.width - dockedWidth) < 2, 'fullscreen restores preferred track width')
+  assert.equal(requests.one, initialRequests, 'fullscreen preserves the loaded WebView')
+  await assertLivePage('fullscreen round trip')
+  checks.push(layoutOnly ? 'manual fullscreen returns to the original width and tab' : 'manual fullscreen returns to the original width and page')
+  await click('全屏')
+  const fileChip = await control('文件', n => n.role === 'button')
+  const browserChip = await control(browserTitle, n => n.role === 'button')
+  await drag(browserChip, fileChip.bounds.x + 2, fileChip.bounds.y + fileChip.bounds.height / 2)
+  await until(tree => {
+    const b = tree.find(n => n.label === browserTitle && n.role === 'button')
+    const f = tree.find(n => n.label === '文件' && n.role === 'button')
+    return b && f && b.bounds.x < f.bounds.x
+  }, 'browser reordered ahead of files')
+  await assertLivePage('tab reorder')
+  await capture('03-reordered-tabs')
+  checks.push('pointer drag reorders real tab chips')
+  await click('分割面板')
+  await until(tree => panes(tree).length === 2, 'two split panes')
+  const thirdPaneControls = nodes().filter(n => n.label === '最多支持两个面板')
+  assert.equal(thirdPaneControls.length, 2, 'both split panes retain a third-pane control')
+  assert.ok(thirdPaneControls.every(n => n.states?.includes('disabled')), 'third-pane controls are disabled')
+  await capture('04-two-panes')
+  const second = panes()[1]
+  const targetBody = await until(tree => tree.find(n => n.label === 'dock-body-' + second.label.slice('dock-pane-'.length)), 'second pane content bounds')
+  await drag(await control(browserTitle, n => n.role === 'button'), targetBody.bounds.x + targetBody.bounds.width / 2, targetBody.bounds.y + targetBody.bounds.height / 2)
+  await until(tree => floats(tree).length === 0 && browserField(tree)?.bounds.x > panes(tree)[1].bounds.x, 'browser moves to pane two without floating')
+  assert.equal(requests.one, initialRequests, 'cross-pane move preserves loaded page')
+  await assertLivePage('cross-pane move')
+  const divider = nodes().find(n => n.label?.startsWith('dock-divider-'))
+  assert.ok(divider, 'split divider exists')
+  const firstWidth = panes()[0].bounds.width
+  const dividerStart = { x: divider.bounds.x + 4, y: divider.bounds.y + 150 }
+  await drag(divider, dividerStart.x + 48, dividerStart.y, dividerStart)
+  await until(tree => panes(tree)[0].bounds.width > firstWidth + 30, 'split divider changes pane widths')
+  await capture('05-cross-pane-and-resize')
+  checks.push('split, cross-pane move and divider resize')
+  await drag(await control(browserTitle, n => n.role === 'button'), 140, 260)
+  const floating = await until(tree => floats(tree)[0], 'tab tears off into a floating panel')
+  const grip = nodes().find(n => n.label?.startsWith('dock-float-grip-'))
+  assert.ok(grip, 'float move grip')
+  await drag(grip, grip.bounds.x + 90, grip.bounds.y + 45, { x: grip.bounds.x + 25, y: grip.bounds.y + 14 })
+  const moved = await until(tree => floats(tree)[0]?.bounds.x > floating.bounds.x + 30 && floats(tree)[0], 'floating panel moves')
+  const handle = nodes().find(n => n.label === '调整面板大小')
+  assert.ok(handle, 'float resize handle')
+  const corner = { x: handle.bounds.x + 8, y: handle.bounds.y + 8 }
+  await drag(handle, corner.x + 50, corner.y + 30, corner)
+  await until(tree => floats(tree)[0]?.bounds.width > moved.bounds.width + 30, 'floating panel resizes')
+  assert.equal(requests.one, initialRequests, 'floating keeps the same live page')
+  if (args.includes('--float-to-bottom')) {
+    const before = floats()[0].bounds
+    const resizeCorner = nodes().find(n => n.label === '调整面板大小')
+    const bottom = Math.max(...panes().map(n => n.bounds.y + n.bounds.height))
+    const cornerX = resizeCorner.bounds.x + resizeCorner.bounds.width / 2
+    await drag(resizeCorner, cornerX, bottom - 4, { x: cornerX, y: resizeCorner.bounds.y + resizeCorner.bounds.height / 2 })
+    const enlarged = await until(tree => floats(tree)[0]?.bounds.height > before.height + 100 && floats(tree)[0], 'large float reaches the viewport bottom')
+    assert.ok(Math.abs(enlarged.bounds.x - before.x) <= 3 && Math.abs(enlarged.bounds.y - before.y) <= 3, 'large float resize preserves its origin')
+  }
+  await assertLivePage('floating move and resize')
+  await capture('06-floating-page')
+  const beforeLeftToggle = { ...floats()[0].bounds }
+  for (let turn = 0; turn < 2; turn++) {
+    const toggle = nodes().find(n => n.key === 'sidebar-toggle')
+    drive('click', 'id=' + toggle.id, '--settle')
+    const after = floats()[0].bounds
+    for (const key of ['x', 'y', 'width', 'height']) assert.ok(Math.abs(after[key] - beforeLeftToggle[key]) < 2, 'left sidebar toggle preserves float ' + key)
+  }
+  checks.push('float stays in viewport coordinates when toggling the left sidebar')
+  await click('收起右侧边栏')
+  await until(tree => panes(tree).length === 0 && floats(tree).length === 1, 'collapse preserves the floating page')
+  await assertLivePage('docked sidebar collapsed with visible float')
+  await capture('07-collapsed-with-float')
+  checks.push(layoutOnly ? 'tear off, move, resize and collapse the native floating Browser tab' : 'tear off, move, resize and collapse with a live floating page')
+  const beforeRestart = { ...floats()[0].bounds }
+  await stop()
+  await launch()
+  await until(tree => floats(tree).length === 1 && (layoutOnly || tree.some(n => n.label === '恢复页面')), 'restart restores floating layout')
+  const afterRestart = floats()[0].bounds
+  for (const key of ['x', 'y', 'width', 'height']) assert.ok(Math.abs(afterRestart[key] - beforeRestart[key]) < 2, 'restart preserves float ' + key)
+  assert.equal(requests.one, initialRequests, 'browser checkpoint does not navigate without a user action')
+  await capture('08-restart-restored')
+  await click('停靠面板')
+  await until(tree => floats(tree).length === 0 && panes(tree).length > 0, 'return floating tab to dock')
+  if (!layoutOnly) {
+    await click('恢复页面')
+    await until(tree => requests.one === 2 && tree.some(n => n.label === browserTitle && n.role === 'button'), 'explicit browser restore loads the real page and title')
+    assert.equal(cookieRequests.filter(r => r.name === 'one')[1].cookie, '', 'session and persistent browser cookies clear after application restart')
+    await assertLivePage('explicit restore after application restart', true)
+  }
+  await capture('09-restored-page-docked')
+  checks.push(layoutOnly ? 'restart retains float geometry' : 'restart retains float geometry and requires explicit browser restore')
+  resize(720)
+  const narrow = await until(tree => tree.find(n => n.label === '右侧边栏全屏' && n.bounds.width < 768), 'narrow automatic fullscreen')
+  assert.equal(narrow.bounds.x, 0, 'narrow fullscreen reaches the available left edge')
+  for (const n of nodes().filter(n => ['退出全屏', '收起右侧边栏'].includes(n.label))) {
+    assert.ok(n.bounds.x >= 0 && n.bounds.x + n.bounds.width <= narrow.bounds.width + 1, 'narrow panel controls remain within window')
+  }
+  await capture('10-narrow-fullscreen')
+  await click('退出全屏')
+  await until(tree => panes(tree).length === 0 && !tree.some(n => n.label === '右侧边栏全屏'), 'leave automatic fullscreen closes panel')
+  resize(1280)
+  await focusComposer()
+  drive('key', 'Ctrl+Alt+B', '--settle')
+  await until(tree => panes(tree).length > 0 && !tree.some(n => n.label === '右侧边栏全屏'), 'wide window returns to dock mode')
+  await capture('11-wide-again')
+  checks.push('automatic fullscreen below 768 and wide-window recovery')
+  const address = await control('输入 HTTP(S) 地址', n => n.role === 'textField')
+  drive('focus', 'id=' + address.id, '--settle')
+  drive('key', 'Ctrl+W', '--settle')
+  await until(tree => !tree.some(n => n.label === browserTitle && n.role === 'button') && tree.some(n => n.label === '消息'), 'Ctrl+W closes browser without closing the window')
+  checks.push('Ctrl+W closes the focused browser while preserving the native window')
+  async function openCookieCheck(expectedRequests) {
     await click('新标签页', n => n.key === 'add')
     await click('浏览器', n => n.key === 'browser')
-    const field = await control('输入 HTTP(S) 地址', n => n.role === 'textField')
-    drive('fill', 'id=' + field.id, origin + '/one', '--settle')
-    if (!layoutOnly) {
-      await click('前往')
-      await until(tree => requests.one === 1 && tree.some(n => n.label === browserTitle && n.role === 'button'), 'real page and title')
-      await assertLivePage('initial navigation')
-    }
-    await capture(layoutOnly ? '02-browser-start' : '02-browser-loaded')
-    await click('全屏')
-    const fullscreen = await until(tree => tree.find(n => n.label === '右侧边栏全屏'), 'manual fullscreen')
-    assert.ok(fullscreen.bounds.width > dockedWidth + 200, 'fullscreen expands the native panel')
-    await click('退出全屏')
-    await until(tree => !tree.some(n => n.label === '右侧边栏全屏') && panes(tree).length === 1, 'return to dock')
-    assert.ok(Math.abs(panes()[0].bounds.width - dockedWidth) < 2, 'fullscreen restores preferred track width')
-    assert.equal(requests.one, initialRequests, 'fullscreen preserves the loaded WebView')
-    await assertLivePage('fullscreen round trip')
-    checks.push(layoutOnly ? 'manual fullscreen returns to the original width and tab' : 'manual fullscreen returns to the original width and page')
-    await click('全屏')
-    const fileChip = await control('文件', n => n.role === 'button')
-    const browserChip = await control(browserTitle, n => n.role === 'button')
-    await drag(browserChip, fileChip.bounds.x + 2, fileChip.bounds.y + fileChip.bounds.height / 2)
-    await until(tree => {
-      const b = tree.find(n => n.label === browserTitle && n.role === 'button')
-      const f = tree.find(n => n.label === '文件' && n.role === 'button')
-      return b && f && b.bounds.x < f.bounds.x
-    }, 'browser reordered ahead of files')
-    await assertLivePage('tab reorder')
-    await capture('03-reordered-tabs')
-    checks.push('pointer drag reorders real tab chips')
-    await click('分割面板')
-    await until(tree => panes(tree).length === 2, 'two split panes')
-    const thirdPaneControls = nodes().filter(n => n.label === '最多支持两个面板')
-    assert.equal(thirdPaneControls.length, 2, 'both split panes retain a third-pane control')
-    assert.ok(thirdPaneControls.every(n => n.states?.includes('disabled')), 'third-pane controls are disabled')
-    await capture('04-two-panes')
-    const second = panes()[1]
-    const targetBody = await until(tree => tree.find(n => n.label === 'dock-body-' + second.label.slice('dock-pane-'.length)), 'second pane content bounds')
-    await drag(await control(browserTitle, n => n.role === 'button'), targetBody.bounds.x + targetBody.bounds.width / 2, targetBody.bounds.y + targetBody.bounds.height / 2)
-    await until(tree => floats(tree).length === 0 && browserField(tree)?.bounds.x > panes(tree)[1].bounds.x, 'browser moves to pane two without floating')
-    assert.equal(requests.one, initialRequests, 'cross-pane move preserves loaded page')
-    await assertLivePage('cross-pane move')
-    const divider = nodes().find(n => n.label?.startsWith('dock-divider-'))
-    assert.ok(divider, 'split divider exists')
-    const firstWidth = panes()[0].bounds.width
-    const dividerStart = { x: divider.bounds.x + 4, y: divider.bounds.y + 150 }
-    await drag(divider, dividerStart.x + 48, dividerStart.y, dividerStart)
-    await until(tree => panes(tree)[0].bounds.width > firstWidth + 30, 'split divider changes pane widths')
-    await capture('05-cross-pane-and-resize')
-    checks.push('split, cross-pane move and divider resize')
-    await drag(await control(browserTitle, n => n.role === 'button'), 140, 260)
-    const floating = await until(tree => floats(tree)[0], 'tab tears off into a floating panel')
-    const grip = nodes().find(n => n.label?.startsWith('dock-float-grip-'))
-    assert.ok(grip, 'float move grip')
-    await drag(grip, grip.bounds.x + 90, grip.bounds.y + 45, { x: grip.bounds.x + 25, y: grip.bounds.y + 14 })
-    const moved = await until(tree => floats(tree)[0]?.bounds.x > floating.bounds.x + 30 && floats(tree)[0], 'floating panel moves')
-    const handle = nodes().find(n => n.label === '调整面板大小')
-    assert.ok(handle, 'float resize handle')
-    const corner = { x: handle.bounds.x + 8, y: handle.bounds.y + 8 }
-    await drag(handle, corner.x + 50, corner.y + 30, corner)
-    await until(tree => floats(tree)[0]?.bounds.width > moved.bounds.width + 30, 'floating panel resizes')
-    assert.equal(requests.one, initialRequests, 'floating keeps the same live page')
-    if (args.includes('--float-to-bottom')) {
-      const before = floats()[0].bounds
-      const resizeCorner = nodes().find(n => n.label === '调整面板大小')
-      const bottom = Math.max(...panes().map(n => n.bounds.y + n.bounds.height))
-      const cornerX = resizeCorner.bounds.x + resizeCorner.bounds.width / 2
-      await drag(resizeCorner, cornerX, bottom - 4, { x: cornerX, y: resizeCorner.bounds.y + resizeCorner.bounds.height / 2 })
-      const enlarged = await until(tree => floats(tree)[0]?.bounds.height > before.height + 100 && floats(tree)[0], 'large float reaches the viewport bottom')
-      assert.ok(Math.abs(enlarged.bounds.x - before.x) <= 3 && Math.abs(enlarged.bounds.y - before.y) <= 3, 'large float resize preserves its origin')
-    }
-    await assertLivePage('floating move and resize')
-    await capture('06-floating-page')
-    const beforeLeftToggle = { ...floats()[0].bounds }
-    for (let turn = 0; turn < 2; turn++) {
-      const toggle = nodes().find(n => n.key === 'sidebar-toggle')
-      drive('click', 'id=' + toggle.id, '--settle')
-      const after = floats()[0].bounds
-      for (const key of ['x', 'y', 'width', 'height']) assert.ok(Math.abs(after[key] - beforeLeftToggle[key]) < 2, 'left sidebar toggle preserves float ' + key)
-    }
-    checks.push('float stays in viewport coordinates when toggling the left sidebar')
-    await click('收起右侧边栏')
-    await until(tree => panes(tree).length === 0 && floats(tree).length === 1, 'collapse preserves the floating page')
-    await assertLivePage('docked sidebar collapsed with visible float')
-    await capture('07-collapsed-with-float')
-    checks.push(layoutOnly ? 'tear off, move, resize and collapse the native floating Browser tab' : 'tear off, move, resize and collapse with a live floating page')
-    const beforeRestart = { ...floats()[0].bounds }
-    await stop()
-    await launch()
-    await until(tree => floats(tree).length === 1 && (layoutOnly || tree.some(n => n.label === '恢复页面')), 'restart restores floating layout')
-    const afterRestart = floats()[0].bounds
-    for (const key of ['x', 'y', 'width', 'height']) assert.ok(Math.abs(afterRestart[key] - beforeRestart[key]) < 2, 'restart preserves float ' + key)
-    assert.equal(requests.one, initialRequests, 'browser checkpoint does not navigate without a user action')
-    await capture('08-restart-restored')
-    await click('停靠面板')
-    await until(tree => floats(tree).length === 0 && panes(tree).length > 0, 'return floating tab to dock')
-    if (!layoutOnly) {
-      await click('恢复页面')
-      await until(tree => requests.one === 2 && tree.some(n => n.label === browserTitle && n.role === 'button'), 'explicit browser restore loads the real page and title')
-      assert.equal(cookieRequests.filter(r => r.name === 'one')[1].cookie, '', 'session and persistent browser cookies clear after application restart')
-      await assertLivePage('explicit restore after application restart', true)
-    }
-    await capture('09-restored-page-docked')
-    checks.push(layoutOnly ? 'restart retains float geometry' : 'restart retains float geometry and requires explicit browser restore')
-    resize(720)
-    const narrow = await until(tree => tree.find(n => n.label === '右侧边栏全屏' && n.bounds.width < 768), 'narrow automatic fullscreen')
-    assert.equal(narrow.bounds.x, 0, 'narrow fullscreen reaches the available left edge')
-    for (const n of nodes().filter(n => ['退出全屏', '收起右侧边栏'].includes(n.label))) {
-      assert.ok(n.bounds.x >= 0 && n.bounds.x + n.bounds.width <= narrow.bounds.width + 1, 'narrow panel controls remain within window')
-    }
-    await capture('10-narrow-fullscreen')
-    await click('退出全屏')
-    await until(tree => panes(tree).length === 0 && !tree.some(n => n.label === '右侧边栏全屏'), 'leave automatic fullscreen closes panel')
-    resize(1280)
-    await focusComposer()
-    drive('key', 'Ctrl+Alt+B', '--settle')
-    await until(tree => panes(tree).length > 0 && !tree.some(n => n.label === '右侧边栏全屏'), 'wide window returns to dock mode')
-    await capture('11-wide-again')
-    checks.push('automatic fullscreen below 768 and wide-window recovery')
+    const address = await control('输入 HTTP(S) 地址', n => n.role === 'textField')
+    drive('fill', 'id=' + address.id, origin + '/two', '--settle')
+    await click('前往')
+    await until(tree => requests.two === expectedRequests && tree.some(n => n.role === 'button' && n.label === 'Sidebar fixture two'), 'workspace cookie check page loads')
+    const cookies = new Map(cookieRequests.filter(r => r.name === 'two').at(-1).cookie.split(';').map(pair => pair.trim().split('=')))
+    for (const key of ['sidebarNative', 'sidebarPersistent']) assert.equal(cookies.get(key), cookieValue, key + ' survives closing the last visible tab and changing Sessions')
+    await assertLivePage('cookie page ' + expectedRequests, true)
+  }
+  if (!layoutOnly) {
+    await openCookieCheck(1)
     const address = await control('输入 HTTP(S) 地址', n => n.role === 'textField')
     drive('focus', 'id=' + address.id, '--settle')
     drive('key', 'Ctrl+W', '--settle')
-    await until(tree => !tree.some(n => n.label === browserTitle && n.role === 'button') && tree.some(n => n.label === '消息'), 'Ctrl+W closes browser without closing the window')
-    checks.push('Ctrl+W closes the focused browser while preserving the native window')
-    async function openCookieCheck(expectedRequests) {
-      await click('新标签页', n => n.key === 'add')
-      await click('浏览器', n => n.key === 'browser')
-      const address = await control('输入 HTTP(S) 地址', n => n.role === 'textField')
-      drive('fill', 'id=' + address.id, origin + '/two', '--settle')
-      await click('前往')
-      await until(tree => requests.two === expectedRequests && tree.some(n => n.role === 'button' && n.label === 'Sidebar fixture two'), 'workspace cookie check page loads')
-      const cookies = new Map(cookieRequests.filter(r => r.name === 'two').at(-1).cookie.split(';').map(pair => pair.trim().split('=')))
-      for (const key of ['sidebarNative', 'sidebarPersistent']) assert.equal(cookies.get(key), cookieValue, key + ' survives closing the last visible tab and changing Sessions')
-      await assertLivePage('cookie page ' + expectedRequests, true)
-    }
-    if (!layoutOnly) {
-      await openCookieCheck(1)
-      const address = await control('输入 HTTP(S) 地址', n => n.role === 'textField')
-      drive('focus', 'id=' + address.id, '--settle')
-      drive('key', 'Ctrl+W', '--settle')
-      await until(tree => !tree.some(n => n.label === 'Sidebar fixture two'), 'close last browser before changing Session')
-      checks.push('session and persistent workspace cookies survive closing the last visible browser tab and clear after application restart')
-    }
-    const [, secondSession, interactionSession] = sessionFixture.sessions
-    await selectSession(secondSession)
-    assert.ok(!nodes().some(n => n.role === 'button' && ['文件', browserTitle, 'Sidebar fixture two', '恢复页面'].includes(n.label)), 'second Session inherits no first-Session tabs or checkpoint')
-    if (!panes().length) drive('key', 'Ctrl+Alt+B', '--settle')
-    await until(tree => panes(tree).length === 1 && tree.some(n => n.key === 'files' && n.label === '工作区文件'), 'second Session has its own fresh guide')
-    await capture('12-isolated-second-session')
-    checks.push('a genuinely different SDK Session starts with an independent sidebar layout and no inherited browser checkpoint')
-    if (!layoutOnly) {
-      await openCookieCheck(2)
-      await capture('12a-second-session-cookies')
-      checks.push('session and persistent workspace cookies survive switching to a genuinely different SDK Session')
-    }
-    await selectSession(sessionFixture.sessions[0])
-    assert.equal(workspace().projects[0].sessionId, firstSession)
-    await until(tree => tree.some(n => n.role === 'button' && n.label === '文件') && !tree.some(n => n.label === 'Sidebar fixture two' || n.label === '恢复页面'), 'returning to first Session restores only its own tabs')
-    await capture('12b-first-session-restored')
-    checks.push('switching back restores the first Session layout without leaking the second Session browser')
-    // A third exact SDK identity gives the interaction regressions a fresh guide.
-    await selectSession(interactionSession)
-    assert.ok(!nodes().some(n => n.role === 'button' && ['文件', browserTitle, 'Sidebar fixture two', '恢复页面'].includes(n.label)), 'interaction Session inherits no earlier tabs')
-    if (!panes().length) drive('key', 'Ctrl+Alt+B', '--settle')
-    await until(tree => panes(tree).length === 1 && tree.some(n => n.key === 'files' && n.label === '工作区文件'), 'one fresh docked pane for the interaction Session')
-    await click('工作区文件', n => n.key === 'files')
-    await click('新标签页')
-    await click('浏览器', n => n.role === 'button')
-    await activateWindow()
-    const filesFocus = await click('文件', n => n.role === 'button')
-    const clickSnapshot = JSON.parse(drive('snapshot', '--json'))
-    writeFileSync(path.join(evidence, '13-after-files-click.raw.json'), JSON.stringify(clickSnapshot, null, 2) + '\n', 'utf8')
-    assert.equal(clickSnapshot.focus, filesFocus.id, 'clicking Files gives that tab keyboard focus')
-    drive('key', 'Right', '--settle')
-    const browserFocus = await control('浏览器', n => n.role === 'button')
-    assert.equal(JSON.parse(drive('snapshot', '--json')).focus, browserFocus.id, 'Right moves keyboard focus to Browser')
-    assert.ok(!browserField(), 'Right only moves focus; the Files body stays selected')
-    drive('key', 'Enter', '--settle')
-    await until(() => browserField(), 'Enter explicitly activates focused Browser tab')
-    checks.push('tab arrow keys move focus without changing the selected body until Enter')
-
-    let regressionBrowser = nodes().find(n => n.role === 'button' && n.label === '浏览器')
-    const chromeTarget = await control('收起右侧边栏')
-    let targetPoint = { x: chromeTarget.bounds.x + chromeTarget.bounds.width / 2, y: chromeTarget.bounds.y + chromeTarget.bounds.height / 2 }
-    await drag(regressionBrowser, targetPoint.x, targetPoint.y)
-    assert.equal(floats().length, 0, 'dropping inside panel chrome does not tear a tab off')
-    assert.equal(panes().length, 1, 'panel chrome drop retains the docked pane')
-    checks.push('drag release on internal panel chrome never creates a floating pane')
-
-    for (const fraction of [.35, .65]) {
-      regressionBrowser = nodes().find(n => n.role === 'button' && n.label === '浏览器')
-      const regressionBody = nodes().find(n => n.label?.startsWith('dock-body-')).bounds
-      await drag(regressionBrowser, regressionBody.x + regressionBody.width * fraction, regressionBody.y + 180)
-      await until(() => panes().length === 2, 'horizontal body drop at ' + fraction)
-      const filesTarget = nodes().find(n => n.role === 'button' && n.label === '文件')
-      targetPoint = { x: filesTarget.bounds.x + filesTarget.bounds.width / 2, y: filesTarget.bounds.y + filesTarget.bounds.height / 2 }
-      regressionBrowser = nodes().find(n => n.role === 'button' && n.label === '浏览器')
-      await drag(regressionBrowser, targetPoint.x, targetPoint.y)
-      await until(() => panes().length === 1, 'merge body-drop regression panes')
-    }
-    await capture('13-horizontal-drop-and-focus')
-    checks.push('body drops at both 35% and 65% split into the corresponding horizontal half')
-
-    resize(900)
-    await until(() => panes().length === 1, '900px dock fits with collapsed left sidebar')
-    drive('click', 'id=' + nodes().find(n => n.key === 'sidebar-toggle').id, '--settle')
-    await until(() => panes().length === 0, 'insufficient room genuinely collapses right sidebar')
-    drive('click', 'id=' + nodes().find(n => n.key === 'sidebar-toggle').id, '--settle')
-    assert.equal(panes().length, 0, 'closing left sidebar does not reopen right sidebar')
-    resize(1280)
-    assert.equal(panes().length, 0, 'growing viewport does not reopen collapsed right sidebar')
-    await capture('14-insufficient-room-stays-closed')
-    checks.push('insufficient room collapses the sidebar and it stays closed after viewport recovery')
-
-    drive('key', 'Ctrl+Alt+B', '--settle')
-    await until(() => panes().length === 1, 'explicitly reopen after insufficient room')
-    await click('新标签页')
-    for (const title of ['浏览器', '文件']) {
-      // The native inspector exposes a chip as one accessibility node. Its
-      // trailing 20px is the real close control inside that chip.
-      const chip = await control(title, n => n.role === 'button' && n.key?.startsWith('tab'))
-      const closeX = chip.bounds.x + chip.bounds.width - 16, closeY = chip.bounds.y + chip.bounds.height / 2
-      drive('pointer', 'down', String(closeX), String(closeY), '--settle')
-      drive('pointer', 'up', String(closeX), String(closeY), '--settle')
-      await until(tree => !tree.some(n => n.role === 'button' && n.key === chip.key), 'close chip ' + title)
-    }
-    await until(() => panes().length === 1 && nodes().some(n => n.label === '开始' && n.role === 'button'), 'only final guide remains')
-    await click('开始', n => n.role === 'button')
-    drive('key', 'Ctrl+W', '--settle')
-    await until(() => panes().length === 0 && nodes().some(n => n.label === '新会话'), 'last guide close collapses panel while window stays alive')
-    await capture('15-final-guide-keeps-window')
-    checks.push('Ctrl+W on the final docked guide collapses the sidebar and preserves the native window')
-
+    await until(tree => !tree.some(n => n.label === 'Sidebar fixture two'), 'close last browser before changing Session')
+    checks.push('session and persistent workspace cookies survive closing the last visible browser tab and clear after application restart')
   }
+  const [, secondSession, interactionSession] = sessionFixture.sessions
+  await selectSession(secondSession)
+  assert.ok(!nodes().some(n => n.role === 'button' && ['文件', browserTitle, 'Sidebar fixture two', '恢复页面'].includes(n.label)), 'second Session inherits no first-Session tabs or checkpoint')
+  if (!panes().length) drive('key', 'Ctrl+Alt+B', '--settle')
+  await until(tree => panes(tree).length === 1 && tree.some(n => n.key === 'files' && n.label === '工作区文件'), 'second Session has its own fresh guide')
+  await capture('12-isolated-second-session')
+  checks.push('a genuinely different SDK Session starts with an independent sidebar layout and no inherited browser checkpoint')
+  if (!layoutOnly) {
+    await openCookieCheck(2)
+    await capture('12a-second-session-cookies')
+    checks.push('session and persistent workspace cookies survive switching to a genuinely different SDK Session')
+  }
+  await selectSession(sessionFixture.sessions[0])
+  assert.equal(workspace().projects[0].sessionId, firstSession)
+  await until(tree => tree.some(n => n.role === 'button' && n.label === '文件') && !tree.some(n => n.label === 'Sidebar fixture two' || n.label === '恢复页面'), 'returning to first Session restores only its own tabs')
+  await capture('12b-first-session-restored')
+  checks.push('switching back restores the first Session layout without leaking the second Session browser')
+  // A third exact SDK identity gives the interaction regressions a fresh guide.
+  await selectSession(interactionSession)
+  assert.ok(!nodes().some(n => n.role === 'button' && ['文件', browserTitle, 'Sidebar fixture two', '恢复页面'].includes(n.label)), 'interaction Session inherits no earlier tabs')
+  if (!panes().length) drive('key', 'Ctrl+Alt+B', '--settle')
+  await until(tree => panes(tree).length === 1 && tree.some(n => n.key === 'files' && n.label === '工作区文件'), 'one fresh docked pane for the interaction Session')
+  await click('工作区文件', n => n.key === 'files')
+  await click('新标签页')
+  await click('浏览器', n => n.role === 'button')
+  await activateWindow()
+  const filesFocus = await click('文件', n => n.role === 'button')
+  const clickSnapshot = JSON.parse(drive('snapshot', '--json'))
+  writeFileSync(path.join(evidence, '13-after-files-click.raw.json'), JSON.stringify(clickSnapshot, null, 2) + '\n', 'utf8')
+  assert.equal(clickSnapshot.focus, filesFocus.id, 'clicking Files gives that tab keyboard focus')
+  drive('key', 'Right', '--settle')
+  const browserFocus = await control('浏览器', n => n.role === 'button')
+  assert.equal(JSON.parse(drive('snapshot', '--json')).focus, browserFocus.id, 'Right moves keyboard focus to Browser')
+  assert.ok(!browserField(), 'Right only moves focus; the Files body stays selected')
+  drive('key', 'Enter', '--settle')
+  await until(() => browserField(), 'Enter explicitly activates focused Browser tab')
+  checks.push('tab arrow keys move focus without changing the selected body until Enter')
+
+  let regressionBrowser = nodes().find(n => n.role === 'button' && n.label === '浏览器')
+  const chromeTarget = await control('收起右侧边栏')
+  let targetPoint = { x: chromeTarget.bounds.x + chromeTarget.bounds.width / 2, y: chromeTarget.bounds.y + chromeTarget.bounds.height / 2 }
+  await drag(regressionBrowser, targetPoint.x, targetPoint.y)
+  assert.equal(floats().length, 0, 'dropping inside panel chrome does not tear a tab off')
+  assert.equal(panes().length, 1, 'panel chrome drop retains the docked pane')
+  checks.push('drag release on internal panel chrome never creates a floating pane')
+
+  for (const fraction of [.35, .65]) {
+    regressionBrowser = nodes().find(n => n.role === 'button' && n.label === '浏览器')
+    const regressionBody = nodes().find(n => n.label?.startsWith('dock-body-')).bounds
+    await drag(regressionBrowser, regressionBody.x + regressionBody.width * fraction, regressionBody.y + 180)
+    await until(() => panes().length === 2, 'horizontal body drop at ' + fraction)
+    const filesTarget = nodes().find(n => n.role === 'button' && n.label === '文件')
+    targetPoint = { x: filesTarget.bounds.x + filesTarget.bounds.width / 2, y: filesTarget.bounds.y + filesTarget.bounds.height / 2 }
+    regressionBrowser = nodes().find(n => n.role === 'button' && n.label === '浏览器')
+    await drag(regressionBrowser, targetPoint.x, targetPoint.y)
+    await until(() => panes().length === 1, 'merge body-drop regression panes')
+  }
+  await capture('13-horizontal-drop-and-focus')
+  checks.push('body drops at both 35% and 65% split into the corresponding horizontal half')
+
+  resize(900)
+  await until(() => panes().length === 1, '900px dock fits with collapsed left sidebar')
+  drive('click', 'id=' + nodes().find(n => n.key === 'sidebar-toggle').id, '--settle')
+  await until(() => panes().length === 0, 'insufficient room genuinely collapses right sidebar')
+  drive('click', 'id=' + nodes().find(n => n.key === 'sidebar-toggle').id, '--settle')
+  assert.equal(panes().length, 0, 'closing left sidebar does not reopen right sidebar')
+  resize(1280)
+  assert.equal(panes().length, 0, 'growing viewport does not reopen collapsed right sidebar')
+  await capture('14-insufficient-room-stays-closed')
+  checks.push('insufficient room collapses the sidebar and it stays closed after viewport recovery')
+
+  drive('key', 'Ctrl+Alt+B', '--settle')
+  await until(() => panes().length === 1, 'explicitly reopen after insufficient room')
+  await click('新标签页')
+  for (const title of ['浏览器', '文件']) {
+    // The native inspector exposes a chip as one accessibility node. Its
+    // trailing 20px is the real close control inside that chip.
+    const chip = await control(title, n => n.role === 'button' && n.key?.startsWith('tab'))
+    const closeX = chip.bounds.x + chip.bounds.width - 16, closeY = chip.bounds.y + chip.bounds.height / 2
+    drive('pointer', 'down', String(closeX), String(closeY), '--settle')
+    drive('pointer', 'up', String(closeX), String(closeY), '--settle')
+    await until(tree => !tree.some(n => n.role === 'button' && n.key === chip.key), 'close chip ' + title)
+  }
+  await until(() => panes().length === 1 && nodes().some(n => n.label === '开始' && n.role === 'button'), 'only final guide remains')
+  await click('开始', n => n.role === 'button')
+  drive('key', 'Ctrl+W', '--settle')
+  await until(() => panes().length === 0 && nodes().some(n => n.label === '新会话'), 'last guide close collapses panel while window stays alive')
+  await capture('15-final-guide-keeps-window')
+  checks.push('Ctrl+W on the final docked guide collapses the sidebar and preserves the native window')
+
   const log = readFileSync(path.join(scratch, 'desktop.log'), 'utf8')
   assert.ok(!/panic:|fatal error:|DATA RACE/.test(log), 'no native crash or race in desktop log')
-  writeFileSync(path.join(evidence, 'result.json'), JSON.stringify({ ok: true, mode: remotionSmoke ? 'remotion-smoke' : layoutOnly ? 'layout-only' : 'full', blockedChecks, checks, requests, cookieRequests, liveProof, pageErrors, geometry, sessionFixture, sessionTransitions, scratch }, null, 2) + '\n', 'utf8')
-  console.log('PASS native sidebar (' + (remotionSmoke ? 'remotion-smoke' : layoutOnly ? 'layout-only; browser checks deferred' : 'full') + '): ' + checks.length + ' behavior checks; evidence: ' + evidence)
+  writeFileSync(path.join(evidence, 'result.json'), JSON.stringify({ ok: true, mode: layoutOnly ? 'layout-only' : 'full', blockedChecks, checks, requests, cookieRequests, liveProof, pageErrors, geometry, sessionFixture, sessionTransitions, scratch }, null, 2) + '\n', 'utf8')
+  console.log('PASS native sidebar (' + (layoutOnly ? 'layout-only; browser checks deferred' : 'full') + '): ' + checks.length + ' behavior checks; evidence: ' + evidence)
 } catch (error) {
   let captureError
   try { await capture('failure') } catch (failure) { captureError = failure.stack ?? failure.message }

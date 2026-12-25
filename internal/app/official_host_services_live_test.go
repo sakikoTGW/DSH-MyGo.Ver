@@ -10,9 +10,7 @@ import (
 	"dsh-mygo/internal/host/dsh"
 )
 
-// The three Host services this build supplies itself (Session reading, action
-// cards with plugin recommendations, connector accounts) have to answer on the
-// real installed SDK, not only against a fake root.
+// Verify the installed SDK and the desktop's fallback providers together.
 func hostServicesClient(t *testing.T, administration bool, cwd string) (*dsh.Client, context.Context) {
 	t.Helper()
 	runtimeRoot := os.Getenv("DSH_MYGO_RUNTIME_ROOT")
@@ -60,7 +58,8 @@ func TestHostActionCardRoutesOnInstalledSDK(t *testing.T) {
 	if len(view.Proposals) != 0 || len(view.Decisions) != 0 {
 		t.Fatalf("fresh Session view = %s", raw)
 	}
-	acted, err := client.Call(ctx, "actionCards", "act", session.ID, "no-such-card", "dismiss", nil)
+	var payload map[string]any
+	acted, err := client.Call(ctx, "actionCards", "act", session.ID, "no-such-card", "dismiss", payload)
 	if err != nil {
 		t.Fatalf("actionCards/act: %v", err)
 	}

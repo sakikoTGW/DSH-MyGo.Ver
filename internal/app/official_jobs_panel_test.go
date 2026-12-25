@@ -18,7 +18,88 @@ func backgroundJobsView(a *desktop, jobs []rightbarJob) *ui.Tester {
 	}, 360, 1200)
 }
 
-// TestBackgroundJobsSnapshotRowsFoldAndOutput drives the "has rows" state the
+func TestBackgroundJobsViewingStateIsPerSessionAndDesktop(t *testing.T) {
+	a := rightbarFixture(t)
+	first := jobsPanelFor(a)
+	first.cleared["done-a"] = true
+	first.runningOpen = true
+
+	a.sessionID = "session-b"
+	second := jobsPanelFor(a)
+	if second == first || second.cleared["done-a"] || second.runningOpen {
+		t.Fatalf("session B inherited session A viewing state: first=%+v second=%+v", first, second)
+	}
+	second.cleared["done-b"] = true
+
+	a.sessionID = "rightbar-check"
+	if got := jobsPanelFor(a); !got.cleared["done-a"] || got.cleared["done-b"] {
+		t.Fatalf("switching back did not restore only session A state: %+v", got.cleared)
+	}
+
+	other := &desktop{project: a.project, sessionID: "rightbar-check"}
+	otherState := jobsPanelFor(other)
+	if otherState == first || otherState.cleared["done-a"] {
+		t.Fatalf("separate desktop instances shared session viewing state: first=%p other=%p", first, otherState)
+	}
+}
+
+func TestBackgroundJobsReconnectResetsStaleHostReads(t *testing.T) {
+	a := rightbarFixture(t)
+	clientA, clientB := &dsh.Client{}, &dsh.Client{}
+	a.client = clientA
+	state := jobsPanelFor(a)
+	state.fetching = true
+	state.fetched = time.Now()
+	state.probed = true
+	state.available = true
+	state.rows = []rightbarJob{{ID: "old-host-job", Status: "running"}}
+	state.output["old-host-job"] = &jobsOutputSnapshot{loaded: true, status: "running", text: "old host output"}
+	state.cleared["old-settled-job"] = true
+	a.client = clientB
+	if got := jobsPanelFor(a); got != state {
+		t.Fatal("reconnect should preserve this Session's local viewing state")
+	}
+	if state.fetching || !state.fetched.IsZero() || state.probed || state.available || len(state.rows) != 0 || len(state.output) != 0 {
+		t.Fatalf("reconnect retained stale Host read state: %+v", state)
+	}
+	if !state.cleared["old-settled-job"] {
+		t.Fatal("reconnect discarded client-local cleared-row state")
+	}
+}
+
+func TestBackgroundJobsOutputRefreshesLiveRowsButNotSettledRows(t *testing.T) {
+	now := time.Now()
+	live := rightbarJob{ID: "live", Status: "running", Started: now.Add(-time.Second)}
+	settled := rightbarJob{ID: "done", Status: "completed", Ended: now}
+	fresh := &jobsOutputSnapshot{loaded: true, status: "running", fetched: now.Add(-100 * time.Millisecond)}
+	stale := &jobsOutputSnapshot{loaded: true, status: "running", fetched: now.Add(-jobsRefreshInterval - time.Millisecond)}
+	settledSnapshot := &jobsOutputSnapshot{loaded: true, status: "completed", fetched: now.Add(-time.Hour)}
+	if jobsOutputNeedsRefresh(live, fresh, now) {
+		t.Fatal("a fresh live output snapshot was scheduled again too soon")
+	}
+	if !jobsOutputNeedsRefresh(live, stale, now) {
+		t.Fatal("a stale live output snapshot did not schedule a refresh")
+	}
+	if jobsOutputNeedsRefresh(settled, settledSnapshot, now) {
+		t.Fatal("a settled output snapshot should not poll forever")
+	}
+}
+
+func TestBackgroundJobsLateReplyRequiresCurrentClientOwner(t *testing.T) {
+	a := rightbarFixture(t)
+	clientA := &dsh.Client{}
+	clientB := &dsh.Client{}
+	a.client = clientA
+	state := jobsPanelFor(a)
+	if !jobsOwnerCurrent(a, state.key, clientA, state) {
+		t.Fatal("current client owner was rejected")
+	}
+	a.client = clientB
+	if jobsOwnerCurrent(a, state.key, clientA, state) {
+		t.Fatal("late reply from replaced client was accepted")
+	}
+}
+
 // acceptance fixture never produced: a Host-shaped job snapshot renders its
 // running row, the ended group stays folded under its count until unfolded, and
 // the expanded row draws the output snapshot (ui-jobs/README.zh.md:12,30,42).

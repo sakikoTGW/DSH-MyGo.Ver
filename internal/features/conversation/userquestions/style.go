@@ -3,7 +3,7 @@ package userquestions
 import (
 	"github.com/egoist/mygo/ui"
 
-	"dsh-mygo/internal/plugins/nativeplugin/primitives"
+	"dsh-mygo/internal/plugins/shared/primitives"
 )
 
 // The DIP numbers below are copied from the official stylesheets named on each

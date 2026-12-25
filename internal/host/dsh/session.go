@@ -56,6 +56,14 @@ type SessionConnection struct {
 	once        sync.Once
 }
 
+// PrepareDraftSession is the composer's detached create. Plugin-created
+// sessions do not imply that a user is getting ready to send a message.
+func (c *Client) PrepareDraftSession(ctx context.Context, cwd string) (Session, error) {
+	var session Session
+	err := c.call(ctx, command{Op: "session-create", CWD: cwd, WarmDraft: true}, &session)
+	return session, err
+}
+
 // CreateDetached creates or reuses a blank Session without starting any follower.
 // An empty sessionID asks the Host to mint the identity.
 func (c *Client) CreateDetached(ctx context.Context, cwd, sessionID, preset string) (Session, error) {

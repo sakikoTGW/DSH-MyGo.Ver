@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -78,7 +79,7 @@ func (a *desktop) rightbarPersistencePath(state *rightbarPanelState) string {
 		return ""
 	}
 	key := sha256.Sum256([]byte(filepath.Clean(state.project) + "\x00" + state.session))
-	return filepath.Join(a.stateDir, "sidebar-right", "v1", hex.EncodeToString(key[:])+".json")
+	return filepath.Join(a.sessionDataRoot(), "sidebar-right", "v1", hex.EncodeToString(key[:])+".json")
 }
 
 func (a *desktop) rightbarPersistenceFailure(state *rightbarPanelState, operation string, err error) {
@@ -256,9 +257,34 @@ func (saved rightbarSavedPanel) restore() (*dockkit.Surface, *dockkit.IDMinter, 
 	}
 	for id, checkpoint := range saved.Browser {
 		tab, ok := layout.Tabs[id]
-		normalized, problem := browserPanelURL(checkpoint.URL)
-		if !ok || tab.Kind != "browser" || problem != "" || normalized != checkpoint.URL {
+		normalized, failure := browserPanelAddress(checkpoint.URL)
+		if failure != "" {
+			// Encoding a permitted input can exceed its 16 Ki UTF-16 limit.
+			// Retain only an already canonical checkpoint without that input gate.
+			normalized, failure = browserPanelParseAddress(checkpoint.URL, false)
+			if failure != "" || normalized != checkpoint.URL {
+				return reject()
+			}
+		}
+		if !ok || tab.Kind != "browser" {
 			return reject()
+		}
+		if normalized != checkpoint.URL {
+			// Older checkpoints retained noncanonical ports, dot paths, query bytes,
+			// escaped Unicode domains and BOM tails. Require the existing URL roundtrip.
+			legacy, err := url.Parse(checkpoint.URL)
+			if err != nil || legacy.String() != checkpoint.URL || !browserPanelNormalizePort(legacy) || !browserPanelNormalizePath(legacy) || !browserPanelMigrateInternationalHost(legacy) || !browserPanelMigrateSpecialIPv4(legacy) || !browserPanelMigrateIPv6Host(legacy) {
+				return reject()
+			}
+			if legacy.Fragment == "" && strings.HasSuffix(legacy.RawQuery, "\uFEFF") {
+				legacy.RawQuery = strings.TrimRightFunc(legacy.RawQuery, browserAddressTrimSpace)
+			}
+			legacy.RawQuery = browserPanelEncodeSuffix(legacy.RawQuery, false)
+			if legacy.String() != normalized {
+				return reject()
+			}
+			checkpoint.URL = normalized
+			saved.Browser[id] = checkpoint
 		}
 	}
 	for id, bounds := range saved.Windows {
@@ -268,7 +294,7 @@ func (saved rightbarSavedPanel) restore() (*dockkit.Surface, *dockkit.IDMinter, 
 		}
 	}
 	minter := dockkit.NewIDMinter(*saved.Minted)
-	surface, err := dockkit.RestoreSurface(layout, minter, 2, dockkit.FloatBounds{}, dockkit.CascadePlacement)
+	surface, err := dockkit.RestoreSurface(layout, minter, 2, rightbarFloatBounds(0, 0), dockkit.CascadePlacement)
 	if err != nil {
 		return nil, nil, err
 	}

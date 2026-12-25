@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"time"
 
 	"dsh-mygo/internal/host/dsh"
@@ -17,11 +16,12 @@ type adminRequest struct {
 }
 
 type administration struct {
-	epoch      uint64
-	client     *dsh.Client
-	connecting bool
-	queue      []adminRequest
-	error      string
+	epoch       uint64
+	client      *dsh.Client
+	connectedAt time.Time
+	connecting  bool
+	queue       []adminRequest
+	error       string
 }
 
 // adminCall dispatches only the official service contract supported by the
@@ -53,144 +53,158 @@ func (a *desktop) adminCall(service, method string, args []any, done func(json.R
 	}
 }
 
+// Management is a role of the selected workspace connection. Requests made
+// while the window is opening join the same startup as the session list.
 func (a *desktop) connectAdministration() {
 	if a.hostsAreClosing() || a.appContext().Err() != nil || shellWindow.quitting() || a.admin.connecting || a.admin.client != nil {
 		return
 	}
-	if a.ctx == nil || a.window == nil {
-		queued := a.admin.queue
-		a.admin.queue = nil
-		a.admin.error = "管理运行时尚未初始化。"
-		for _, request := range queued {
-			if request.done != nil {
-				request.done(nil, fmt.Errorf("%s", a.admin.error))
-			}
-		}
+	if a.client != nil {
+		a.bindAdministration(a.client)
+		return
+	}
+	if a.ctx == nil || a.window == nil || a.project.Path == "" {
+		a.failAdministration(fmt.Errorf("管理运行时尚未初始化。"))
 		return
 	}
 	a.admin.connecting, a.admin.error = true, ""
-	a.admin.epoch++
-	epoch := a.admin.epoch
-	hostConfig, err := loadHostApplicationConfig(a.stateDir)
-	if err != nil {
-		a.admin.connecting = false
-		a.admin.error = "宿主运行配置无效。" + err.Error()
-		queued := a.admin.queue
-		a.admin.queue = nil
-		for _, request := range queued {
-			if request.done != nil {
-				request.done(nil, fmt.Errorf("%s", a.admin.error))
-			}
-		}
+	if a.connecting {
 		return
 	}
-	cfg := dsh.Config{
-		NodePath:                   a.node,
-		RuntimeRoot:                a.runtimeDir,
-		StateDir:                   filepath.Join(a.stateDir, "admin"),
-		ManagementStateDir:         filepath.Join(a.stateDir, "admin"),
-		WorkingDirectory:           a.project.Path,
-		PermissionMode:             a.permissionMode,
-		InheritProviderCredentials: a.providerEnv,
-		Administration:             true,
-		HeapMB:                     hostConfig.HeapMB,
-		ProxyURL:                   hostConfig.ProxyURL,
+	runtime, err := a.startProjectRuntime(a.project.Path)
+	if err != nil {
+		a.failAdministration(err)
+		return
 	}
-	a.hostStarts.Add(1)
-	go func() {
-		defer a.hostStarts.Done()
-		ctx, cancel := context.WithTimeout(a.ctx, 60*time.Second)
-		defer cancel()
-		client, err := dsh.New(ctx, cfg)
-		if a.ctx.Err() != nil {
-			if client != nil {
-				_ = client.Close()
-			}
-			return
+	a.connecting = runtime.client == nil
+	if runtime.client != nil {
+		a.client = runtime.client
+		a.bindAdministration(runtime.client)
+	}
+}
+
+func (a *desktop) failAdministration(err error) {
+	a.admin.connecting, a.admin.error = false, err.Error()
+	queued := a.admin.queue
+	a.admin.queue = nil
+	for _, request := range queued {
+		if request.done != nil {
+			request.done(nil, err)
 		}
-		installed := false
-		a.updateRuntimeUI(func() {
-			if a.admin.epoch != epoch || a.hostsAreClosing() || a.ctx.Err() != nil {
-				return
-			}
-			a.admin.connecting = false
-			queued := a.admin.queue
-			a.admin.queue = nil
-			if err != nil {
-				a.admin.error = err.Error()
-			} else {
-				installed = true
-				a.admin.client = client
-				a.publishNativeRemoteGeneration()
-				go a.followAdministration(client)
-			}
-			for _, request := range queued {
-				if err != nil {
-					request.done(nil, err)
-				} else {
-					a.runAdminRequest(client, request)
-				}
-			}
-		})
-		if client != nil && !installed {
-			_ = client.Close()
+	}
+}
+
+func (a *desktop) bindAdministration(client *dsh.Client) {
+	if client == nil || client == a.admin.client {
+		return
+	}
+	queued := a.admin.queue
+	a.admin = administration{client: client, connectedAt: time.Now(), epoch: a.admin.epoch + 1}
+	// An isolated workspace can remain alive in the background. Its watchers
+	// publish their initial frames only once, even if this view is recreated.
+	if r := a.runtimes[a.project.Path]; r != nil && r.client == client {
+		if r.capabilities != nil {
+			a.acceptAccountNoticeCapabilities(r.capabilities)
 		}
-	}()
+		if r.connectors != nil {
+			a.applyConnectorAccounts(r.connectors)
+		}
+	}
+	for _, request := range queued {
+		a.runAdminRequest(client, request)
+	}
+}
+
+func (a *desktop) detachAdministration(client *dsh.Client) {
+	if client == nil || client != a.admin.client {
+		return
+	}
+	a.admin.client = nil
+	a.admin.connecting = false
+	a.admin.error = "与设置服务的连接已断开，请重试。"
+	a.closePlatformView()
+	a.disposeConnectorAccountUI()
+	a.account.loaded = false
+	a.account.error = a.admin.error
+	a.accountStreamsFailed(json.RawMessage(`{"stream":"connection","code":"account/disconnected"}`))
+}
+
+// Only these services use the management dispatcher. Generic Remote, terminal,
+// optional features and session operations keep their project restrictions.
+func managementService(service string) bool {
+	switch service {
+	case "account", "credentials", "settings", "llm", "pluginInventory", "pluginManager", "pluginMarket", "connectorAccounts":
+		return true
+	}
+	return false
 }
 
 func (a *desktop) runAdminRequest(client *dsh.Client, request adminRequest) {
+	generation := a.workspaceGeneration
+	call := client.Call
+	if managementService(request.service) && client == a.admin.client {
+		call = client.AdminCall
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(a.ctx, 60*time.Second)
 		defer cancel()
-		raw, err := client.Call(ctx, request.service, request.method, request.args...)
-		if a.ctx.Err() != nil {
+		raw, err := call(ctx, request.service, request.method, request.args...)
+		if a.ctx.Err() != nil || request.done == nil {
 			return
 		}
-		a.window.Update(func() { request.done(raw, err) })
+		a.updateRuntimeUI(func() {
+			if a.workspaceGeneration == generation {
+				request.done(raw, err)
+			}
+		})
 	}()
 }
 
-func (a *desktop) followAdministration(client *dsh.Client) {
-	for event := range client.Events() {
-		a.updateRuntimeUI(func() {
-			if a.admin.client != client {
-				return
-			}
-			a.acceptPlatformEvent(client, event)
-			if event.Type == "connector-accounts" {
-				a.applyConnectorAccounts(event.Raw)
-			}
-			switch event.Type {
-			case "llm/adapters-updated", "credentials/record-updated", "credentials/reference-updated":
-				a.invalidateModelCatalog()
-			case "account-capabilities":
-				a.acceptAccountNoticeCapabilities(event.Raw)
-			case "account-stream-failed":
-				a.accountStreamsFailed(event.Raw)
-			case "account":
-				a.account.loaded = true
-				a.acceptAccount(event.Raw)
-			case "plugin-manager/changed", "plugin-manager/install-state", "plugin-manager/install-log", "plugin-market/changed":
-				a.pluginsChanged(event.Type, event.Raw)
-			case "settings/document-updated":
-				a.settingsDocumentChanged()
-			case "deepseek-account/session-expired":
-				a.accountSessionExpired()
-			}
-		})
+// A single reader owns Events(). Route global signals here before session
+// handling so an install log, credential change or account update is seen once.
+func (a *desktop) dispatchHostEvent(r *projectRuntime, event dsh.Event) {
+	selected := r.client == a.client && r.client != nil
+	if event.Type == "native/cua-preview" {
+		if selected {
+			a.handleComputerPreview(event)
+		}
+		return
 	}
-	if a.ctx.Err() == nil {
-		a.updateRuntimeUI(func() {
-			if a.admin.client == client {
-				a.admin.client = nil
-				a.admin.error = "与设置服务的连接已断开，请重试。"
-				a.account.error = a.admin.error
-				a.accountStreamsFailed(json.RawMessage(`{"stream":"connection","code":"account/disconnected"}`))
-				a.publishNativeRemoteGeneration()
-				if !a.hostsAreClosing() && a.appContext().Err() == nil && !shellWindow.quitting() {
-					a.connectAdministration()
-				}
-			}
-		})
+	switch event.Type {
+	case "account-capabilities":
+		r.capabilities = event.Raw
+	case "connector-accounts":
+		r.connectors = event.Raw
 	}
+	if !runtimeEventApplies(selected, event) {
+		return
+	}
+	if selected && a.admin.client == r.client {
+		switch event.Type {
+		case "platform-invalidated":
+			a.acceptPlatformEvent(r.client, event)
+			return
+		case "account-capabilities":
+			a.acceptAccountNoticeCapabilities(event.Raw)
+			return
+		case "account-stream-failed":
+			a.accountStreamsFailed(event.Raw)
+			return
+		case "account":
+			a.account.loaded = true
+			a.acceptAccount(event.Raw)
+			return
+		case "plugin-manager/changed", "plugin-manager/install-state", "plugin-manager/install-log", "plugin-market/changed":
+			a.pluginsChanged(event.Type, event.Raw)
+			return
+		case "settings/document-updated":
+			a.settingsDocumentChanged()
+			return
+		case "deepseek-account/session-expired":
+			a.accountSessionExpired()
+			return
+		}
+	}
+	a.invalidateMentionIndexForEvent(r.client, event)
+	a.applyEvent(event)
 }

@@ -3,7 +3,9 @@ package dsh
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -81,21 +83,40 @@ func TestInstalledSDKAccountNoticesExpiry(t *testing.T) {
 	}
 	client := sdkTestClient(t, ctx, cfg)
 	capabilities := sdkCall[map[string]any](t, ctx, client, "account", "capabilities")
-	if capabilities["installedVersion"] != "0.2.1-rc.5" || capabilities["notifications"] != false || capabilities["watch"] != true || capabilities["watchExpiry"] != true {
+	installed, _ := capabilities["installedVersion"].(string)
+	methods, _ := capabilities["notificationMethods"].(map[string]any)
+	supported := capabilities["notifications"] == true
+	if installed == "" || capabilities["watch"] != true || capabilities["watchExpiry"] != true || len(methods) != 3 {
 		t.Fatalf("unexpected installed capabilities: %v", capabilities)
+	}
+	for method, present := range methods {
+		// notifications is all-or-nothing: one missing method keeps the gate.
+		if present != supported {
+			t.Fatalf("notifications=%v but %s=%v: %v", supported, method, present, capabilities)
+		}
 	}
 	meta := map[string]any{"version": "test", "locale": "en-US", "timezoneOffsetSeconds": 0}
 	for _, tc := range []struct {
-		method string
-		args   []any
+		method    string
+		args      []any
+		signedOut string
 	}{
-		{"getNotifications", []any{meta}}, {"getNotificationContent", []any{"product-notice", meta}}, {"reportNotificationEvent", []any{"product-notice", "displayed", meta}},
+		{"getNotifications", []any{meta}, "null"}, {"getNotificationContent", []any{"product-notice", meta}, "null"}, {"reportNotificationEvent", []any{"product-notice", "displayed", meta}, "false"},
 	} {
-		_, err := client.Call(ctx, "account", tc.method, tc.args...)
-		sdkRequestError(t, err, "account/sdk-upgrade-required")
+		raw, err := client.Call(ctx, "account", tc.method, tc.args...)
+		if !supported {
+			// 0.2.1 exposes no notification API; the native gate names the upgrade.
+			sdkRequestError(t, err, "account/sdk-upgrade-required")
+			continue
+		}
+		// 0.2.2+ forwards to the official provider, which answers a signed-out
+		// caller from its credential store without a platform request.
+		if err != nil || string(raw) != tc.signedOut {
+			t.Fatalf("%s while signed out: %s %v", tc.method, raw, err)
+		}
 	}
 	if profiles.Load() != 0 || notificationRequests.Load() != 0 {
-		t.Fatal("version gate made a profile/bonus/notification request")
+		t.Fatal("signed-out notification calls made a profile/bonus/notification request")
 	}
 	state := sdkCall[map[string]any](t, ctx, client, "account", "getState")
 	links, _ := state["links"].(map[string]any)
@@ -179,15 +200,24 @@ func TestInstalledSDKAccountNoticesExpiry(t *testing.T) {
 		hashes := map[string]string{}
 		for _, module := range []string{"dsh/package.json", "dsh-api-account-controller/lib/index.js", "dsh-deepseek-account/lib/index.js", "dsh-deepseek-account-platform/lib/index.js"} {
 			data, err := os.ReadFile(filepath.Join(cfg.RuntimeRoot, "node_modules", "@deepseek-ai", filepath.FromSlash(module)))
+			if errors.Is(err, fs.ErrNotExist) {
+				// 0.2.2 retired dsh-api-account-controller; record the absence.
+				hashes[module] = "absent"
+				continue
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
 			hashes[module] = fmt.Sprintf("%x", sha256.Sum256(data))
 		}
-		raw, _ := json.MarshalIndent(map[string]any{"sourceHashes": hashes, "capabilities": capabilities, "oauthCallback": "127.0.0.1/oauth/callback", "expiryPath": "getBalance -> local HTTP 401 -> SDK credential deletion -> accountController.watchExpiry -> native event + signed-out watch state", "profiles": profiles.Load(), "balanceRequests": balances.Load(), "bonusAndNotificationHTTPRequests": notificationRequests.Load(), "newAPIsError": "account/sdk-upgrade-required", "grantLeaked": false}, "", "  ")
+		gate := "account/sdk-upgrade-required"
+		if supported {
+			gate = "forwarded to the official provider; signed-out calls answer null/false without HTTP"
+		}
+		raw, _ := json.MarshalIndent(map[string]any{"sourceHashes": hashes, "capabilities": capabilities, "oauthCallback": "127.0.0.1/oauth/callback", "expiryPath": "getBalance -> local HTTP 401 -> SDK credential deletion -> accountController.watchExpiry -> native event + signed-out watch state", "profiles": profiles.Load(), "balanceRequests": balances.Load(), "bonusAndNotificationHTTPRequests": notificationRequests.Load(), "notificationCalls": gate, "grantLeaked": false}, "", "  ")
 		if err := os.WriteFile(evidence, append(raw, 10), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	t.Logf("rc.5 callback, watchExpiry and signed-out state verified; notification routes version-gated; local profiles=%d balances=%d billing/notice requests=%d", profiles.Load(), balances.Load(), notificationRequests.Load())
+	t.Logf("%s callback, watchExpiry and signed-out state verified; notifications supported=%v; local profiles=%d balances=%d billing/notice requests=%d", installed, supported, profiles.Load(), balances.Load(), notificationRequests.Load())
 }

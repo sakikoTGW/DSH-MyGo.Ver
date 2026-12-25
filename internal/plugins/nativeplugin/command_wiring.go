@@ -113,7 +113,7 @@ func (r *Runtime) CommandContributionText(name, label, description, icon string)
 // commandFromValue reads one ctx.commandUi.register contribution. A function
 // member is bound for live re-evaluation; a string member is static copy, which
 // the official shape allows for a constant label.
-func (r *Runtime) commandFromValue(vm *goja.Runtime, value goja.Value, binder commandCopyBinder, actions commandActionBinder) (commandui.CommandContribution, error) {
+func (r *Runtime) commandFromValue(vm *goja.Runtime, value goja.Value, binder commandCopyBinder, actions commandActionBinder, bindingName string) (commandui.CommandContribution, error) {
 	if value == nil || goja.IsUndefined(value) || goja.IsNull(value) {
 		return commandui.CommandContribution{}, &Error{Code: CodeCommandInvalid, Path: "ctx.commandUi.register", Detail: "a command contribution needs an object"}
 	}
@@ -154,8 +154,8 @@ func (r *Runtime) commandFromValue(vm *goja.Runtime, value goja.Value, binder co
 					Detail: "a function-valued copy member needs the apply world (ctx.commandUi.register runs there)",
 				}
 			}
-			binder.bindCommandCopy(name, field.name, callable)
-			field.apply(func() string { return r.liveCommandText(name, field.name, "") })
+			binder.bindCommandCopy(bindingName, field.name, callable)
+			field.apply(func() string { return r.liveCommandText(bindingName, field.name, "") })
 			continue
 		}
 		text := strings.TrimSpace(raw.String())
@@ -171,8 +171,8 @@ func (r *Runtime) commandFromValue(vm *goja.Runtime, value goja.Value, binder co
 					Detail: "a function-valued `available` needs the apply world (ctx.commandUi.register runs there)",
 				}
 			}
-			binder.bindCommandCopy(name, "available", callable)
-			contribution.Available = r.liveCommandAvailable(name)
+			binder.bindCommandCopy(bindingName, "available", callable)
+			contribution.Available = r.liveCommandAvailable(bindingName)
 		} else {
 			allowed := raw.ToBoolean()
 			contribution.Available = func(commandui.Session) bool { return allowed }
@@ -194,9 +194,9 @@ func (r *Runtime) commandFromValue(vm *goja.Runtime, value goja.Value, binder co
 		if !ok || actions == nil {
 			return contribution, &Error{Code: CodeCommandInvalid, Path: "ctx.commandUi." + name + ".ui.run", Detail: "action ui.run must be a function in the apply world"}
 		}
-		actions.bindCommandAction(name, "ui.action.run", callable)
+		actions.bindCommandAction(bindingName, "ui.action.run", callable)
 		contribution.UI.Action = &commandui.ActionSpec{Run: func(session commandui.Session) {
-			if _, err := actions.InvokeCommandAction(name, "ui.action.run", sessionArgument(session)); err != nil {
+			if _, err := actions.InvokeCommandAction(bindingName, "ui.action.run", sessionArgument(session)); err != nil {
 				r.report(err)
 			}
 		}}
@@ -206,11 +206,11 @@ func (r *Runtime) commandFromValue(vm *goja.Runtime, value goja.Value, binder co
 		if !optionsOK || !selectOK || actions == nil {
 			return contribution, &Error{Code: CodeCommandInvalid, Path: "ctx.commandUi." + name + ".ui", Detail: "popupSelect ui requires options and onSelect functions in the apply world"}
 		}
-		actions.bindCommandAction(name, "ui.popupSelect.options", options)
-		actions.bindCommandAction(name, "ui.popupSelect.onSelect", onSelect)
+		actions.bindCommandAction(bindingName, "ui.popupSelect.options", options)
+		actions.bindCommandAction(bindingName, "ui.popupSelect.onSelect", onSelect)
 		popup := &commandui.PopupSelectSpec{}
 		popup.OptionsValue = func(session commandui.Session, cancel <-chan struct{}) (any, error) {
-			return actions.InvokeCommandAction(name, "ui.popupSelect.options", sessionArgument(session), cancellationValue(cancel))
+			return actions.InvokeCommandAction(bindingName, "ui.popupSelect.options", sessionArgument(session), cancellationValue(cancel))
 		}
 		popup.Options = func(session commandui.Session, cancel <-chan struct{}) ([]commandui.SelectOption, error) {
 			value, err := popup.OptionsValue(session, cancel)
@@ -220,7 +220,7 @@ func (r *Runtime) commandFromValue(vm *goja.Runtime, value goja.Value, binder co
 			return selectOptions(value)
 		}
 		popup.OnSelectValue = func(option commandui.SelectOption, session commandui.Session) (any, error) {
-			return actions.InvokeCommandAction(name, "ui.popupSelect.onSelect", selectOptionValue(option), sessionArgument(session))
+			return actions.InvokeCommandAction(bindingName, "ui.popupSelect.onSelect", selectOptionValue(option), sessionArgument(session))
 		}
 		popup.OnSelect = func(option commandui.SelectOption, session commandui.Session) error {
 			_, err := popup.OnSelectValue(option, session)
@@ -301,34 +301,31 @@ func gojaValueString(value goja.Value) string {
 	return value.String()
 }
 
-// registerCommand adds one contribution to the plugin's command registry.
+// registerCommand adds one contribution to this runtime after reserving its name
+// in the client's shared contribution namespace.
 func (r *Runtime) registerCommand(contribution commandui.CommandContribution) (func(), error) {
-	r.mu.Lock()
-	registry := r.commands
-	r.mu.Unlock()
-	if registry == nil {
-		return nil, &Error{Code: CodeCommandInvalid, Path: "commandUi." + contribution.Name, Detail: "the runtime is not started"}
-	}
-	dispose, err := registry.Register(contribution)
+	registration, err := r.reserveCommand(contribution.Name, false)
 	if err != nil {
-		return nil, &Error{Code: CodeCommandInvalid, Path: "commandUi." + contribution.Name, Detail: err.Error()}
+		return nil, err
 	}
-	return dispose, nil
+	if err := registration.install(contribution); err != nil {
+		registration.dispose()
+		return nil, err
+	}
+	return registration.dispose, nil
 }
 
-// decorateCommand hangs one decoration on a host command.
+// decorateCommand reserves a name in the separate decoration namespace.
 func (r *Runtime) decorateCommand(decoration commandui.CommandDecoration) (func(), error) {
-	r.mu.Lock()
-	registry := r.commands
-	r.mu.Unlock()
-	if registry == nil {
-		return nil, &Error{Code: CodeCommandInvalid, Path: "commandUi." + decoration.Name, Detail: "the runtime is not started"}
-	}
-	dispose, err := registry.Decorate(decoration)
+	registration, err := r.reserveCommand(decoration.Name, true)
 	if err != nil {
-		return nil, &Error{Code: CodeCommandInvalid, Path: "commandUi." + decoration.Name, Detail: err.Error()}
+		return nil, err
 	}
-	return dispose, nil
+	if err := registration.install(commandui.CommandContribution{Name: decoration.Name, Available: decoration.Available, UI: decoration.UI}); err != nil {
+		registration.dispose()
+		return nil, err
+	}
+	return registration.dispose, nil
 }
 
 // dismissCommand closes the named command's open popups.
@@ -347,17 +344,11 @@ func (r *Runtime) dismissCommand(name string) {
 // command wiring. Every row's label, description and availability is re-read on
 // this pass, so the active locale and the bound session reach the next open.
 func (r *Runtime) Commands() ([]commandui.Candidate, error) {
-	r.mu.Lock()
-	registry := r.commands
-	r.mu.Unlock()
-	if registry == nil {
-		return nil, nil
-	}
-	candidates, err := registry.Candidates(r.options.Commands, r.commandSession())
+	registry, hosts, session, err := r.commandCatalogSnapshot("")
 	if err != nil {
-		return nil, &Error{Code: CodeCommandInvalid, Path: "commandUi.candidates", Detail: err.Error()}
+		return nil, err
 	}
-	return candidates, nil
+	return commandCatalogCandidates(registry, hosts, session)
 }
 
 // BoundCommandSession adapts one session id to the session a command
@@ -508,25 +499,18 @@ func guardCommand(value commandui.CommandContribution) (commandui.CommandContrib
 	return value, func() { live = false }
 }
 
-func (r *Runtime) guardVMCommand(value commandui.CommandContribution) (commandui.CommandContribution, func()) {
-	value, invalidate := guardCommand(value)
+// commandBindingDisposer drops only this registration's VM members. Binding
+// identities differ across namespaces and retries, so stale cleanup is harmless.
+func (r *Runtime) commandBindingDisposer(bindingName string) func() {
 	host, ok := r.logic.(*gojaHost)
 	if !ok {
-		return value, invalidate
+		return func() {}
 	}
 	if host.commandUI == nil {
 		host.commandUI = &commandUIVM{host: host, runtime: r, controllers: map[*sessionGeneration]*goja.Object{}}
 	}
-	disposed := false
-	stop := func() {
-		if disposed {
-			return
-		}
-		disposed = true
-		invalidate()
-		delete(host.commandActions, value.Name)
-		delete(host.commandCopy, value.Name)
+	return func() {
+		delete(host.commandActions, bindingName)
+		delete(host.commandCopy, bindingName)
 	}
-	host.commandUI.disposers = append(host.commandUI.disposers, stop)
-	return value, stop
 }

@@ -87,6 +87,18 @@ func (rt *engine) passFocus() {
 // window tells the system's input methods then.
 func (c *context) FocusTakesText() bool { return c.rt.focusTakesText() }
 
+// FocusedTextBounds returns the last laid-out box of the active, editable
+// text control in the same content coordinates as Element.Bounds. No text,
+// selection or input events are exposed to an overlay.
+func FocusedTextBounds(c *Context) Rect {
+	ctx := c.build()
+	if ctx == nil || !ctx.rt.focusTakesText() {
+		return Rect{}
+	}
+	s := ctx.rt.states[ctx.rt.focused]
+	return transformRect(s.world, Rect{s.x, s.y, s.w, s.h})
+}
+
 // focusTakesText is FocusTakesText.
 func (rt *engine) focusTakesText() bool {
 	s := rt.states[rt.focused]

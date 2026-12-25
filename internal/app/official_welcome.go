@@ -1,6 +1,8 @@
 package app
 
 import (
+	"sync"
+
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
@@ -45,8 +47,33 @@ func (a *desktop) welcomePhase() (phase, authorizeURL string) {
 	return phase, authorizeURL
 }
 
+// welcomePresentationState belongs to one desktop surface, not one render.
+// The shell ends it when another surface replaces welcome.
+type welcomePresentationState struct {
+	visible       bool
+	analytics     welcomeAnalyticsClient
+	analyticsJobs sync.WaitGroup
+}
+
+func (a *desktop) leaveWelcomePresentation() {
+	a.welcomePresentation.visible = false
+}
+
+func (a *desktop) enterWelcomePresentation(c *ui.Context) {
+	if c.WindowHidden() {
+		a.leaveWelcomePresentation()
+		return
+	}
+	if !a.welcomePresentation.visible {
+		a.welcomePresentation.visible = true
+		a.trackWelcomeEvent("auth_page_view", "")
+	}
+	a.showAccountExpiryNotice(c)
+}
+
 func (a *desktop) welcomeView(c *ui.Context) {
 	a.ensureAccount()
+	a.enterWelcomePresentation(c)
 	colors := welcomeColorsFor(c.Theme().Dark)
 	tint := welcomePageTint(a, c)
 	ui.Column(c).Fill().Background(tint).TextColor(colors.primary).Children(func() {
@@ -82,10 +109,12 @@ func (a *desktop) welcomeView(c *ui.Context) {
 					return
 				}
 				if welcomePrimary(c, "登录").Clicked() {
+					a.trackWelcomeEvent("auth_page_click", "sign_in")
 					a.welcomePage = "account"
 					a.beginSignIn()
 				}
 				if welcomeSecondary(c, "添加 API Key").Clicked() {
+					a.trackWelcomeEvent("auth_page_click", "api-key")
 					a.openWelcomeKey()
 				}
 			})
@@ -144,6 +173,7 @@ func (a *desktop) welcomeAuthActions(c *ui.Context) {
 			a.beginSignIn()
 		}
 		if welcomeSecondary(c, "添加 API Key").Clicked() {
+			a.trackWelcomeEvent("auth_page_click", "api-key")
 			a.openWelcomeKey()
 		}
 		return

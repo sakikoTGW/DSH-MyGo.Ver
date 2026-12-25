@@ -11,7 +11,7 @@ import (
 // native shape that keeps their text and children visible.
 //
 // These are PARTIAL by definition and are reported as such: they never win over
-// a renderer from internal/nativeplugin/primitives or a host registration, they
+// a renderer from internal/plugins/shared/primitives or a host registration, they
 // carry no official visual styling, and SettingsValueField does not edit a value
 // yet. They exist so a compiled plugin renders its tree and copy instead of
 // failing on one wrapper component; np-primitives replacing them is the fix.

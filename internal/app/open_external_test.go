@@ -153,8 +153,9 @@ func TestExternalOpenToolbarFailureIsVisibleAndRetryClearsIt(t *testing.T) {
 func TestExternalOpenAccountErrorSurvivesPolling(t *testing.T) {
 	externalOpenSpy(t, errors.New("local fallback handler refused"))
 	a := accountTestDesktop()
+	a.stateDir = t.TempDir()
 	a.account.loaded, a.account.loginOpen = true, true
-	raw := json.RawMessage(`{"status":"signed-out","attempt":{"id":"local-attempt","phase":"waiting-browser","authorizeUrl":"http://127.0.0.1:45678/authorize"}}`)
+	raw := json.RawMessage(`{"status":"signed-out","attempt":{"id":"local-attempt","phase":"waiting-browser","authorizeUrl":"http://127.0.0.1:45678/authorize?state=OAUTH_STATE_SENTINEL&code=OAUTH_CODE_SENTINEL"}}`)
 	accountTestBridge(t, a, map[string]func() (json.RawMessage, error){
 		"startSignIn": func() (json.RawMessage, error) { return raw, nil },
 	})
@@ -162,6 +163,15 @@ func TestExternalOpenAccountErrorSurvivesPolling(t *testing.T) {
 	before := a.account.error
 	if before == "" {
 		t.Fatal("failed browser activation reported success")
+	}
+	debugLog, err := os.ReadFile(filepath.Join(a.stateDir, "signin-debug.log"))
+	if err != nil {
+		t.Fatalf("read sign-in diagnostic log: %v", err)
+	}
+	for _, secret := range []string{"OAUTH_STATE_SENTINEL", "OAUTH_CODE_SENTINEL", "/authorize?"} {
+		if strings.Contains(string(debugLog), secret) {
+			t.Fatalf("sign-in diagnostic log leaked %q", secret)
+		}
 	}
 	a.acceptAccount(raw)
 	if a.account.error != before {

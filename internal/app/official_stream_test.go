@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"dsh-mygo/internal/plugins/nativeplugin"
-	"dsh-mygo/internal/plugins/slotsapi"
+	"dsh-mygo/internal/plugins/shared/slotsapi"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 )

@@ -43,20 +43,7 @@ func (a *desktop) shutdownHostsForRestart() error {
 		}
 		a.hostsClosing = true
 		a.restartMu.Unlock()
-		seen := map[*dsh.Client]bool{}
-		add := func(client *dsh.Client) {
-			if client != nil && !seen[client] {
-				seen[client] = true
-				hosts = append(hosts, client)
-			}
-		}
-		add(a.client)
-		add(a.admin.client)
-		for _, runtime := range a.runtimes {
-			if runtime != nil {
-				add(runtime.client)
-			}
-		}
+		hosts = a.connectedHosts()
 		a.restartClients = hosts
 		a.client, a.admin.client = nil, nil
 		a.admin.epoch++

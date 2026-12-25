@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -9,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"dsh-mygo/internal/plugins/kernel/slots"
+	"dsh-mygo/internal/plugins/shared/slots"
 	"github.com/egoist/mygo/ui"
 
 	"dsh-mygo/internal/host/dsh"
@@ -59,16 +60,19 @@ type settingsState struct {
 	// saveFailed marks the namespaces whose last mutation the Host did not
 	// accept, so a contributed page can show the official save-failed copy
 	// beside its save (SettingsForm.tsx:62).
-	saveFailed                            map[string]bool
-	revision                              uint64
-	models                                modelCatalogView
-	modelsLoaded, modelsLoading           bool
-	modelsRevision                        uint64
-	modelsError                           string
-	permissions                           permissionCatalogView
-	permissionsLoaded, permissionsLoading bool
-	permissionsError                      string
-	presetDetails                         map[string]*settingsAgentPresetDetailState
+	saveFailed                                    map[string]bool
+	revision                                      uint64
+	models                                        modelCatalogView
+	modelsLoaded, modelsLoading                   bool
+	modelsClient                                  *dsh.Client
+	modelsInitializePending, modelsDefaultChecked bool
+	modelsInitializeGeneration                    uint64
+	modelsRevision                                uint64
+	modelsError                                   string
+	permissions                                   permissionCatalogView
+	permissionsLoaded, permissionsLoading         bool
+	permissionsError                              string
+	presetDetails                                 map[string]*settingsAgentPresetDetailState
 	// presetViewer holds the preset whose read-only composition viewer is open
 	// (official AgentPresetSection.tsx:165-176 renders it as a modal).
 	presetViewer string
@@ -84,23 +88,28 @@ type settingsState struct {
 	// openedPanel is the shell panel a navigation row leaves settings for
 	// (official 插件管理 closes the dialog and opens the plugin manager page);
 	// it keeps the close handler from clearing that destination.
-	openedPanel                  string
-	presetsError, selectedPreset string
-	presetsStarted               time.Time
-	fontSettingsOpen             bool
-	dialogOpen, dialogActive     bool
-	permissionOpen               bool
-	theme, locale                string
-	openInAppChoice              string
+	openedPanel              string
+	presetsError             string
+	presetsStarted           time.Time
+	fontSettingsOpen         bool
+	dialogOpen, dialogActive bool
+	permissionOpen           bool
+	theme, locale            string
+	openInAppChoice          string
+	// The creation cost acknowledgement is shared by this client's Sessions.
+	creationInfoDismissed bool
 	// Desktop-owned General rows: update channel, update probe state and the
 	// developer tools toggle all live in client preferences.
 	updateChannel, updateStatus string
 	updateLatest, updateError   string
 	developerTools              bool
-	pendingRuntimeDir           string
-	runtimeDirPreference        string
-	shortcutsOpen               bool
-	shortcutsQuery              string
+	// Last confirmed ui-settings.enabled, independent of interactive HTML previews.
+	codeView             *bool
+	revealCodeView       bool
+	pendingRuntimeDir    string
+	runtimeDirPreference string
+	shortcutsOpen        bool
+	shortcutsQuery       string
 	// modelSetupDismissed holds the provider routes whose first-run setup card
 	// the user closed: dismissal is the card's own state, so the provider falls
 	// back to an ordinary row for the rest of the session and reopens through
@@ -214,7 +223,7 @@ func (a *desktop) settingsDialogView(c *ui.Context) {
 			ui.Row(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 				// Rail column: the panel title shares the first row with the
 				// content header; the cells start 10px under it.
-				ui.Column(c).Width(212).Shrink(0).MinHeight(0).Children(func() {
+				ui.Column(c).Width(min(float32(212), max(float32(144), viewportWidth-376))).Shrink(0).MinHeight(0).Children(func() {
 					ui.Row(c).FillWidth().Height(54).Padding(22, 12, 8, 24).AlignItems(ui.Center).Children(func() {
 						appText(c, settingsPageText(c, "设置")).FontSize(16).FontWeight(500).FixedLineHeight(24).Grow(1)
 					})
@@ -467,6 +476,7 @@ func (a *desktop) HostRenderBuiltinSection(c *ui.Context, id string) bool {
 		if !s.dialogActive {
 			appText(c, settingsSectionName(c, "general")).FontSize(18).FontWeight(500)
 		}
+		a.settingsChatImportRow(c)
 		a.settingsGeneral(c)
 		a.settingsDesktopRows(c)
 	case "models":
@@ -497,6 +507,7 @@ func (a *desktop) HostRenderBuiltinSection(c *ui.Context, id string) bool {
 		appText(c, settingsSectionName(c, "all-settings")).FontSize(18).FontWeight(500)
 		a.settingsAllForms(c)
 	case "account":
+		a.settingsChatImportRow(c)
 		a.accountSettings(c)
 	case "shell":
 		// ui-settings-shell 的终端页：shell 命名空间的命令超时与单流输出上限。
@@ -504,6 +515,8 @@ func (a *desktop) HostRenderBuiltinSection(c *ui.Context, id string) bool {
 	case "agent-loop":
 		// ui-settings-agent-loop 的 Agent 循环页：agent-loop 命名空间的并行工具调用数。
 		a.settingsAgentLoopPage(c)
+	case "ui-cua":
+		a.settingsComputerUse(c)
 	case "subagent":
 		// ui-settings-subagent 的子智能体页：subagent 与 subagent-model-selection-settings。
 		a.settingsSubagentPage(c)
@@ -591,12 +604,7 @@ func (a *desktop) settingsPluginManager(c *ui.Context) {
 	if p.Status == "" {
 		a.loadPlugins()
 	}
-	if p.Loading && !p.LoadingSince.IsZero() && time.Since(p.LoadingSince) > 8*time.Second {
-		p.Loading, p.Status = false, "error"
-		if p.Error == "" {
-			p.Error = "插件清单读取超时"
-		}
-	}
+	a.checkPluginInventoryTimeout(time.Now())
 	if p.Error != "" {
 		appText(c, "无法读取插件："+p.Error).FontSize(13).TextColor(c.Theme().Danger).FillWidth().Selectable()
 	}
@@ -654,7 +662,7 @@ func (a *desktop) settingsAgentPresets(c *ui.Context) {
 	settingsSectionTitle(c, "内置")
 	for i := 0; i < len(s.presets); i += 2 {
 		index := i
-		ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Stretch).Children(func() {
+		ui.Row(c).FillWidth().Gap(12).Margin(0, 0, 10).AlignItems(ui.Stretch).Children(func() {
 			a.agentPresetCard(c, s.presets[index], s.presets[index].ID == selected)
 			if index+1 < len(s.presets) {
 				a.agentPresetCard(c, s.presets[index+1], s.presets[index+1].ID == selected)
@@ -674,9 +682,6 @@ func (a *desktop) settingsAgentPresets(c *ui.Context) {
 	})
 	if create.Clicked() {
 		a.startAgentPresetCreator()
-	}
-	if s.notice != "" {
-		small(c, s.notice).FontSize(12).FillWidth()
 	}
 	a.settingsAgentPresetViewer(c)
 	a.settingsAgentPresetGuideDialog(c)
@@ -754,6 +759,8 @@ func settingsGeneralNamespace(ns string) bool {
 }
 func settingsNamespaceLabel(ns string) string {
 	switch ns {
+	case "ui-cua":
+		return "自动电脑操作"
 	case "agent-loop":
 		return "Agent 循环"
 	case "permission":
@@ -1178,11 +1185,37 @@ func (a *desktop) commitSettingsNamespace(entry settingsNamespaceView) {
 // refused save beside its drafts (SettingsForm.tsx:62, ui-primitives
 // SettingsForm.module.css:23-30). The raw failure stays in settings.error.
 func (a *desktop) settingsPagesSaveFailed(ns string) {
+	// The plugin switches commit immediately. Never retry a rejected permission
+	// change alongside a later, unrelated switch.
+	if ns == "ui-cua" {
+		delete(a.settings.edits, ns)
+		delete(a.settings.drafts, ns)
+	}
 	if a.settings.saveFailed == nil {
 		a.settings.saveFailed = map[string]bool{}
 	}
 	a.settings.saveFailed[ns] = true
 }
+func (a *desktop) clientThemePreference() string {
+	if cfg := a.settings.drafts["ui-theme"]; cfg != nil {
+		if theme, ok := cfg["preference"].(string); ok {
+			switch theme {
+			case "system", "light", "dark":
+				return theme
+			}
+		}
+	}
+	if a.settings.theme == "" && a.stateDir != "" {
+		a.loadClientPreferences()
+	}
+	switch a.settings.theme {
+	case "system", "light", "dark":
+		return a.settings.theme
+	default:
+		return "dark"
+	}
+}
+
 func (a *desktop) clientTheme() string {
 	if a.nativeTheme != nil {
 		if scheme, ok := a.nativeTheme.customColorScheme(); ok {
@@ -1269,17 +1302,23 @@ func (a *desktop) loadClientPreferences() {
 	}
 	a.settings.theme = "dark"
 	a.settings.locale = "zh-CN"
+	if a.stateDir == "" {
+		return
+	}
 	data, err := os.ReadFile(a.preferencesPath())
 	if err != nil {
 		return
 	}
 	var p struct {
-		Theme           string `json:"theme"`
-		Locale          string `json:"locale"`
-		UpdateChannel   string `json:"updateChannel"`
-		DeveloperTools  bool   `json:"developerTools"`
-		RuntimeDir      string `json:"runtimeDir"`
-		OpenInAppChoice string `json:"openInAppChoice"`
+		Theme                 string         `json:"theme"`
+		Locale                string         `json:"locale"`
+		UpdateChannel         string         `json:"updateChannel"`
+		DeveloperTools        bool           `json:"developerTools"`
+		CodeView              *bool          `json:"codeView,omitempty"`
+		RuntimeDir            string         `json:"runtimeDir"`
+		OpenInAppChoice       string         `json:"openInAppChoice"`
+		SidebarFilesSearch    map[string]any `json:"sidebarFilesSearch"`
+		CreationInfoDismissed bool           `json:"creationInfoDismissed"`
 	}
 	if json.Unmarshal(data, &p) != nil {
 		return
@@ -1294,25 +1333,59 @@ func (a *desktop) loadClientPreferences() {
 		a.settings.updateChannel = p.UpdateChannel
 	}
 	a.settings.developerTools = p.DeveloperTools
+	a.settings.codeView = p.CodeView
 	a.settings.runtimeDirPreference = p.RuntimeDir
 	a.settings.openInAppChoice = p.OpenInAppChoice
+	a.settings.creationInfoDismissed = p.CreationInfoDismissed
+	a.loadFilesSearchPreferences(p.SidebarFilesSearch)
 }
-func (a *desktop) saveClientPreferences() {
+func (a *desktop) saveClientPreferences() error {
 	a.loadClientPreferences()
+	return a.saveClientPreferencesWithUpdateChannel(a.settings.updateChannel)
+}
+
+// Channel callers pass the candidate separately: no in-memory selection is
+// published until this atomic filesystem write has completed successfully.
+func (a *desktop) saveClientPreferencesWithUpdateChannel(channel string) error {
+	return a.saveClientPreferencesWithUpdateChannelAndPruneFilesSearch(channel, false)
+}
+
+func (a *desktop) saveClientPreferencesWithUpdateChannelAndPruneFilesSearch(channel string, pruneEmptyFilesSearch bool) error {
+	a.loadClientPreferences()
+	owner := a.rightbarWindowRoot()
+	owner.loadClientPreferences()
 	data, err := json.MarshalIndent(struct {
-		Theme           string `json:"theme"`
-		Locale          string `json:"locale"`
-		UpdateChannel   string `json:"updateChannel"`
-		DeveloperTools  bool   `json:"developerTools"`
-		RuntimeDir      string `json:"runtimeDir,omitempty"`
-		OpenInAppChoice string `json:"openInAppChoice,omitempty"`
-	}{a.settings.theme, a.settings.locale, a.settings.updateChannel, a.settings.developerTools, a.settings.runtimeDirPreference, a.settings.openInAppChoice}, "", "  ")
+		Theme                 string         `json:"theme"`
+		Locale                string         `json:"locale"`
+		UpdateChannel         string         `json:"updateChannel,omitempty"`
+		DeveloperTools        bool           `json:"developerTools"`
+		CodeView              *bool          `json:"codeView,omitempty"`
+		RuntimeDir            string         `json:"runtimeDir,omitempty"`
+		OpenInAppChoice       string         `json:"openInAppChoice,omitempty"`
+		SidebarFilesSearch    map[string]any `json:"sidebarFilesSearch,omitempty"`
+		CreationInfoDismissed bool           `json:"creationInfoDismissed"`
+	}{a.settings.theme, a.settings.locale, channel, a.settings.developerTools, a.settings.codeView, a.settings.runtimeDirPreference, a.settings.openInAppChoice, a.savedFilesSearchPreferences(), owner.settings.creationInfoDismissed}, "", "  ")
+	if err == nil {
+		// Preserve deployment-owned and future fields (including mandatory policy)
+		// rather than replacing them with this version's subset of preferences.
+		data, err = mergeClientPreferenceFields(a.preferencesPath(), data)
+	}
+	if err == nil && pruneEmptyFilesSearch && len(a.savedFilesSearchPreferences()) == 0 {
+		// An empty Files book means all workspaces are at defaults; unlike unknown
+		// deployment fields, this app-owned override must be removed from disk.
+		var fields map[string]json.RawMessage
+		if err = json.Unmarshal(data, &fields); err == nil {
+			delete(fields, "sidebarFilesSearch")
+			data, err = json.MarshalIndent(fields, "", "  ")
+		}
+	}
 	if err == nil {
 		err = writeStateFile(a.preferencesPath(), data, 0o600)
 	}
 	if err != nil {
 		a.settings.error = "保存本机显示偏好失败：" + err.Error()
 	}
+	return err
 }
 func settingsSectionTitle(c *ui.Context, title string) {
 	ui.Column(c).FillWidth().Margin(12, 0, 0).Children(func() { appText(c, title).FontSize(15).FontWeight(500) })
@@ -1385,16 +1458,63 @@ func (a *desktop) invalidateModelCatalog() {
 	a.settings.modelsLoaded = false
 	a.settings.modelsError = ""
 }
+
+// requestAccountDefaultModel uses the official login initializer; the Host owns
+// API-key precedence and the account model's default reasoning effort.
+func (a *desktop) requestAccountDefaultModel() {
+	a.settings.modelsInitializePending = true
+	a.settings.modelsInitializeGeneration = a.account.detailsGeneration
+	a.invalidateModelCatalog()
+	a.loadModelCatalog()
+}
+
 func (a *desktop) loadModelCatalog() {
 	s := &a.settings
-	if s.modelsLoaded || s.modelsLoading {
+	if s.modelsClient != a.client {
+		// Model capabilities belong to one Host generation, just like the
+		// official ModelCatalogDirectory. A replaced Host must not reuse them.
+		s.modelsClient = a.client
+		s.models = modelCatalogView{}
+		s.modelsLoaded, s.modelsLoading, s.modelsDefaultChecked = false, false, false
+		a.invalidateModelCatalog()
+	}
+	if a.client == nil || s.modelsLoading {
+		return
+	}
+	client := a.client
+	if s.modelsInitializePending && s.modelsInitializeGeneration != a.account.detailsGeneration {
+		s.modelsInitializePending = false
+	}
+	if s.modelsInitializePending {
+		accountGeneration := s.modelsInitializeGeneration
+		s.modelsInitializePending = false
+		s.modelsDefaultChecked, s.modelsLoading = true, true
+		a.adminCall("session", "initializeDefaultModel", nil, func(_ json.RawMessage, err error) {
+			if client != a.client || client != s.modelsClient {
+				return
+			}
+			s.modelsLoading = false
+			a.invalidateModelCatalog()
+			if err != nil && accountGeneration == a.account.detailsGeneration {
+				s.modelsLoaded, s.modelsDefaultChecked = true, false
+				s.modelsError = "默认模型初始化失败：" + err.Error()
+				return
+			}
+			a.loadModelCatalog()
+		})
+		return
+	}
+	if s.modelsLoaded {
 		return
 	}
 	s.modelsLoading = true
-	revision, client := s.modelsRevision, a.client
+	revision := s.modelsRevision
 	a.adminCall("session", "modelCatalog", nil, func(raw json.RawMessage, err error) {
+		if client != a.client || client != s.modelsClient {
+			return
+		}
 		s.modelsLoading = false
-		if revision != s.modelsRevision || client != a.client {
+		if revision != s.modelsRevision {
 			return
 		}
 		s.modelsLoaded = true
@@ -1402,43 +1522,92 @@ func (a *desktop) loadModelCatalog() {
 			s.modelsError = err.Error()
 			return
 		}
-		if err := json.Unmarshal(raw, &s.models); err != nil {
+		var catalog modelCatalogView
+		if err := json.Unmarshal(raw, &catalog); err != nil {
 			s.modelsError = err.Error()
 			return
 		}
-		s.modelsLoaded = true
+		s.models, s.modelsError = catalog, ""
+		// Older native builds skipped the login initializer. Repair only an
+		// unavailable deployment default, through the same official operation;
+		// an explicit Session selection stays owned by the Session projection.
+		if !s.modelsDefaultChecked && catalog.needsAccountDefaultInitialization() {
+			a.requestAccountDefaultModel()
+		}
 	})
 }
-func (a *desktop) selectModel(provider, model, effort string) {
-	s := &a.settings
-	previous := a.modelLabel
-	a.withSelectionSession(func(sessionID string, client *dsh.Client) {
-		arg := map[string]any{"sessionId": sessionID, "provider": provider, "model": model}
-		if effort != "" {
-			arg["reasoningEffort"] = effort
+
+func (catalog modelCatalogView) needsAccountDefaultInitialization() bool {
+	for _, failure := range catalog.Failures {
+		if failure.ID == catalog.Default.Provider {
+			return false
 		}
-		a.runAdminRequest(client, adminRequest{service: "session", method: "selectModel", args: []any{arg}, done: func(_ json.RawMessage, err error) {
-			if a.client != client || a.sessionID != sessionID {
-				return
+	}
+	accountAvailable := false
+	for _, group := range catalog.Groups {
+		if group.ID == "deepseek-account" && len(group.Models) > 0 {
+			accountAvailable = true
+		}
+		for _, model := range group.Models {
+			if group.ID == catalog.Default.Provider && model.ID == catalog.Default.Model {
+				return false
 			}
-			if err != nil {
-				s.error = err.Error()
-				return
-			}
-			s.models.Default.Provider = provider
-			s.models.Default.Model = model
-			s.models.Default.ReasoningEffort = effort
-			a.modelLabel = model
-			if a.sessionMeta.ModelSelection == nil {
-				a.sessionMeta.ModelSelection = &sessionModelSelection{}
-			}
-			a.sessionMeta.ModelSelection.Next = &sessionSelectedModel{Provider: provider, Model: model, ReasoningEffort: effort}
-			a.trackProductEvent("model_switch", map[string]any{
-				"session_id": sessionID, "switch_from": previous, "switch_to": model,
-			})
-			s.error = ""
-		}})
+		}
+	}
+	return accountAvailable
+}
+func (a *desktop) selectModel(provider, model, effort string) {
+	a.withChatSelectionSession("切换模型", func(sessionID string, client *dsh.Client) {
+		a.runAdminRequest(client, a.modelSelectionRequest(sessionID, client, sessionSelectedModel{
+			Provider: provider, Model: model, ReasoningEffort: effort,
+		}))
 	})
+}
+
+func (a *desktop) modelSelectionRequest(sessionID string, client *dsh.Client, choice sessionSelectedModel) adminRequest {
+	previous := a.modelLabel
+	arg := map[string]any{"sessionId": sessionID, "provider": choice.Provider, "model": choice.Model}
+	if choice.ReasoningEffort != "" {
+		arg["reasoningEffort"] = choice.ReasoningEffort
+	}
+	current := a.beginChatSelection(sessionID, client, "modelSelection", &a.modelRequest)
+	return adminRequest{service: "session", method: "selectModel", args: []any{arg}, done: func(raw json.RawMessage, err error) {
+		active, projected := current()
+		if !active {
+			return
+		}
+		if err != nil {
+			a.showSelectionFailure("切换模型", err)
+			return
+		}
+		var result struct {
+			Selected sessionSelectedModel `json:"selected"`
+		}
+		if json.Unmarshal(raw, &result) != nil || result.Selected.Provider == "" || result.Selected.Model == "" {
+			a.showSelectionFailure("切换模型", fmt.Errorf("DSH 未返回选中的模型"))
+			return
+		}
+		selected := result.Selected
+		meta := a.sessionState()
+		if projected {
+			if meta.ModelSelection == nil || meta.ModelSelection.Next == nil || *meta.ModelSelection.Next != selected {
+				return
+			}
+		} else {
+			if meta.ModelSelection == nil {
+				meta.ModelSelection = &sessionModelSelection{}
+			}
+			meta.ModelSelection.Next = &selected
+			a.syncSessionState(meta)
+		}
+		// DSH also saves the confirmed selection as the default for new sessions.
+		a.settings.models.Default = selected
+		a.modelLabel = selected.Model
+		a.trackProductEvent("model_switch", map[string]any{
+			"session_id": sessionID, "switch_from": previous, "switch_to": selected.Model,
+		})
+		a.clearSelectionFailure("切换模型")
+	}}
 }
 func (a *desktop) loadPermissionCatalog() {
 	s := &a.settings
@@ -1500,21 +1669,36 @@ func (a *desktop) reloadAgentPresets() {
 	a.loadAgentPresets()
 }
 func (a *desktop) selectAgentPreset(id string) {
-	s := &a.settings
-	a.withSelectionSession(func(sessionID string, client *dsh.Client) {
-		a.runAdminRequest(client, adminRequest{service: "agentPresets", method: "select", args: []any{sessionID, id}, done: func(_ json.RawMessage, err error) {
-			if a.client != client || a.sessionID != sessionID {
-				return
-			}
-			if err != nil {
-				s.error = err.Error()
-				return
-			}
-			a.sessionMeta.AgentPreset = id
-			s.selectedPreset = id
-			s.notice = "已为当前会话选择 Agent 预设。"
-		}})
+	a.withChatSelectionSession("切换 Agent 预设", func(sessionID string, client *dsh.Client) {
+		a.runAdminRequest(client, a.agentPresetRequest(sessionID, client, id))
 	})
+}
+
+func (a *desktop) agentPresetRequest(sessionID string, client *dsh.Client, id string) adminRequest {
+	current := a.beginChatSelection(sessionID, client, "agentPreset", &a.presetRequest)
+	return adminRequest{service: "agentPresets", method: "select", args: []any{sessionID, id}, done: func(raw json.RawMessage, err error) {
+		active, projected := current()
+		if !active {
+			return
+		}
+		if err != nil {
+			a.showSelectionFailure("切换 Agent 预设", err)
+			return
+		}
+		var selected string
+		if json.Unmarshal(raw, &selected) != nil || selected == "" {
+			a.showSelectionFailure("切换 Agent 预设", fmt.Errorf("DSH 未返回选中的预设"))
+			return
+		}
+		meta := a.sessionState()
+		if projected && meta.AgentPreset != selected {
+			return
+		}
+		meta.AgentPreset = selected
+		a.syncSessionState(meta)
+		a.settings.notice = "已为当前会话选择 Agent 预设。"
+		a.clearSelectionFailure("切换 Agent 预设")
+	}}
 }
 
 // agentPresetLabel is ui-agent-preset's AgentPresetLabel in the session header:
@@ -1522,30 +1706,12 @@ func (a *desktop) selectAgentPreset(id string) {
 // tertiary text on the secondary fill, AgentPresetLabel.module.css). The choice
 // itself belongs to the new-session screen, so the header offers no menu.
 func (a *desktop) agentPresetLabel(c *ui.Context) {
-	s := &a.settings
 	a.loadAgentPresets()
-	id := a.sessionMeta.AgentPreset
-	if id == "" {
-		id = s.selectedPreset
-	}
-	if id == "" {
-		for _, preset := range s.presets {
-			if preset.IsDefault {
-				id = preset.ID
-				break
-			}
-		}
-	}
-	if id == "" {
+	preset := a.currentAgentPreset()
+	if preset.ID == "" {
 		return
 	}
-	label, description := id, ""
-	for _, preset := range s.presets {
-		if preset.ID == id {
-			label, description = agentPresetCopy(preset)
-			break
-		}
-	}
+	label, description := localizedAgentPresetCopy(c, preset)
 	// AgentPresetLabel.module.css: static chrome, never a control: 22px high,
 	// 12/22 tertiary text, 14px glyph, 4px gap, 180px cap and the subtle
 	// --dsw-alias-fill-tsp-secondary fill. A session's composition is fixed
@@ -1565,6 +1731,10 @@ func (a *desktop) agentPresetLabel(c *ui.Context) {
 		glyph(c, "agent-preset-outline-regular", 14).TextColor(labelCaption)
 		appText(c, label).FontSize(12).FixedLineHeight(22).SingleLine().
 			TextColor(c.Theme().TextMuted).MinWidth(0)
+		if preset.isBuiltinChat() {
+			appText(c, localizedText(c, "仅网页工具", "Web tools only")).FontSize(12).FixedLineHeight(22).
+				SingleLine().TextColor(c.Theme().TextMuted).MinWidth(0)
+		}
 	})
 }
 func (a *desktop) permissionLabel(c *ui.Context) string {
@@ -1742,31 +1912,90 @@ func (a *desktop) selectPermissionPreset(presetID string) {
 }
 
 func (a *desktop) commitPermissionPreset(presetID string) {
-	s := &a.settings
-	a.withSelectionSession(func(sessionID string, client *dsh.Client) {
-		a.runAdminRequest(client, adminRequest{service: "permissionPresets", method: "select", args: []any{sessionID, presetID}, done: func(raw json.RawMessage, err error) {
-			if a.client != client || a.sessionID != sessionID {
+	a.withChatSelectionSession("切换权限", func(sessionID string, client *dsh.Client) {
+		go func() {
+			ctx, cancel := context.WithTimeout(a.appContext(), 60*time.Second)
+			defer cancel()
+			execution, err := executePermissionPresetCommand(ctx, client, sessionID, presetID)
+			if a.ctx != nil && a.ctx.Err() != nil {
 				return
 			}
-			if err != nil {
-				s.error = err.Error()
-				return
-			}
-			var result struct {
-				CurrentValue string `json:"currentValue"`
-			}
-			if err := json.Unmarshal(raw, &result); err != nil {
-				s.error = err.Error()
-				return
-			}
-			a.sessionMeta.PermissionPreset = result.CurrentValue
-			if a.sessionMetas != nil {
-				metaCopy := a.sessionMeta
-				a.sessionMetas[sessionID] = &metaCopy
-			}
-			s.error = ""
-		}})
+			a.window.Update(func() {
+				if a.client != client || a.sessionID != sessionID {
+					return
+				}
+				a.applyPermissionPresetCommandResult(sessionID, execution, err)
+			})
+		}()
 	})
+}
+
+type permissionPresetCommandClient interface {
+	ExecuteCommand(ctx context.Context, sessionID, line string, attachments []dsh.AttachmentRef) (*dsh.CommandExecution, error)
+}
+
+func executePermissionPresetCommand(ctx context.Context, client permissionPresetCommandClient, sessionID, presetID string) (*dsh.CommandExecution, error) {
+	if client == nil {
+		return nil, fmt.Errorf("DSH 尚未连接，无法执行权限切换命令")
+	}
+	// /permission carries no attachments; the empty list is what the official
+	// client sends for a plain invocation (commands/index.ts:360-366).
+	return client.ExecuteCommand(ctx, sessionID, "/permission "+presetID, nil)
+}
+
+func (a *desktop) applyPermissionPresetCommandResult(sessionID string, execution *dsh.CommandExecution, err error) {
+	if err != nil {
+		a.showSelectionFailure("切换权限", err)
+		return
+	}
+	if execution == nil {
+		a.showSelectionFailure("切换权限", fmt.Errorf("Host 未识别 /permission 命令"))
+		return
+	}
+	if execution.Result.Kind == "error" {
+		detail := strings.TrimSpace(execution.Result.Text)
+		if detail == "" {
+			detail = "Host 拒绝切换权限预设"
+		}
+		a.showSelectionFailure("切换权限", fmt.Errorf("%s", detail))
+		return
+	}
+	if execution.Result.Kind != "success" {
+		a.showSelectionFailure("切换权限", fmt.Errorf("无法确认权限切换结果：Host 返回未知结果类型 %q", execution.Result.Kind))
+		return
+	}
+
+	if a.sessionMetas == nil {
+		a.sessionMetas = make(map[string]*sessionMeta)
+	}
+	meta := a.sessionMetas[sessionID]
+	if meta == nil {
+		metaCopy := a.sessionMeta
+		meta = &metaCopy
+		a.sessionMetas[sessionID] = meta
+	}
+	if _, projected := meta.seqs["permissions"]; !projected {
+		currentValue := permissionPresetReplyCurrentValue(execution.Result.Text)
+		if currentValue == "" {
+			a.showSelectionFailure("切换权限", fmt.Errorf("无法确认权限切换结果：Host 未返回权限投影或有效的 currentValue"))
+			return
+		}
+		meta.PermissionPreset = currentValue
+	}
+	a.syncSessionState(meta)
+	a.clearSelectionFailure("切换权限")
+}
+
+// Permission projections are authoritative when served. A Host without that
+// projection may return the legacy confirmation shape in the command text.
+func permissionPresetReplyCurrentValue(text string) string {
+	var result struct {
+		CurrentValue string `json:"currentValue"`
+	}
+	if json.Unmarshal([]byte(text), &result) != nil {
+		return ""
+	}
+	return strings.TrimSpace(result.CurrentValue)
 }
 func (a *desktop) currentSelectedModel() sessionSelectedModel {
 	if a.sessionMeta.ModelSelection != nil {
@@ -1785,42 +2014,27 @@ func (a *desktop) modelMenu(c *ui.Context) {
 	}
 	// The official trigger names the directory's model and carries the
 	// reasoning effort beside it (ModelSelect.tsx L440-452, .trigger/
-	// .triggerEffort): 「DeepSeek-V4.1-Flash High」, never the raw model id.
-	modelName, effortLabel := "", ""
-	// The Session's recorded provider route can lag the catalog's current route
-	// name (deepseek-official / deepseek-account both serve the same directory),
-	// so match the provider first and then the model id alone.
-	for pass := 0; pass < 2 && modelName == ""; pass++ {
-		for _, group := range s.models.Groups {
-			if current.Provider != "" && (pass == 0 && group.ID != current.Provider || pass == 1 && group.ID == current.Provider) {
+	// .triggerEffort): 「DeepSeek-V4.1-Flash High」, never another provider's
+	// metadata for a shared model ID.
+	modelName, effortLabel := current.Model, ""
+	if model, ok := a.selectedPickerModel(current); ok {
+		modelName = model.name
+		effort := current.ReasoningEffort
+		if effort == "" {
+			effort = model.defaultEffort
+		}
+		// The official directory retains a saved effort ID even when the
+		// current adapter no longer advertises its display name.
+		effortLabel = effort
+		for _, level := range model.efforts {
+			if level.ID != effort {
 				continue
 			}
-			for _, model := range group.Models {
-				if model.ID != current.Model {
-					continue
-				}
-				modelName = model.Name
-				if modelName == "" {
-					modelName = model.ID
-				}
-				effort := current.ReasoningEffort
-				if effort == "" {
-					effort = model.Reasoning.DefaultEffort
-				}
-				if effort != "" {
-					effortLabel = effort
-					for _, level := range model.Reasoning.Efforts {
-						if level.ID == effort && level.Name != "" {
-							effortLabel = level.Name
-							break
-						}
-					}
-				}
-				break
+			effortLabel = level.Name
+			if effortLabel == "" {
+				effortLabel = level.ID
 			}
-			if modelName != "" {
-				break
-			}
+			break
 		}
 	}
 	label := modelName

@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -169,8 +168,23 @@ func TestInstalledFullClientJobsNativeStreamHelper(t *testing.T) {
 
 func fullInstalledJobsSource(t *testing.T, root string) string {
 	t.Helper()
-	read := func(path string) string {
-		raw, err := os.ReadFile(filepath.Join(root, "node_modules", filepath.FromSlash(path)))
+	installedFile := func(name string) string {
+		for _, directory := range []string{
+			filepath.Join(root, "node_modules/@deepseek-ai/dsh/node_modules"),
+			filepath.Join(root, "node_modules"),
+		} {
+			file := filepath.Join(directory, filepath.FromSlash(name))
+			if _, err := os.Stat(file); err == nil {
+				return file
+			} else if !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+		}
+		t.Fatalf("installed SDK source not found: %s", name)
+		return ""
+	}
+	read := func(name string) string {
+		raw, err := os.ReadFile(installedFile(name))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -182,7 +196,7 @@ func fullInstalledJobsSource(t *testing.T, root string) string {
 	cordis = strings.Replace(cordis, `import { defineProperty, hyphenate, isNullable } from "@deepseek-ai/cosmokit";`, `const {defineProperty,hyphenate,isNullable}=installedCosmos;`, 1)
 	cordis = strings.Replace(cordis, "export {", "return {", 1)
 	cordis = strings.Replace(cordis, "const AsyncGeneratorFunction = async function* () {}.constructor;", `const AsyncGeneratorFunction = (()=>{try{return Function("return (async function* () {}).constructor")()}catch{return function UnsupportedAsyncGenerator(){}}})() ;`, 1)
-	paths, err := filepath.Glob(filepath.Join(root, "node_modules/@deepseek-ai/dsh-web-frontend/dist/assets/index-*.js"))
+	paths, err := filepath.Glob(filepath.Join(filepath.Dir(installedFile("@deepseek-ai/dsh-web-frontend/package.json")), "dist/assets/index-*.js"))
 	if err != nil || len(paths) == 0 {
 		t.Fatalf("installed frontend Store unavailable: %v", err)
 	}
@@ -190,26 +204,7 @@ func fullInstalledJobsSource(t *testing.T, root string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bundle := string(raw)
-	startMatch := regexp.MustCompile(`[,;]([A-Za-z_$][A-Za-z0-9_$]*)={},([A-Za-z_$][A-Za-z0-9_$]*)=[A-Za-z_$][A-Za-z0-9_$]*=>{let [A-Za-z_$][A-Za-z0-9_$]*;const [A-Za-z_$][A-Za-z0-9_$]*=new Set`).FindStringSubmatchIndex(bundle)
-	if startMatch == nil {
-		t.Fatal("real Store start not found")
-	}
-	start := startMatch[0] + 1
-	relative := strings.Index(bundle[start:], "createSnapshotStore:")
-	if relative < 0 {
-		t.Fatal("real Store export not found")
-	}
-	tail := strings.Index(bundle[start+relative:], ";function ")
-	if tail < 0 {
-		t.Fatal("real Store end not found")
-	}
-	end := start + relative + tail + 1
-	exported := regexp.MustCompile(`const ([A-Za-z_$][A-Za-z0-9_$]*)=Object[.]freeze[(]Object[.]defineProperty[(][{]__proto__:null,createSnapshotStore:`).FindStringSubmatch(bundle[start:end])
-	if len(exported) != 2 {
-		t.Fatal("real Store export name not found")
-	}
-	store := "const " + bundle[start:end] + "return " + exported[1] + ";"
+	store := installedStoreBody(t, string(raw))
 	source := installedRemoteStreamConsumer(t, root) + "\nconst installedCosmos=(()=>{" + cosmos + "})();const installedCordis=(()=>{" + cordis + "})();const installedStore=(()=>{" + store + "})();" + `globalThis.window={__ModuleLoader__:{load:function(def){globalThis.sdkJobs=def.factory(function(name){if(name==='@deepseek-ai/cordis')return installedCordis;if(name==='@deepseek-ai/dsh-client-store')return installedStore;if(name==='@deepseek-ai/dsh-api-gateway/client')return {RemoteStream,RemoteStreamCarrierError};throw new Error('unexpected actual SDK import '+name)})}}};` + read("@deepseek-ai/dsh-api-job-controller/lib/client.js")
 	input, output := filepath.Join(t.TempDir(), "full-jobs.js"), filepath.Join(t.TempDir(), "full-jobs.lowered.js")
 	if err = os.WriteFile(input, []byte(source), 0600); err != nil {

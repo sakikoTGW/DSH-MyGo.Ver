@@ -129,6 +129,9 @@ func (a *desktop) modelPickerCard(c *ui.Context, trigger ui.Element, open *bool,
 // value the card can set, each with a right chevron; the plugin-owned
 // 智能体团队协作 row follows.
 func (a *desktop) modelPickerSummary(c *ui.Context, current sessionSelectedModel, effortLabel string) {
+	if a.modelPickerCatalogFailure(c) {
+		return
+	}
 	modelName := a.modelCatalogName(current)
 	// Signing in supplies the DeepSeek account route, not the separate API-key
 	// route. Surface that distinction before the first send and offer the safe
@@ -160,18 +163,34 @@ func (a *desktop) modelPickerSummary(c *ui.Context, current sessionSelectedModel
 	a.modelPickerTeamRow(c)
 }
 
-// modelHasReasoning reports whether the current model offers reasoning levels.
-func (a *desktop) modelHasReasoning(current sessionSelectedModel) bool {
-	for _, model := range a.modelPickerModels() {
-		if model.id != current.Model {
-			continue
-		}
-		if current.Provider != "" && model.provider != current.Provider {
-			continue
-		}
-		return len(model.efforts) > 0
+func (a *desktop) modelPickerCatalogFailure(c *ui.Context) bool {
+	if a.settings.modelsError == "" {
+		return false
 	}
-	return false
+	settingsMenuNote(c, "模型目录不可用："+a.settings.modelsError)
+	if ui.Button(c, officialText(c, "重试")).Clicked() {
+		a.invalidateModelCatalog()
+		a.loadModelCatalog()
+	}
+	return true
+}
+
+// selectedPickerModel resolves only the exact provider/model choice advertised
+// by the Host catalog. Provider aliases can share a model ID while exposing
+// different capabilities, so never borrow another provider's metadata.
+func (a *desktop) selectedPickerModel(current sessionSelectedModel) (modelPickerModel, bool) {
+	for _, model := range a.modelPickerModels() {
+		if model.provider == current.Provider && model.id == current.Model {
+			return model, true
+		}
+	}
+	return modelPickerModel{}, false
+}
+
+// modelHasReasoning reports whether the exact selected route offers levels.
+func (a *desktop) modelHasReasoning(current sessionSelectedModel) bool {
+	model, ok := a.selectedPickerModel(current)
+	return ok && len(model.efforts) > 0
 }
 
 // modelPickerModelPane is the drilled model list: the search row above four
@@ -182,8 +201,7 @@ func (a *desktop) modelPickerModelPane(c *ui.Context, current sessionSelectedMod
 		settingsMenuNote(c, "正在加载模型…")
 		return
 	}
-	if a.settings.modelsError != "" {
-		settingsMenuNote(c, "模型目录不可用："+a.settings.modelsError)
+	if a.modelPickerCatalogFailure(c) {
 		return
 	}
 	models := a.modelPickerModels()
@@ -237,21 +255,31 @@ func (a *desktop) modelPickerModelPane(c *ui.Context, current sessionSelectedMod
 
 // modelPickerEffortPane is the drilled effort list (ModelSelect.tsx:670-705).
 func (a *desktop) modelPickerEffortPane(c *ui.Context, current sessionSelectedModel) {
-	provider, modelID := current.Provider, current.Model
-	var efforts []modelEffortLevel
-	active := current.ReasoningEffort
-	for _, model := range a.modelPickerModels() {
-		if model.id != modelID || provider != "" && model.provider != provider {
-			continue
-		}
-		if active == "" {
-			active = model.defaultEffort
-		}
-		efforts = model.efforts
+	if a.settings.modelsLoading {
+		settingsMenuNote(c, "正在加载模型…")
+		return
 	}
+	if a.modelPickerCatalogFailure(c) {
+		return
+	}
+	if !a.settings.modelsLoaded {
+		settingsMenuNote(c, "模型目录尚未加载。")
+		return
+	}
+	model, ok := a.selectedPickerModel(current)
+	if !ok {
+		settingsMenuNote(c, "当前模型不在模型目录中。")
+		return
+	}
+	efforts := model.efforts
 	if len(efforts) == 0 {
 		settingsMenuNote(c, "当前模型未提供推理等级。")
 		return
+	}
+	provider, modelID := model.provider, model.id
+	active := current.ReasoningEffort
+	if active == "" {
+		active = model.defaultEffort
 	}
 	_, height := c.Size()
 	maxHeight := max(min(modelPickerMaxHeight, height-96)-2*settingsMenuCardPadding-8, settingsMenuRowMinHeight)
@@ -339,21 +367,14 @@ func (a *desktop) pickEffort(provider, modelID, effort string) {
 	a.modelPicker.pane, a.modelPicker.open, a.modelPicker.query = "", false, ""
 }
 
-// modelCatalogName resolves the catalog display name for the current selection.
+// modelCatalogName resolves the exact catalog display name for the current selection.
 func (a *desktop) modelCatalogName(current sessionSelectedModel) string {
-	for _, group := range a.settings.models.Groups {
-		for _, model := range group.Models {
-			if model.ID != current.Model {
-				continue
-			}
-			if current.Provider != "" && group.ID != current.Provider {
-				continue
-			}
-			if model.Name != "" {
-				return model.Name
-			}
-			return model.ID
-		}
+	model, ok := a.selectedPickerModel(current)
+	if !ok {
+		return current.Model
 	}
-	return current.Model
+	if model.name == "" {
+		return model.id
+	}
+	return model.name
 }

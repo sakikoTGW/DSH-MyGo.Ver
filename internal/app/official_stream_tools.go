@@ -2,6 +2,8 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -29,6 +31,28 @@ const (
 	toolTerminalMaxBody = float32(320)
 )
 
+// toolExitCode reads the shell exit code the Host records in the run's detail
+// (`exit code: 3`); ok is false when the run recorded none (ExitCodeBadge.tsx).
+func toolExitCode(tool *toolRecord) (int, bool) {
+	if tool == nil || !isTerminalTool(tool.Name) {
+		return 0, false
+	}
+	const marker = "exit code: "
+	at := strings.LastIndex(tool.Detail, marker)
+	if at < 0 {
+		return 0, false
+	}
+	rest := strings.TrimSpace(tool.Detail[at+len(marker):])
+	if cut := strings.IndexAny(rest, "\r\n "); cut >= 0 {
+		rest = rest[:cut]
+	}
+	code, err := strconv.Atoi(rest)
+	if err != nil {
+		return 0, false
+	}
+	return code, true
+}
+
 // toolDetailsView is the expanded ToolDetails card. The dedicated tool cards
 // keep the official precedence — terminal, diff, read/image, search, web
 // (ui-tool/src/client/tool/components/ToolRow.tsx:216) — and every call whose
@@ -51,24 +75,37 @@ func (a *desktop) toolDetailsView(c *ui.Context, tool *toolRecord, attachments [
 		if a.webToolDetails(c, tool) {
 			return
 		}
+	case "ask_user_question":
+		if a.askedQuestionDetails(c, tool) {
+			return
+		}
+	case "office_render", "office_convert", "office_recalculate":
+		if a.officeToolDetails(c, tool) {
+			return
+		}
+	case "todo_write":
+		if a.todoToolDetails(c, tool, a.transcript.todoBaseline(tool.CallID)) {
+			return
+		}
 	}
 	dark := c.Theme().Dark
 	card := ui.Column(c).FillWidth().Margin(4, 0, 4, 4).Clip().
 		Border(0.5, officialBorderL1(dark)).Radius(toolCardRadius).
 		Background(officialCodeBlockSurface(dark)).TextColor(labelSecondary)
 	card.Children(func() {
+		var output shelfToolText
 		switch {
 		case isTerminalTool(tool.Name):
-			a.terminalToolBody(c, tool)
+			output = a.terminalToolBody(c, tool)
 		case len(tool.Diffs) > 0:
-			a.diffToolBody(c, tool)
+			output = a.diffToolBody(c, tool)
 		default:
-			a.genericToolBody(c, tool)
+			output = a.genericToolBody(c, tool)
 		}
 		for _, att := range attachments {
 			a.attachmentView(c, att)
 		}
-		a.toolDetailsToolbar(c, tool, running)
+		a.toolDetailsToolbar(c, tool, running, output)
 	})
 }
 
@@ -95,7 +132,7 @@ func toolCommand(tool *toolRecord) string {
 
 // terminalToolBody is the TerminalBlock card: a command banner with the
 // lifecycle dot, an l2 hairline, then the recorded output.
-func (a *desktop) terminalToolBody(c *ui.Context, tool *toolRecord) {
+func (a *desktop) terminalToolBody(c *ui.Context, tool *toolRecord) (output shelfToolText) {
 	dark := c.Theme().Dark
 	fonts := a.chatFonts()
 	command := strings.TrimSpace(toolCommand(tool))
@@ -114,15 +151,28 @@ func (a *desktop) terminalToolBody(c *ui.Context, tool *toolRecord) {
 			ui.Box(c).Size(10, 10).Shrink(0).Radius(5).Background(dot)
 			appText(c, command).Font(fonts.codeFamily).FontSize(a.chatFonts().codeSize).
 				FixedLineHeight(toolTerminalLine).TextColor(c.Theme().Text).Selectable().Grow(1).MinWidth(0)
+			// ExitCodeBadge.tsx:10-17: the recorded code, the failure signal, or
+			// nothing when the run recorded none.
+			if code, ok := toolExitCode(tool); ok {
+				color := c.Theme().TextMuted
+				if code != 0 {
+					color = c.Theme().Danger
+				}
+				appText(c, fmt.Sprintf("exit %d", code)).FontSize(11).FixedLineHeight(toolTerminalLine).
+					TextColor(color).Shrink(0)
+			}
 		})
 	}
 	if tool.Detail != "" {
 		ui.Box(c).FillWidth().Height(0.5).Shrink(0).Background(officialBorderL2(dark))
 		ui.Scroll(c).FillWidth().MaxHeight(toolTerminalMaxBody).Children(func() {
 			ui.Column(c).FillWidth().Padding(12, 14).Children(func() {
-				appText(c, tool.Detail).Font(fonts.codeFamily).FontSize(fonts.codeSize).
+				const maxLines = 400
+				detail := appText(c, tool.Detail).Font(fonts.codeFamily).FontSize(fonts.codeSize).
 					FixedLineHeight(toolTerminalLine).TextColor(c.Theme().Text).Selectable().
-					FillWidth().MaxLines(400)
+					FillWidth().MaxLines(maxLines)
+				a.shelfToolParagraph(c, detail, tool, tool.Detail)
+				output = a.shelfToolPreview(c, detail, tool.Detail, fonts, maxLines)
 			})
 		})
 	}
@@ -131,11 +181,12 @@ func (a *desktop) terminalToolBody(c *ui.Context, tool *toolRecord) {
 			small(c, officialText(c, "无输出")).FontSize(12)
 		})
 	}
+	return output
 }
 
 // diffToolBody is the file-mutation card: one row per changed path with the
 // recorded line counts; a row opens the full unified diff in the preview.
-func (a *desktop) diffToolBody(c *ui.Context, tool *toolRecord) {
+func (a *desktop) diffToolBody(c *ui.Context, tool *toolRecord) (output shelfToolText) {
 	dark := c.Theme().Dark
 	ui.Row(c).FillWidth().Padding(10, 14).Gap(6).AlignItems(ui.Center).Children(func() {
 		appText(c, officialStreamText(c, "改动文件", "Changed files")).FontSize(12).FixedLineHeight(18).
@@ -148,8 +199,10 @@ func (a *desktop) diffToolBody(c *ui.Context, tool *toolRecord) {
 	// is ToolDetails.module.css:35-39).
 	if detail := strings.TrimSpace(tool.Detail); detail != "" {
 		ui.Row(c).FillWidth().Padding(0, 14, 8, 14).Children(func() {
-			appText(c, detail).FontSize(12).FixedLineHeight(18).TextColor(labelSecondary).
+			body := appText(c, detail).FontSize(12).FixedLineHeight(18).TextColor(labelSecondary).
 				Selectable().Grow(1).MinWidth(0)
+			a.shelfToolParagraph(c, body, tool, detail)
+			output = a.shelfToolMasked(body, detail)
 		})
 	}
 	ui.Box(c).FillWidth().Height(0.5).Shrink(0).Background(officialBorderL2(dark))
@@ -183,12 +236,13 @@ func (a *desktop) diffToolBody(c *ui.Context, tool *toolRecord) {
 			a.showDiff(diff, i)
 		}
 	}
+	return output
 }
 
 // genericToolBody is the recorded-field form: a small caption and the JSON
 // arguments/output in the code family, bounded so one call cannot take over the
 // flow.
-func (a *desktop) genericToolBody(c *ui.Context, tool *toolRecord) {
+func (a *desktop) genericToolBody(c *ui.Context, tool *toolRecord) (output shelfToolText) {
 	fonts := a.chatFonts()
 	if len(tool.Args) > 0 {
 		ui.Column(c).FillWidth().Padding(10, 14).Gap(6).Children(func() {
@@ -199,17 +253,27 @@ func (a *desktop) genericToolBody(c *ui.Context, tool *toolRecord) {
 	}
 	if tool.Detail != "" {
 		ui.Box(c).FillWidth().Height(0.5).Shrink(0).Background(officialBorderL2(c.Theme().Dark))
+		outputColor := labelSecondary
+		if tool.Status == "error" {
+			// ToolRow.module.css:243-313 paints a failed call's output in the
+			// error tone.
+			outputColor = c.Theme().Danger
+		}
 		ui.Column(c).FillWidth().Padding(10, 14).Gap(6).Children(func() {
 			small(c, officialText(c, "输出")).FontSize(12)
-			appText(c, tool.Detail).Font(fonts.codeFamily).FontSize(fonts.codeSize).
-				LineHeight(1.45).Selectable().FillWidth().MaxLines(16)
+			const maxLines = 16
+			detail := appText(c, tool.Detail).Font(fonts.codeFamily).FontSize(fonts.codeSize).
+				TextColor(outputColor).LineHeight(1.45).Selectable().FillWidth().MaxLines(maxLines)
+			a.shelfToolParagraph(c, detail, tool, tool.Detail)
+			output = a.shelfToolPreview(c, detail, tool.Detail, fonts, maxLines)
 		})
 	}
+	return output
 }
 
 // toolDetailsToolbar keeps the "open the whole value" affordances below the
 // card's content.
-func (a *desktop) toolDetailsToolbar(c *ui.Context, tool *toolRecord, running bool) {
+func (a *desktop) toolDetailsToolbar(c *ui.Context, tool *toolRecord, running bool, output shelfToolText) {
 	if tool.Detail == "" && len(tool.Diffs) == 0 && !running {
 		ui.Row(c).Padding(0, 14, 12, 14).Children(func() {
 			small(c, officialText(c, "工具已完成")).FontSize(12)
@@ -228,6 +292,9 @@ func (a *desktop) toolDetailsToolbar(c *ui.Context, tool *toolRecord, running bo
 			a.previewText = tool.Detail
 			a.previewDiff = nil
 			a.previewOpen = true
+		}
+		if !running {
+			a.shelfToolAction(c, tool, output)
 		}
 	})
 }

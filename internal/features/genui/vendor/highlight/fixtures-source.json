@@ -1,0 +1,12 @@
+{
+  "engine": "unmodified official @shikijs/engine-javascript",
+  "shikiVersion": "4.5.0",
+  "nodeVersion": "v24.12.0",
+  "v8Version": "13.6.233.17-node.37",
+  "execArgv": [
+    "--regexp-interpret-all"
+  ],
+  "regexTarget": "automatically selected modern target",
+  "languages": 60,
+  "reason": "V8 RegExp tier-up incorrectly rejects scoped ignore-case SQL COUNT after preceding C++ grammar work; interpreter mode, disabled tier-up, and cold original SQL agree on the match. Grammar and official constructor are unchanged."
+}

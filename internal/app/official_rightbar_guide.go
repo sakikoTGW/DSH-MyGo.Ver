@@ -33,14 +33,28 @@ func rightbarGuideBody(a *desktop, c *ui.Context) {
 		}
 		minimum += entryHeight + 14
 	}
+	// Keep all actions in view in a small tool window. Drop decoration first,
+	// then descriptions. The scroll container still serves very short splits.
+	compact := height > 0 && height < minimum
+	gap, padding, tileHeight := float32(14), float32(14), float32(56)
+	describe := len(entries) <= 4
+	if compact {
+		gap, padding, tileHeight = 8, 8, 55
+		if height < 28+float32(len(entries))*(tileHeight+gap)-gap {
+			describe = false
+			padding, tileHeight = 6, 40
+		}
+	}
 	lift := max(float32(0), min(height*.1, height-minimum))
 	viewport.Children(func() {
-		ui.Column(c).FillWidth().MinHeight(height).Padding(14, 24).Gap(14).Center().Children(func() {
-			glyph(c, "rightbar-compass", 56).Shrink(0).TextColor(heroInk).Margin(0, 0, 16, 0)
+		ui.Column(c).FillWidth().MinHeight(height).Padding(14, 24).Gap(gap).Center().Children(func() {
+			if !compact {
+				glyph(c, "rightbar-compass", 56).Shrink(0).TextColor(heroInk).Margin(0, 0, 16, 0)
+			}
 			for _, def := range entries {
-				described := len(entries) <= 4 && def.GuideDescription != ""
-				entry := ui.ButtonBase(c.Key(def.Kind)).Row().FillWidth().MaxWidth(380).MinHeight(56).Shrink(0).
-					Padding(14, 20).Gap(14).AlignItems(ui.Center).Radius(20).
+				described := describe && def.GuideDescription != ""
+				entry := ui.ButtonBase(c.Key(def.Kind)).Row().FillWidth().MaxWidth(380).MinHeight(tileHeight).Shrink(0).
+					Padding(padding, 20).Gap(14).AlignItems(ui.Center).Radius(20).
 					Border(.5, border).Background(ui.Hex(sessionPanelLayer1(c.Theme().Dark))).
 					Label(officialText(c, def.GuideTitle))
 				if entry.Hovered() {
@@ -69,7 +83,9 @@ func rightbarGuideBody(a *desktop, c *ui.Context) {
 					c.Invalidate()
 				}
 			}
-			ui.Box(c).Height(lift).Shrink(1)
+			if !compact {
+				ui.Box(c).Height(lift).Shrink(1)
+			}
 		})
 	})
 }

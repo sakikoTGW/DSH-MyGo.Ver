@@ -72,6 +72,9 @@ func LoadFromStateDir(stateDir, plugin string, options Options) (*Runtime, error
 // returns the instances that loaded and one failure per plugin that did not, so
 // one broken plugin never hides the others.
 func LoadAll(stateDir string, options Options) ([]*Runtime, []LoadFailure) {
+	if options.Host.CommandRegistrations == nil {
+		options.Host.CommandRegistrations = &CommandRegistrations{}
+	}
 	root := filepath.Join(stateDir, PluginsDirName)
 	entries, err := os.ReadDir(root)
 	if err != nil {

@@ -7,8 +7,9 @@
  * this adapter owns the same contract from the official sources
  * (packages/interaction/action-cards/src/{index,projection,fence,types}.ts and
  * packages/extensions/plugin-recommendations/src/index.ts) on the two services the
- * runtime does provide: sessionController.inspect for the Session log and
- * pluginManager.listBundles for the catalog.
+ * runtime does provide: the Session log (sessionController.inspect, or its
+ * 0.2.2 equivalent in native_compat.mjs) and pluginManager.listBundles for the
+ * catalog.
  *
  * Decisions are durable Session log records. A runtime whose Session knows the
  * action-cards/decision event receives that event; 0.2.1's vocabulary does not
@@ -27,6 +28,10 @@ const ACTION_CARD_FENCE = "action-card";
 const DECISION_EVENT = "action-cards/decision";
 /** Decision record the official projection also folds, without that package (projection.ts:125). */
 const DECISION_RECORD = "plugin:action-cards/decision";
+/** Status notice the next model request carries after a card decision (index.ts:37-39,174-193). */
+const STATUS_PREAMBLE = "Latest status of action cards from user actions and background work. " +
+  "These are status facts, not a request to start or retry work. Use these receipts instead of the earlier proposal when describing progress.";
+const STATUS_CLOSING = "Continue with the user’s current request.";
 /** The one verb every card offers; the shared service records it (index.ts:35). */
 const DISMISS = "dismiss";
 /** Card action the plugin-recommendations package registers (plugin-recommendations/index.ts:25). */
@@ -173,6 +178,10 @@ function decisionOf(value) {
 function foldActionCards(events, inheritedEventCount, offers) {
   const proposals = {};
   const decisions = {};
+  // Decisions not yet reported to the model, by card id, with the seq of their
+  // record (projection.ts:53-54). The status notice's `through` clears them
+  // when the Session is folded again (projection.ts:106-109).
+  const pendingStatus = {};
   let admittedTurn = null;
   for (const event of events) {
     if (event === null || typeof event !== "object") continue;
@@ -190,13 +199,28 @@ function foldActionCards(events, inheritedEventCount, offers) {
       admittedTurn = turn;
     } else if (event.type === DECISION_EVENT) {
       const decision = decisionOf(event.data);
-      if (decision !== undefined) setEntry(decisions, decision.cardId, decision);
+      if (decision !== undefined) {
+        setEntry(decisions, decision.cardId, decision);
+        if (Number.isSafeInteger(event.seq)) pendingStatus[decision.cardId] = event.seq;
+      }
     } else if (event.type === DECISION_RECORD && event.ignorable === true) {
       const decision = decisionOf(event.data);
-      if (decision !== undefined) setEntry(decisions, decision.cardId, decision);
+      if (decision !== undefined) {
+        setEntry(decisions, decision.cardId, decision);
+        if (Number.isSafeInteger(event.seq)) pendingStatus[decision.cardId] = event.seq;
+      }
+    } else if (event.type === "user/message" && event.data?.source?.kind === "action-cards") {
+      // The notice the last pre-step wrote acknowledges every decision up to
+      // its through (projection.ts:106-109).
+      const through = event.data.source.through;
+      if (Number.isSafeInteger(through)) {
+        for (const [cardId, seq] of Object.entries(pendingStatus)) {
+          if (!(seq > through)) delete pendingStatus[cardId];
+        }
+      }
     }
   }
-  return { proposals, decisions };
+  return { proposals, decisions, pendingStatus };
 }
 
 /**
@@ -250,29 +274,95 @@ function registeredKind(kind) {
       throw badRequest('action kind "' + kind.action + '" ' + handler + " must be a function");
     }
   }
-  // statusGuidance and statusFields feed the model-facing status notice, which this
-  // Host does not send; they are accepted so an official kind registers unchanged.
+  // statusGuidance and statusFields feed the model-facing status notice the
+  // agent/pre-step listener sends (index.ts:181-188).
+  const statusGuidance = kind.statusGuidance ?? [];
+  const statusFields = kind.statusFields ?? [];
+  for (const list of [statusGuidance, statusFields]) {
+    if (!Array.isArray(list) || list.some((entry) => typeof entry !== "string" || entry.length === 0)) {
+      throw badRequest('action kind "' + kind.action + '" statusGuidance/statusFields must be strings');
+    }
+  }
   return {
     action: kind.action, verbs: policies, openPhases: [...openPhases],
+    statusGuidance: [...statusGuidance], statusFields: kind.statusFields === undefined ? undefined : [...statusFields],
     dismissal: kind.dismissal, reconcile: kind.reconcile, act: kind.act,
   };
 }
 
 /**
  * Install the native actionCards Host service.
- * @param root - the booted Host Context (sessionController, agents, optionally
- *   remoteAccess and sandboxPolicy).
- * @param options - sessionModule, the runtime's @deepseek-ai/dsh-session; omitted,
- *   the installed copy is loaded from DSH_RUNTIME_ROOT on the first decision.
+ * @param root - the booted Host Context (agents, optionally remoteAccess and
+ *   sandboxPolicy, and sessionController.inspect when no inspector is passed).
+ * @param options - inspect, the Session reader from native_compat.mjs (0.2.2
+ *   removed sessionController.inspect); sessionModule, the runtime's
+ *   @deepseek-ai/dsh-session, else the installed copy is loaded from
+ *   DSH_RUNTIME_ROOT on the first decision.
  * @returns the service: register, record, view, act and close.
  */
 export function installNativeActionCards(root, options = {}) {
   const controller = root?.sessionController;
-  if (typeof controller?.inspect !== "function") {
-    throw new TypeError("actionCards requires a Host root with sessionController.inspect");
+  const inspect = options.inspect ?? (typeof controller?.inspect === "function" ? (sessionId) => controller.inspect(sessionId) : undefined);
+  if (typeof inspect !== "function") {
+    throw new TypeError("actionCards requires a Session inspector or a Host root with sessionController.inspect");
   }
   const append = decisionLog(options);
   const kinds = new Map();
+  let statusDisposer;
+  /** Loads the runtime's createUserMessage for the status notice, once. */
+  let userMessage;
+  const userMessageFactory = async () => {
+    if (options.userMessage !== undefined) return options.userMessage;
+    if (userMessage !== undefined) return userMessage;
+    const runtimeRoot = process.env.DSH_RUNTIME_ROOT;
+    if (typeof runtimeRoot !== "string" || runtimeRoot.length === 0) return undefined;
+    try {
+      const module = await import(officialModule(runtimeRoot, "dsh-llm"));
+      userMessage = typeof module.createUserMessage === "function" ? module.createUserMessage : undefined;
+    } catch {
+      userMessage = undefined;
+    }
+    return userMessage;
+  };
+  /**
+   * The status notice for one Session's unreported decisions, or undefined when
+   * there are none or the runtime cannot build a user message. The pending set
+   * comes from the folded log, so a restart replays exactly the decisions the
+   * last notice did not acknowledge (projection.ts:53-54,106-109, index.ts:174-193).
+   * @param sessionId - Session whose cards changed.
+   */
+  const statusNotice = async (sessionId) => {
+    if (typeof sessionId !== "string" || sessionId.length === 0) return undefined;
+    let view;
+    try {
+      view = await readView(sessionId);
+    } catch {
+      return undefined;
+    }
+    const entries = Object.entries(view.pendingStatus ?? {});
+    if (entries.length === 0) return undefined;
+    const create = await userMessageFactory();
+    if (typeof create !== "function") return undefined;
+    const through = Math.max(...entries.map(([, seq]) => seq));
+    const updates = entries.map(([cardId]) => {
+      const decision = view.decisions[cardId];
+      const fields = kinds.get(decision.action)?.statusFields;
+      const data = decision.data === undefined || fields === undefined
+        ? decision.data
+        : Object.fromEntries(Object.entries(decision.data).filter(([key]) => fields.includes(key)));
+      return {
+        action: decision.action,
+        title: ownEntry(view.proposals, cardId)?.title,
+        phase: decision.phase,
+        ...(data === undefined ? {} : { data }),
+      };
+    });
+    const guidance = [...new Set(entries.flatMap(([cardId]) => kinds.get(view.decisions[cardId].action)?.statusGuidance ?? []))];
+    return create({
+      source: { kind: "action-cards", through, form: "notice", summary: "Action card status updated" },
+      content: [{ type: "text", text: [STATUS_PREAMBLE, ...guidance, STATUS_CLOSING].join(" ") + "\n" + JSON.stringify(updates) }],
+    });
+  };
   /** Actions whose kind unregistered: their in-flight work may still record its outcome (index.ts:147-151). */
   const retired = new Set();
   /** Concurrent actions on one card share one operation (index.ts:299-307). */
@@ -298,7 +388,7 @@ export function installNativeActionCards(root, options = {}) {
     return policy !== undefined && policy.resolve({ session: agent.session })?.mode === "read-only";
   };
   const readView = async (sessionId) => {
-    const inspection = await controller.inspect(sessionId);
+    const inspection = await inspect(sessionId);
     if (inspection === null || typeof inspection !== "object") {
       throw coded("action-cards/unreadable", 'session "' + sessionId + '" did not return an inspection');
     }
@@ -359,6 +449,20 @@ export function installNativeActionCards(root, options = {}) {
     return operation;
   };
 
+  // The next model request reports what the user did: a source.kind=action-cards
+  // notice appended to the pre-step messages (index.ts:174-193).
+  if (typeof root.on === "function") {
+    const listener = async ({ agent, signal }, next) => {
+      const decision = await next();
+      if (decision === undefined || decision === null || decision.kind === "reject" || signal?.aborted) return decision;
+      const notice = await statusNotice(agent?.session?.id);
+      if (notice === undefined) return decision;
+      return { ...decision, messages: [...(decision.messages ?? []), notice] };
+    };
+    const disposer = root.on("agent/pre-step", listener, { prepend: true });
+    if (typeof disposer === "function") statusDisposer = disposer;
+  }
+
   return {
     /**
      * Register one action kind for the caller's lifetime (index.ts:220-251).
@@ -408,7 +512,10 @@ export function installNativeActionCards(root, options = {}) {
     async view(sessionId) {
       assertOpen();
       if (typeof sessionId !== "string" || sessionId.length === 0) throw badRequest("actionCards.view requires a Session id");
-      return readView(sessionId);
+      const folded = await readView(sessionId);
+      // The wire view carries only the two records (projection.ts:40-43); the
+      // pending set is the Host's own pre-step state.
+      return { proposals: folded.proposals, decisions: folded.decisions };
     },
     /**
      * Apply a user action to a logged card (index.ts:285-297). Shared checks run first,
@@ -443,6 +550,7 @@ export function installNativeActionCards(root, options = {}) {
       closing = true;
       kinds.clear();
       operations.clear();
+      if (typeof statusDisposer === "function") statusDisposer();
     },
   };
 }

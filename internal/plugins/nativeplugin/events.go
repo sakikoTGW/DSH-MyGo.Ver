@@ -9,7 +9,7 @@ type Event struct {
 	Type  string `json:"type"`
 	Node  string `json:"node"`
 	Key   string `json:"key"`
-	Value string `json:"value"`
+	Value any    `json:"value"`
 	// Field names the field a staged edit came from, for a primitive that
 	// commits one field per change.
 	Field         string     `json:"field"`

@@ -303,6 +303,10 @@ func (c clipboard) AvailableFormats() []string {
 type shell struct{}
 
 func shellExecute(verb, file, params string) error {
+	// Grant the launched application the right to take the foreground. A browser
+	// that is already running otherwise opens the page behind the caller, which
+	// reads as "nothing happened" when the user asks to sign in.
+	procAllowSetForegroundWindow.Call(uintptr(^uint32(0))) // ASFW_ANY
 	r, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(u16Opt(verb))), uintptr(unsafe.Pointer(u16(file))), uintptr(unsafe.Pointer(u16Opt(params))), 0, swShowNormal)
 	if r <= 32 {
 		return fmt.Errorf("mygo: cannot open %s (error %d)", file, r)

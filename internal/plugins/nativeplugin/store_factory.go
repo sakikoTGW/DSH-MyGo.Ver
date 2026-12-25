@@ -5,7 +5,7 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"dsh-mygo/internal/plugins/slotsapi"
+	"dsh-mygo/internal/plugins/shared/slotsapi"
 	"github.com/dop251/goja"
 )
 

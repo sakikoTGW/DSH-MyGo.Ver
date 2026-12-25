@@ -47,9 +47,9 @@ func TestHostApplicationSettingsUILoadsSavesAndReloadsAllFiveFields(t *testing.T
 		t.Fatal("current listener/runtime limits were not explained")
 	}
 	for _, label := range []string{"启用 dsh 命令", "自动更新"} {
-		box, ok := view.AccessByRole(ui.RoleCheckBox, label)
+		box, ok := view.AccessByRole(ui.RoleSwitch, label)
 		if !ok || !box.Checked {
-			t.Fatalf("default checkbox %q was not on", label)
+			t.Fatalf("default switch %q was not on", label)
 		}
 	}
 	fillHostApplicationUIField(t, view, "服务端口", "4080")
@@ -66,11 +66,13 @@ func TestHostApplicationSettingsUILoadsSavesAndReloadsAllFiveFields(t *testing.T
 		t.Fatal(err)
 	}
 	for _, label := range []string{"启用 dsh 命令", "自动更新"} {
-		if err := view.Click(label); err != nil {
-			t.Fatal(err)
+		switchControl, ok := view.AccessByRole(ui.RoleSwitch, label)
+		if !ok {
+			t.Fatalf("missing switch %q", label)
 		}
+		view.ClickAt(switchControl.Bounds.X+switchControl.Bounds.W/2, switchControl.Bounds.Y+switchControl.Bounds.H/2)
+		view.Frame()
 	}
-	view.Frame()
 	if !view.HasText("已保存") {
 		t.Fatal("successful persistence was not reported")
 	}
@@ -84,9 +86,9 @@ func TestHostApplicationSettingsUILoadsSavesAndReloadsAllFiveFields(t *testing.T
 	assertHostApplicationUIValue(t, fresh, "代理地址", "https://127.0.0.1:8443/")
 	assertHostApplicationUIValue(t, fresh, "服务内存上限", "2048")
 	for _, label := range []string{"启用 dsh 命令", "自动更新"} {
-		box, ok := fresh.AccessByRole(ui.RoleCheckBox, label)
+		box, ok := fresh.AccessByRole(ui.RoleSwitch, label)
 		if !ok || box.Checked {
-			t.Fatalf("persisted checkbox %q was not restored as off", label)
+			t.Fatalf("persisted switch %q was not restored as off", label)
 		}
 	}
 }
@@ -150,7 +152,7 @@ func TestHostApplicationSettingsUILoadErrorsRemainVisibleUntilRealReload(t *test
 	}
 	view.Frame()
 	assertHostApplicationUIValue(t, view, "服务端口", "4777")
-	box, ok := view.AccessByRole(ui.RoleCheckBox, "启用 dsh 命令")
+	box, ok := view.AccessByRole(ui.RoleSwitch, "启用 dsh 命令")
 	if !ok || box.Checked {
 		t.Fatal("reload did not read the actual repaired file")
 	}

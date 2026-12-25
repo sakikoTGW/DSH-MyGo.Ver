@@ -10,6 +10,29 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestOfficialAccountSuccessfulLoginQueuesDefaultModelInitialization(t *testing.T) {
+	a := accountTestDesktop()
+	// Account detail reads are unrelated to the model initializer; no project
+	// Host exists yet, so the initializer must wait for that connection.
+	a.account.call = func(string, string, []any, func(json.RawMessage, error)) {}
+	a.acceptAccount(json.RawMessage(`{"status":"signed-out","attempt":{"id":"login","phase":"committing"}}`))
+	succeeded := json.RawMessage(`{"status":"credential-stored","attempt":{"id":"login","phase":"succeeded"}}`)
+	a.acceptAccount(succeeded)
+	if !a.settings.modelsInitializePending {
+		t.Fatal("successful login lost the official default-model initialization before the project Host connected")
+	}
+	a.acceptAccount(json.RawMessage(`{"status":"signed-out"}`))
+	if a.settings.modelsInitializePending {
+		t.Fatal("sign-out retained a previous login's default-model initialization")
+	}
+	a.acceptAccount(succeeded)
+	a.settings.modelsInitializePending = false
+	a.acceptAccount(succeeded)
+	if a.settings.modelsInitializePending {
+		t.Fatal("repeated succeeded account frames initialized the default model again")
+	}
+}
+
 func TestAccountBalanceDisplayKeepsPlatformDecimalPrecision(t *testing.T) {
 	for _, tc := range []struct{ value, want string }{
 		{"0", "¥0.00"}, {"0.001", "<¥0.01"}, {"0.01", "¥0.01"},
@@ -255,7 +278,16 @@ func TestOfficialAccountCancelStates(t *testing.T) {
 // actions; the close button stays a plain labeled button, so resting on it
 // draws no tooltip outside the panel. The waiting copy keeps its inline link.
 func TestOfficialAccountSignInDialogFailureAndTooltip(t *testing.T) {
+	const authorizeURL = "https://platform.deepseek.com/oauth/authorize?state=local"
+	previousOpener := externalURLNative
+	var openedURLs []string
+	externalURLNative = func(target string) error {
+		openedURLs = append(openedURLs, target)
+		return nil
+	}
+	defer func() { externalURLNative = previousOpener }()
 	a := accountTestDesktop()
+	a.stateDir = t.TempDir()
 	a.account.loaded = true
 	a.account.loginOpen = true
 	a.account.error = "与设置服务的连接已断开，请重试。"
@@ -310,6 +342,9 @@ func TestOfficialAccountSignInDialogFailureAndTooltip(t *testing.T) {
 		return json.RawMessage(`{"status":"signed-out","attempt":{"id":"attempt-2","phase":"waiting-browser"}}`), nil
 	}
 	a.acceptAccount(json.RawMessage(`{"status":"signed-out","attempt":{"id":"attempt-4","phase":"waiting-browser","authorizeUrl":"https://platform.deepseek.com/oauth/authorize?state=local"}}`))
+	if len(openedURLs) != 1 || openedURLs[0] != authorizeURL {
+		t.Fatalf("first authorization browser requests = %q, want [%q]", openedURLs, authorizeURL)
+	}
 	a.account.error = "无法自动打开浏览器，请点“复制登录链接”手动打开。"
 	test.Frame()
 	if !test.HasText("登录失败") || !test.HasText("操作未完成，请重试") {
@@ -336,6 +371,9 @@ func TestOfficialAccountSignInDialogFailureAndTooltip(t *testing.T) {
 	// The waiting state keeps browserPrompt + the inline copy link.
 	a.account.copied = ""
 	a.acceptAccount(json.RawMessage(`{"status":"signed-out","attempt":{"id":"attempt-3","phase":"waiting-browser","authorizeUrl":"https://platform.deepseek.com/oauth/authorize?state=local"}}`))
+	if len(openedURLs) != 2 || openedURLs[1] != authorizeURL {
+		t.Fatalf("waiting authorization browser requests = %q, want [%q %q]", openedURLs, authorizeURL, authorizeURL)
+	}
 	test.Frame()
 	if !test.HasText("没有自动打开新页面？") || !test.HasText("复制登录链接") {
 		t.Fatalf("the waiting copy link is missing; texts: %q", test.Texts())

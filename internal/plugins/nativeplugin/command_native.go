@@ -63,7 +63,7 @@ func (r *Runtime) rememberCommandSpec(vm *goja.Runtime, name string, raw goja.Va
 // ActivateCommand rechecks the live candidate and invokes its official action or
 // opens the same VM popup controller exposed through commandUi.popupFor.
 func (r *Runtime) ActivateCommand(name, sessionID string, segment map[string]any) error {
-	candidates, err := r.Commands()
+	candidates, err := r.commandActivationCandidates(name, sessionID)
 	if err != nil {
 		return err
 	}

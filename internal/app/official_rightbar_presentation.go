@@ -82,7 +82,7 @@ func (a *desktop) prepareRightbarPresentationAt(c *ui.Context) {
 }
 
 func (a *desktop) prepareRightbarPresentation() {
-	if !a.nativeWorkspaceAvailable() {
+	if !a.nativeWorkspacePaneAvailable() || (a.sessionID == "" && !a.rightbarPaneOpen()) {
 		return
 	}
 	a.syncNativeWorkspace()

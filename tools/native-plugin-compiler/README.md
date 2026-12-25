@@ -3,6 +3,9 @@
 Official DSH UI plugin package (TSX + `*.module.css`) → MyGo native plugin
 **IR v0** (`plugin.ir.json`) + `logic.js` (ES5, goja) + `coverage.json`.
 
+This is the DSH Client Plugin → MyGo Plugin boundary. CSS becomes IR style data
+and JavaScript becomes `logic.js`; it does not generate Go source.
+
 ```sh
 pnpm install          # registry: https://registry.npmmirror.com (.npmrc)
 node build.mjs        # → dist/cli.js (single-file CLI; @swc/core stays external)

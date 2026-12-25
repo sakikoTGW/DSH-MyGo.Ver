@@ -3,18 +3,20 @@ package workspace
 import (
 	"fmt"
 	"slices"
-	"unicode/utf8"
 )
 
 // DraftReference identifies an explicit text span. Offset and Length count
 // runes in DraftSnapshot.Text, not bytes or UTF-16 code units. Kind, ID, and
-// Title are caller-owned metadata; storage does not infer references from text.
+// Title are caller-owned metadata; Source and ClipboardText retain a structured
+// reference's codec owner and exact clipboard projection when present.
 type DraftReference struct {
-	Kind   string `json:"kind"`
-	ID     string `json:"id"`
-	Title  string `json:"title"`
-	Offset int    `json:"offset"`
-	Length int    `json:"length"`
+	Kind          string `json:"kind"`
+	ID            string `json:"id"`
+	Title         string `json:"title"`
+	Offset        int    `json:"offset"`
+	Length        int    `json:"length"`
+	Source        string `json:"source,omitempty"`
+	ClipboardText string `json:"clipboardText,omitempty"`
 }
 
 // DraftSnapshot is editor-independent content owned by one project session.
@@ -47,6 +49,32 @@ func (s *Store) SetComposerDraft(path, sessionID string, draft DraftSnapshot) er
 		return true
 	})
 	return err
+}
+
+// ClaimComposerDraft selects a new session and transfers the unassigned
+// draft in one durable write. Never overwrite an independently edited draft.
+func (s *Store) ClaimComposerDraft(path, id string, expected DraftSnapshot) (bool, error) {
+	if id == "" || expected.Text == "" {
+		return false, nil
+	}
+	if err := validateDraft(expected); err != nil {
+		return false, err
+	}
+	matches := func(draft DraftSnapshot) bool {
+		return draft.Text == expected.Text && slices.Equal(draft.References, expected.References)
+	}
+	return s.update(path, func(project *Project) bool {
+		if !matches(project.ComposerDraft("")) {
+			return false
+		}
+		if target := project.ComposerDraft(id); target.Text != "" && !matches(target) {
+			return false
+		}
+		project.setComposerDraft("", DraftSnapshot{})
+		project.SessionID = id
+		project.setComposerDraft(id, expected)
+		return true
+	})
 }
 
 // ClearComposerDraft atomically clears a session only if its full snapshot
@@ -102,7 +130,8 @@ func cloneState(state State) State {
 }
 
 func validateDraft(draft DraftSnapshot) error {
-	textLength := utf8.RuneCountInString(draft.Text)
+	runes := []rune(draft.Text)
+	textLength := len(runes)
 	end := 0
 	for i, reference := range draft.References {
 		// Subtraction avoids overflow when a persisted span uses a very large int.
@@ -110,6 +139,9 @@ func validateDraft(draft DraftSnapshot) error {
 			return fmt.Errorf("workspace draft reference at index %d must be ordered, non-overlapping, positive-length, and within the text in runes", i)
 		}
 		end = reference.Offset + reference.Length
+		if reference.Source != "" && (reference.ID == "" || reference.ClipboardText != string(runes[reference.Offset:end])) {
+			return fmt.Errorf("workspace draft reference at index %d must retain its source-owned identity and clipboard text", i)
+		}
 	}
 	return nil
 }

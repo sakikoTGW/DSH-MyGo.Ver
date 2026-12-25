@@ -2,6 +2,7 @@ package app
 
 import (
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,70 @@ import (
 	"dsh-mygo/internal/host/dsh"
 	"github.com/egoist/mygo/ui"
 )
+
+func TestNativeWorkspacePreviewTextReadStopsAtLimit(t *testing.T) {
+	reader := &countedWorkspacePreviewReader{available: nativeWorkspacePreviewLimit * 2}
+	if _, err := readNativeWorkspacePreviewText(reader); err != errNativeWorkspacePreviewTooLarge {
+		t.Fatalf("oversized stream error = %v", err)
+	}
+	if reader.read != nativeWorkspacePreviewLimit+1 {
+		t.Fatalf("oversized stream consumed %d bytes; want at most %d", reader.read, nativeWorkspacePreviewLimit+1)
+	}
+}
+
+type countedWorkspacePreviewReader struct {
+	available int
+	read      int
+}
+
+func (r *countedWorkspacePreviewReader) Read(buffer []byte) (int, error) {
+	if r.read == r.available {
+		return 0, io.EOF
+	}
+	n := min(len(buffer), r.available-r.read)
+	for i := 0; i < n; i++ {
+		buffer[i] = 'x'
+	}
+	r.read += n
+	return n, nil
+}
+
+func TestDocumentPreviewExternalFileHonoursTextSizeLimit(t *testing.T) {
+	outside := t.TempDir()
+	path := filepath.Join(outside, "linked.txt")
+	if err := os.WriteFile(path, []byte(strings.Repeat("x", nativeWorkspacePreviewLimit+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := rightbarFixture(t)
+	tab := a.openRightbarRecord("text", path, false)
+	if tab == nil {
+		t.Fatal("external preview tab did not open")
+	}
+	view := renderRightbar(a)
+	view.Frame()
+	if tab.document.err != errNativeWorkspacePreviewTooLarge || tab.document.loading || tab.document.text != "" {
+		t.Fatalf("external oversized preview = %+v", tab.document)
+	}
+	if !view.HasText("单页内容超过 256 KiB 上限，无法读取") {
+		t.Fatalf("external preview is missing the size-limit notice: %q", view.Texts())
+	}
+	if output := os.Getenv("DSH_AUDIT_EXTERNAL_PREVIEW_SCREENSHOT"); output != "" {
+		if err := os.MkdirAll(filepath.Dir(output), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		file, err := os.Create(output)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := png.Encode(file, view.Image()); err != nil {
+			_ = file.Close()
+			t.Fatal(err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
 
 func writeNativeWorkspaceFixture(t *testing.T, dir, name, contents string) {
 	t.Helper()
@@ -47,6 +112,9 @@ func chooseNativeWorkspaceFiles(t *testing.T, view *ui.Tester) {
 }
 
 func TestOfficialNativeWorkspaceMenuBrowsesAndClosesPane(t *testing.T) {
+	previous := rightbarWidthPreference
+	rightbarWidthPreference = rightbarWidthState{}
+	t.Cleanup(func() { rightbarWidthPreference = previous })
 	dir := t.TempDir()
 	writeNativeWorkspaceFixture(t, dir, "docs/guide.txt", "Native right sidebar fixture")
 	writeNativeWorkspaceFixture(t, dir, "root.txt", "Root")
@@ -82,13 +150,15 @@ func TestOfficialNativeWorkspaceMenuBrowsesAndClosesPane(t *testing.T) {
 	}
 
 	writeNativeWorkspaceFixture(t, dir, "docs/guide.txt", "Updated right sidebar fixture")
-	// Closing the preview returns to the tree, then the files page's reload
-	// control re-reads it and expanding the folder shows the new text.
+	// Refresh in place: the expanded folder must show newly added children
+	// without requiring another expand gesture or losing the original file.
 	clickNativeWorkspace(t, view, "关闭预览")
 	requireNativeWorkspaceText(t, view, "guide.txt", true)
+	requireNativeWorkspaceText(t, view, "关闭标签页 · guide.txt", false)
+	writeNativeWorkspaceFixture(t, dir, "docs/added.txt", "Added after opening the tree")
 	clickNativeWorkspace(t, view, "重新读取")
 	requireNativeWorkspaceText(t, view, "root.txt", true)
-	clickNativeWorkspace(t, view, "docs")
+	requireNativeWorkspaceText(t, view, "added.txt", true)
 	clickNativeWorkspace(t, view, "guide.txt")
 	requireNativeWorkspaceText(t, view, "Updated right sidebar fixture", true)
 	clickNativeWorkspace(t, view, "收起右侧边栏")
@@ -281,12 +351,12 @@ func TestSidebarWorkspaceMenuKeepsViewOptionsOnly(t *testing.T) {
 		a.sidebar(c)
 	}, 1024, 768)
 	view.SetLocale("zh-CN")
-	clickNativeWorkspace(t, view, "工作区视图选项")
+	clickNativeWorkspace(t, view, "视图选项")
 	view.Frame()
 	for _, absent := range []string{"创建你的插件", "刷新会话列表", "展开当前工作区", "收起当前工作区"} {
 		requireNativeWorkspaceText(t, view, absent, false)
 	}
-	clickNativeWorkspace(t, view, "按手动顺序排序")
+	clickNativeWorkspace(t, view, "手动排序")
 	if a.workspaceSort != "manual" {
 		t.Fatal("view options did not select Manual order")
 	}

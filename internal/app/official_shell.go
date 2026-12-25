@@ -83,35 +83,36 @@ func (a *desktop) mainPane(c *ui.Context) {
 		a.scheduleView(c)
 		return
 	}
-	if a.panel == "remotion" {
-		a.remotionView(c)
-		return
-	}
 	if a.nativeMainPanelKey != "" && a.nativeMainPanel(c) {
 		return
 	}
-	ui.Column(c).Fill().AlignItems(ui.Stretch).Children(func() {
+	ui.Column(c.Key("conversation-pane")).Fill().AlignItems(ui.Stretch).Children(func() {
 		a.conversationHeader(c)
 		if a.panel != "" && a.panel != "settings" && a.panel != "runtime-config" {
 			a.shellPanel(c)
 			return
 		}
+		if a.notice != "" {
+			a.noticeBanner(c)
+		}
 		if a.project.Path == "" {
 			ui.Column(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() { a.emptyProject(c) })
 			return
-		}
-		if a.notice != "" {
-			a.noticeBanner(c)
 		}
 		if a.sessionID == "" {
 			ui.Column(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() { a.emptySession(c) })
 			return
 		}
-		if len(a.transcript.rows) == 0 {
+		if !a.hasChatHistory() {
 			a.heroView(c)
 			return
 		}
-		ui.Column(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+		// A notice changes the sibling index, but must not reset conversation-local state.
+		body := ui.Column(c.Key("conversation-content")).Grow(1).MinHeight(0).AlignItems(ui.Stretch)
+		if panel := a.sessionPanelPresentation(c); panel.shown && !panel.overlay && panel.inset > 0 {
+			body.Margin(0, panel.inset, 0, 0)
+		}
+		body.Children(func() {
 			a.timelineView(c)
 			a.composer(c)
 		})
@@ -153,7 +154,9 @@ func (a *desktop) emptyProject(c *ui.Context) {
 
 func (a *desktop) emptySession(c *ui.Context) {
 	ui.Column(c).Grow(1).MinHeight(0).Center().Gap(10).Children(func() {
-		if a.connecting || a.opening {
+		// The first send already has a connected Host. Keep its editor alive
+		// across session creation, including any subsequent edits.
+		if a.connecting || a.opening && (a.sessionNavigation == nil || !a.sessionNavigation.send) {
 			appText(c, officialText(c, "正在连接 DSH")).FontSize(18).Bold()
 			small(c, officialText(c, "连接完成后即可打开会话。")).FontSize(13)
 			return

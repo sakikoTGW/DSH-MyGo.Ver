@@ -244,12 +244,39 @@ func (m *Menu) add(label string, typ platform.MenuItemType) *MenuItem {
 // field items too, whose commands come to its HandleInput as InputCommand.
 // It adds nothing to a menu that opened on no text.
 func (m *Menu) EditItems() {
+	m.editItems(nil)
+}
+
+// EditItemsWithCopyAll adds EditItems, but lets Copy use the entire
+// Selectable container when it has CopyData and no selection. It leaves
+// the selection, keyboard shortcuts and editable fields alone.
+func (m *Menu) EditItemsWithCopyAll() {
+	s := m.text
+	if s != nil && s.textScope != 0 && s.editor != nil && s.editor.readOnly {
+		scope := m.rt.states[s.textScope]
+		if scope != nil && scope.copyData != nil && m.rt.editCommandOn(s, "selectAll") {
+			m.editItems(func() {
+				m.rt.host.writeClipboardData(scope.copyData(m.rt.allTexts(s.textScope)))
+			})
+			return
+		}
+	}
+	m.EditItems()
+}
+
+func (m *Menu) editItems(copyAll func()) {
 	if m.text == nil || m.text.editor == nil && m.text.textClient == nil {
 		return
 	}
 	for _, c := range m.rt.editCommands(m.text) {
 		if c.name == "" {
 			m.Separator()
+			continue
+		}
+		if copyAll != nil && c.name == "copy" && !c.on {
+			if m.Item(c.label).Chosen() {
+				copyAll()
+			}
 			continue
 		}
 		it := m.Item(c.label).Disabled(!c.on)

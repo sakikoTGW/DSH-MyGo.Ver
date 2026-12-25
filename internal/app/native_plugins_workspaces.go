@@ -374,7 +374,7 @@ func (s *nativeWorkspaceServices) sessionMutation(b *nativeplugin.ServiceBinding
 	a.loadSessionState()
 	path, row, known := s.sessionOwner(id)
 	client := s.client(path)
-	active := a.running[id] || a.sending[id] || row.State == "running" || row.RunningSubagentCount > 0
+	active := len(a.sessionArchiveActivity(id, row)) > 0
 	stop := len(options) > 0 && options[0]["stopActivity"] == true
 	return workspacePromise(b, "WorkspaceArchiveError", func(ctx context.Context) (any, error) {
 		if !known {
@@ -402,13 +402,9 @@ func (s *nativeWorkspaceServices) sessionMutation(b *nativeplugin.ServiceBinding
 		case "unpinSession":
 			a.setSessionPinned(id, false)
 		case "archiveSession":
-			a.archivedSessions[id] = true
-			a.saveSessionState()
-			if clear && a.project.Path == path && a.sessionID == id {
-				a.sessionID = ""
-				a.sessionTitle = ""
-				a.transcript.set(nil)
-				a.refreshNativeSessionCatalog()
+			if err := a.commitSessionArchive(path, id, clear); err != nil {
+				a.notice = err.Error()
+				return
 			}
 		case "unarchiveSession":
 			delete(a.archivedSessions, id)
@@ -559,27 +555,14 @@ func (s *nativeWorkspaceServices) revealAfter(id string, before func(string), af
 	if !known {
 		return fmt.Errorf("unknown session %q", id)
 	}
+	if a.archivedSessions[id] {
+		return fmt.Errorf("session %q is archived", id)
+	}
 	if before != nil {
 		before(id)
 	}
-	a.panel = ""
-	a.activeTab = ""
-	a.nativeMainPanelKey = ""
-	a.narrowExpanded = false
-	a.markSessionRead(id)
-	if id == a.sessionID && path == a.project.Path {
-		if after != nil {
-			after()
-		}
-		return nil
-	}
-	if path != a.project.Path {
-		a.requestedSession = id
-		a.selectProject(path)
-		a.selectionAfterOpen = after
-	} else {
-		a.openSessionWithPreset(id, "", after, nil)
-	}
+	a.navigateSessionTarget(path, id, after)
+
 	return nil
 }
 func (s *nativeWorkspaceServices) selectedWorkspace() string {

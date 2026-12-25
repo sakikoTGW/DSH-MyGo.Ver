@@ -313,12 +313,19 @@ func (a *desktop) accountNotificationVersionNotice(c *ui.Context) {
 	}
 }
 
+// Both the workbench account surface and welcome consume the same pending
+// notice. A hidden surface must not take a notice the user has not seen.
+func (a *desktop) showAccountExpiryNotice(c *ui.Context) {
+	if c.WindowHidden() || !a.account.notifications.expiryToastPending {
+		return
+	}
+	a.account.notifications.expiryToastPending = false
+	c.Toast(officialTextFrom(c, "dsh-client-ui-settings-account", "登录信息已失效，请重新登录"))
+}
+
 func (a *desktop) accountGeneralNotices(c *ui.Context, anchor ui.Element) bool {
 	n := &a.account.notifications
-	if n.expiryToastPending {
-		n.expiryToastPending = false
-		c.Toast(officialTextFrom(c, "dsh-client-ui-settings-account", "登录信息已失效，请重新登录"))
-	}
+	a.showAccountExpiryNotice(c)
 	for len(n.notices) > 0 && accountNotificationExpired(n.notices[0], time.Now()) {
 		delete(n.reported, n.notices[0].ID)
 		n.notices = n.notices[1:]

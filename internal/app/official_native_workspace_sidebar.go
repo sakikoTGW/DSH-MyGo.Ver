@@ -15,7 +15,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// sidebarState owns request-local search and Host-confirmed reading snapshots.
+// sidebarState owns search, reading snapshots and persisted browser view choices.
 type sidebarState struct {
 	reading                 map[string]*sidebarReading
 	search                  sidebarSearch
@@ -23,6 +23,8 @@ type sidebarState struct {
 	workspaceMenu           string
 	createIn                string
 	renamePath, renameDraft string
+	groupBy                 string
+	viewOptionsOpen         bool
 }
 
 type sidebarReading struct {
@@ -79,10 +81,16 @@ const sidebarSearchLimit = 20 // api/session-controller SESSION_SEARCH_RESULT_LI
 func (a *desktop) sidebarClient(path string) *dsh.Client {
 	client := a.client
 	if path != a.project.Path {
-		client = nil
-		if r := a.runtimes[path]; r != nil {
+		if a.isolateWorkspaces {
+			client = nil
+		}
+		// Only a shared Host can query an unopened workspace.
+		if r := a.runtimes[path]; r != nil && r.client != nil {
 			client = r.client
 		}
+	}
+	if client == nil {
+		return nil
 	}
 	// A runtime has no usable request transport until its event channel exists.
 	if client.Events() == nil {
@@ -178,8 +186,9 @@ func (a *desktop) refreshSidebarReading(path string, reading *sidebarReading, ac
 // Automatic acknowledgements require that the completed turn reached the view.
 func (a *desktop) syncSidebarReading(c *ui.Context) {
 	a.nativeWorkspace.sidebar.viewing = ""
-	if !a.opening && a.panel == "" && c.WindowActive() {
+	if !a.opening && a.panel == "" && a.nativeMainPanelKey == "" && a.activeTab == "" && c.WindowActive() && !a.rightbarIsFullscreen(c) {
 		a.nativeWorkspace.sidebar.viewing = a.sessionID
+		a.markSessionRead(a.sessionID)
 	}
 	if a.nativeWorkspace.sidebar.reading == nil {
 		a.nativeWorkspace.sidebar.reading = map[string]*sidebarReading{}
@@ -208,7 +217,7 @@ func (a *desktop) syncSidebarReading(c *ui.Context) {
 		if !reading.loading && !time.Now().Before(reading.nextRefresh) {
 			a.refreshSidebarReading(path, reading, "", sidebarReadAction{})
 		}
-		if reading.ready && !reading.loading && selected != "" && !a.opening && a.panel == "" && c.WindowActive() {
+		if reading.ready && !reading.loading && selected != "" && selected == a.nativeWorkspace.sidebar.viewing {
 			record := reading.items[selected]
 			if reading.entered == selected && !record.ManualUnread {
 				reading.entered = ""
@@ -275,8 +284,11 @@ func (a *desktop) sidebarSessionReading(id string) (unread, failed bool) {
 		}
 		for _, session := range a.sidebarProjectSessions(project.Path) {
 			if session.ID == id {
-				record := reading.items[id]
+				record, exists := reading.items[id]
 				unread := record.ManualUnread || id != a.nativeWorkspace.sidebar.viewing && record.CompletedTurn > record.ReadTurn
+				if !reading.ready || !exists {
+					return unread || a.completedSessions[id] || a.failedSessions[id], unread && record.Failed || a.failedSessions[id]
+				}
 				return unread, unread && record.Failed
 			}
 		}
@@ -285,8 +297,10 @@ func (a *desktop) sidebarSessionReading(id string) (unread, failed bool) {
 }
 
 func (a *desktop) syncSidebarSearch() {
-	query := strings.TrimSpace(a.workspaceQuery)
-	search := &a.nativeWorkspace.sidebar.search
+	a.syncSessionSearch(&a.nativeWorkspace.sidebar.search, strings.TrimSpace(a.workspaceQuery))
+}
+
+func (a *desktop) syncSessionSearch(search *sidebarSearch, query string) {
 	if query != search.query {
 		if search.cancel != nil {
 			search.cancel()
@@ -361,23 +375,29 @@ func (a *desktop) sidebarSearchResults() ([]sidebarSearchRow, bool) {
 	if query == "" {
 		return nil, false
 	}
+	ordered, more := a.sessionSearchRows(&a.nativeWorkspace.sidebar.search, query, false)
+	if len(ordered) > sidebarSearchLimit {
+		return ordered[:sidebarSearchLimit], true
+	}
+	return ordered, more
+}
+
+func (a *desktop) sessionSearchRows(search *sidebarSearch, query string, bodyOnly bool) ([]sidebarSearchRow, bool) {
 	known := map[string]sidebarSearchRow{}
 	var local []sidebarSearchRow
 	for _, project := range a.projects {
 		for _, session := range a.sidebarProjectSessions(project.Path) {
-			if session.ID == "" || session.Origin == subagentOrigin || a.archivedSessions[session.ID] && !a.showArchived {
+			if session.ID == "" || session.Origin == subagentOrigin || a.archivedSessions[session.ID] && !a.showArchived ||
+				a.archiveOnly && !a.archivedSessions[session.ID] {
 				continue
 			}
 			if _, exists := known[session.ID]; exists {
 				continue
 			}
-			title := sessionTitle(session.Title)
-			if name := a.sessionNames[session.ID]; name != "" {
-				title = name
-			}
+			title := a.sessionDisplayTitle(session.ID, session.Title)
 			row := sidebarSearchRow{path: project.Path, workspace: project.Name, session: session, score: sidebarSearchScore(query, title, project.Name, session.ID)}
 			known[session.ID] = row
-			if row.score > 0 {
+			if !bodyOnly && (query == "" || row.score > 0) {
 				local = append(local, row)
 			}
 		}
@@ -394,9 +414,9 @@ func (a *desktop) sidebarSearchResults() ([]sidebarSearchRow, bool) {
 		included[row.session.ID] = true
 	}
 	hasMore := false
-	if a.nativeWorkspace.sidebar.search.query == query {
+	if query != "" && search.query == query {
 		for _, project := range a.projects {
-			page := a.nativeWorkspace.sidebar.search.projects[project.Path]
+			page := search.projects[project.Path]
 			if page == nil {
 				continue
 			}
@@ -415,9 +435,6 @@ func (a *desktop) sidebarSearchResults() ([]sidebarSearchRow, bool) {
 				}
 			}
 		}
-	}
-	if len(ordered) > sidebarSearchLimit {
-		ordered, hasMore = ordered[:sidebarSearchLimit], true
 	}
 	for i := range ordered {
 		ordered[i].snippet = snippets[ordered[i].session.ID]

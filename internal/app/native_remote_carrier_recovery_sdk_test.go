@@ -75,14 +75,14 @@ func TestNativeRemoteCarrierOwnedProjectRecoversFullClientJobs(t *testing.T) {
 		if a.client != nil {
 			_ = a.client.Close()
 		}
-		if a.admin.client != nil {
+		if a.admin.client != nil && a.admin.client != a.client {
 			_ = a.admin.client.Close()
 		}
 	})
-	a.connectAdministration()
+	a.project.Path = path
 	firstWait := a.prepareNativeWorkspaceHost(path)
 	secondWait := a.prepareNativeWorkspaceHost(path)
-	await("initial actual app-owned dsh.New", func() bool { return a.admin.client != nil && a.runtimes[path] != nil && a.runtimes[path].client != nil })
+	await("initial actual app-owned dsh.New", func() bool { return a.client != nil })
 	original, err := secondWait(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -91,12 +91,15 @@ func TestNativeRemoteCarrierOwnedProjectRecoversFullClientJobs(t *testing.T) {
 	if err != nil || same != original || len(a.runtimes) != 1 {
 		t.Fatal("shared owner startup future", err)
 	}
-	a.client = original
-	a.project.Path = path
-	adminOriginal := a.admin.client
-	adminDone := adminOriginal.CarrierDone()
-	if a.nativePluginAdminClient("remote") != original {
-		t.Fatal("generic remote selected management carrier despite actual active project")
+	if a.client != original || a.admin.client != original || a.nativePluginAdminClient("remote") != original {
+		t.Fatal("project, administration and plugin remote do not share the initial Host")
+	}
+	originalEpoch, originalDone := a.admin.epoch, original.CarrierDone()
+	var published <-chan struct{}
+	unsubscribe := a.subscribeNativeRemoteGeneration(func(done <-chan struct{}) { published = done })
+	t.Cleanup(unsubscribe)
+	if published != originalDone {
+		t.Fatal("initial remote generation did not identify the shared Host")
 	}
 	session, err := original.Create(ctx, path)
 	if err != nil {
@@ -168,15 +171,25 @@ func TestNativeRemoteCarrierOwnedProjectRecoversFullClientJobs(t *testing.T) {
 	await("automatic app-owned replacement without explicit helper.restart", func() bool {
 		return a.client != nil && a.client != original && strings.Contains(status(), `"rosters":2`)
 	})
-	if a.admin.client != adminOriginal || a.admin.client.CarrierDone() != adminDone || a.admin.epoch != 1 {
-		t.Fatal("project recovery replaced management owner")
+	if a.admin.client != a.client || a.admin.epoch <= originalEpoch || a.nativePluginAdminClient("remote") != a.client {
+		t.Fatal("administration or plugin remote did not follow the replacement project Host")
 	}
 	select {
-	case <-adminDone:
-		t.Fatal("project recovery closed management process")
+	case <-originalDone:
+	default:
+		t.Fatal("the old shared Host never signalled its exit")
+	}
+	replacementDone := a.client.CarrierDone()
+	if replacementDone == nil || replacementDone == originalDone {
+		t.Fatal("the replacement Host did not supply a fresh carrier")
+	}
+	await("remote generation published the replacement Host", func() bool { return published == replacementDone })
+	select {
+	case <-replacementDone:
+		t.Fatal("the replacement shared Host has already stopped")
 	default:
 	}
-	if len(a.runtimes) != 1 || a.runtimes[path].client != a.client || opened.Load() != 2 || !strings.Contains(status(), `"helpers":1`) || !strings.Contains(status(), `"failures":1`) {
+	if len(a.runtimes) != 1 || a.runtimes[path] == nil || a.runtimes[path].client != a.client || opened.Load() != 2 || !strings.Contains(status(), `"helpers":1`) || !strings.Contains(status(), `"failures":1`) {
 		t.Fatalf("replacement owner/consumer duplication: runtimes=%d opens=%d %s", len(a.runtimes), opened.Load(), status())
 	}
 	if err := view.Click("Release one"); err != nil {
@@ -198,7 +211,7 @@ func TestNativeRemoteCarrierOwnedProjectRecoversFullClientJobs(t *testing.T) {
 	}
 	cancel()
 	await("teardown unblocks workers", func() bool { return runtime.PendingHostCalls() == 0 })
-	t.Log("actual management+project owners; loader-worker synchronous descriptor; unchanged management Client.done; FULL installed ClientJobs.apply/watchRows/startRows; actual app-owned Client.Close -> one owner dsh.New -> unsolicited fresh roster; no helper.restart; two watchers share one process/stream; last release; zero pending workers")
+	t.Log("Shared project and administration Host recovered once. The original ClientJobs watchers received a fresh roster on the new carrier and released all workers.")
 }
 
 // The injected actor mirrors RunOnMain's current-owner inline behavior without
@@ -259,20 +272,18 @@ func fullInstalledJobsSource(t *testing.T, root string) string {
 		t.Fatal("real Store start not found")
 	}
 	start := startMatch[0] + 1
-	relative := strings.Index(bundle[start:], "createSnapshotStore:")
-	if relative < 0 {
-		t.Fatal("real Store export not found")
+	// 0.2.3 and later put the client-module manifest before the actual Store
+	// export and more declarations after it, in the same const statement.
+	// Stop at the frozen namespace itself, keeping the installed implementation.
+	const jsID = `[A-Za-z_$][A-Za-z0-9_$]*`
+	namespace := regexp.MustCompile(`(?:const |,)(` + jsID + `)=Object\.freeze\(Object\.defineProperty\(\{__proto__:null,` +
+		`(?:__\$dsh_client_module_manifest:` + jsID + `,)?createSnapshotStore:` + jsID + `,defineStore:` + jsID +
+		`,notifySubscribers:` + jsID + `,shallowEqual:` + jsID + `\},Symbol\.toStringTag,\{value:"Module"\}\)\)`)
+	exported := namespace.FindStringSubmatchIndex(bundle[start:])
+	if len(exported) != 4 {
+		t.Fatal("real Store namespace export not found")
 	}
-	tail := strings.Index(bundle[start+relative:], ";function ")
-	if tail < 0 {
-		t.Fatal("real Store end not found")
-	}
-	end := start + relative + tail + 1
-	exported := regexp.MustCompile(`const ([A-Za-z_$][A-Za-z0-9_$]*)=Object[.]freeze[(]Object[.]defineProperty[(][{]__proto__:null,createSnapshotStore:`).FindStringSubmatch(bundle[start:end])
-	if len(exported) != 2 {
-		t.Fatal("real Store export name not found")
-	}
-	store := "const " + bundle[start:end] + "return " + exported[1] + ";"
+	store := "const " + bundle[start:start+exported[1]] + ";return " + bundle[start+exported[2]:start+exported[3]] + ";"
 	source := installedRemoteStreamConsumer(t, root) + "\nconst installedCosmos=(()=>{" + cosmos + "})();const installedCordis=(()=>{" + cordis + "})();const installedStore=(()=>{" + store + "})();" + `globalThis.window={__ModuleLoader__:{load:function(def){globalThis.sdkJobs=def.factory(function(name){if(name==='@deepseek-ai/cordis')return installedCordis;if(name==='@deepseek-ai/dsh-client-store')return installedStore;if(name==='@deepseek-ai/dsh-api-gateway/client')return {RemoteStream,RemoteStreamCarrierError};throw new Error('unexpected actual SDK import '+name)})}}};` + read("@deepseek-ai/dsh-api-job-controller/lib/client.js")
 	input, output := filepath.Join(t.TempDir(), "full-jobs.js"), filepath.Join(t.TempDir(), "full-jobs.lowered.js")
 	if err = os.WriteFile(input, []byte(source), 0600); err != nil {
@@ -322,10 +333,25 @@ func installedRemoteStreamConsumer(t *testing.T, root string) string {
 	}
 	gateway := read("dsh-api-gateway/lib/client.node.js")
 	remoteError := strings.ReplaceAll(read("dsh-typert-protocol/lib/types/remote-error.js"), "export ", "")
+	// 0.3's RemoteError inherits the installed HarnessError. The fixture runs
+	// as a script, so inline that module's definitions just like RemoteError.
+	const harnessImport = `import { HarnessError } from '@deepseek-ai/dsh-error';`
+	if strings.Contains(remoteError, harnessImport) {
+		base, _, ok := strings.Cut(read("dsh-error/lib/index.js"), "export {")
+		if !ok {
+			t.Fatal("installed HarnessError export not found")
+		}
+		remoteError = strings.Replace(remoteError, harnessImport, base, 1)
+	}
 	source := remoteError + "\n" + span(gateway, "var RemoteStreamCarrierError =", "//#endregion") + "\n" + span(gateway, "//#region lib/types/client/remote-stream.js", "//#endregion")
 	jobs := read("dsh-api-job-controller/lib/client.js")
-	opener := span(jobs, "open: (signal) => this.remote.job.list", "\n")
-	opener = strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(opener), "open: "), ",")
+	// Newer SDK builds minify this arrow function onto one line. Extract the
+	// original expression in either layout, retaining its real call arguments.
+	openMatch := regexp.MustCompile(`open:\s*((?:\(signal\)|signal)\s*=>\s*this\.remote\.job\.list\(\s*\{\s*sessionId\s*\}\s*,\s*signal\s*\))`).FindStringSubmatch(jobs)
+	if len(openMatch) != 2 {
+		t.Fatal("installed job.list stream opener not found")
+	}
+	opener := openMatch[1]
 	source += "\nfunction openInstalledJobList(remote, sessionId, signal) { return (function() {return (" + opener + ")}).call({remote})(signal); }\n"
 	// Lower async-iterator syntax with the already installed native compiler.
 	// The SDK statements and control flow are unchanged.

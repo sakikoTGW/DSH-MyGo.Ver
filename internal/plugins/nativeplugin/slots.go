@@ -8,8 +8,8 @@ import (
 	"strings"
 	"sync"
 
-	"dsh-mygo/internal/plugins/kernel/slots"
-	"dsh-mygo/internal/plugins/slotsapi"
+	"dsh-mygo/internal/plugins/shared/slots"
+	"dsh-mygo/internal/plugins/shared/slotsapi"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -37,8 +37,19 @@ type SlotContribution struct {
 	// DeclaredTitle is the slots[].title the IR declares, if any. Hosts read the
 	// label through Title(), which falls back to the package's short name.
 	DeclaredTitle string
-	Icon          string
-	Order         int
+	// DeclaredTitleEN, Description and DescriptionEN carry bilingual copy for
+	// MyGo's host-owned `plugins.features` settings extension.
+	DeclaredTitleEN string
+	Description     string
+	DescriptionEN   string
+	// Disabled is the declaration's unavailable state. MyGo also disables
+	// placeholder controls until a persisted value and a write path exist.
+	// Tooltip and TooltipEN explain why the control is unavailable.
+	Disabled  bool
+	Tooltip   string
+	TooltipEN string
+	Icon      string
+	Order     int
 	// Kind is the declared cardinality of the slot this body was registered
 	// into (single/list/keyed/chain/hoc). It comes from the official slot
 	// contract, or from the document's own kind override for an extension seat.
@@ -1058,25 +1069,31 @@ func (r *Runtime) Slots() []SlotContribution {
 			scope = r.slotScopeOf(declaration.Name)
 		}
 		contribution := SlotContribution{
-			Plugin:        r.ir.Plugin.Name,
-			Name:          declaration.Name,
-			Owner:         r.ir.Plugin.Name,
-			Component:     declaration.Component,
-			ID:            declaration.ID,
-			DeclaredTitle: declaration.Title,
-			Icon:          declaration.Icon,
-			Order:         declaration.Order,
-			Kind:          kind,
-			Scope:         scope,
-			Inline:        seat.Inline || r.slotInlineOf(declaration.Name),
-			Key:           seat.Option.Key,
-			HasKey:        seat.Option.HasKey,
-			Priority:      seat.Option.Priority,
-			Select:        seat.Select,
-			Children:      seat.Option.Children,
-			Store:         seat.Option.Store,
-			Locale:        seat.Option.Locale,
-			Sequence:      uint64(index),
+			Plugin:          r.ir.Plugin.Name,
+			Name:            declaration.Name,
+			Owner:           r.ir.Plugin.Name,
+			Component:       declaration.Component,
+			ID:              declaration.ID,
+			DeclaredTitle:   declaration.Title,
+			DeclaredTitleEN: declaration.TitleEN,
+			Description:     declaration.Description,
+			DescriptionEN:   declaration.DescriptionEN,
+			Disabled:        declaration.Disabled,
+			Tooltip:         declaration.Tooltip,
+			TooltipEN:       declaration.TooltipEN,
+			Icon:            declaration.Icon,
+			Order:           declaration.Order,
+			Kind:            kind,
+			Scope:           scope,
+			Inline:          seat.Inline || r.slotInlineOf(declaration.Name),
+			Key:             seat.Option.Key,
+			HasKey:          seat.Option.HasKey,
+			Priority:        seat.Option.Priority,
+			Select:          seat.Select,
+			Children:        seat.Option.Children,
+			Store:           seat.Option.Store,
+			Locale:          seat.Option.Locale,
+			Sequence:        uint64(index),
 			Render: func(c *ui.Context, props map[string]any) {
 				r.renderComponentAt(c, declaration.Component, props, slotEntryRenderAt(declaration, ""))
 			},

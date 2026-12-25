@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -11,10 +12,13 @@ import (
 )
 
 type projectRuntime struct {
-	client     *dsh.Client
-	active     map[string]struct{}
-	ready      chan struct{}
-	startupErr error
+	client       *dsh.Client
+	active       map[string]struct{}
+	ready        chan struct{}
+	startupErr   error
+	startupPhase string
+	capabilities json.RawMessage
+	connectors   json.RawMessage
 }
 
 func (a *desktop) reconnect() {
@@ -26,14 +30,26 @@ func (a *desktop) reconnect() {
 	runtime, err := a.startProjectRuntime(path)
 	if err != nil {
 		a.notice = "宿主运行配置无效。" + err.Error()
+		a.failAdministration(err)
 		return
 	}
 	a.connecting = runtime.client == nil
 	if runtime.client != nil {
 		a.client = runtime.client
+		a.bindAdministration(runtime.client)
+		if a.isolateWorkspaces {
+			a.publishNativeRemoteGeneration()
+		}
 		a.refreshNativeSessionCatalog()
 		a.loadProject()
 	}
+}
+
+func runtimeEventApplies(selected bool, event dsh.Event) bool {
+	if event.Type == "goal/activation-changed" && !selected {
+		return false
+	}
+	return selected || event.SessionID != ""
 }
 
 func (a *desktop) follow(path string, r *projectRuntime) {
@@ -55,16 +71,28 @@ func (a *desktop) follow(path string, r *projectRuntime) {
 		}
 		a.updateRuntimeUI(func() {
 			if a.runtimes[path] == r {
+				selected := a.client == client
 				for _, event := range batch {
+					if event.Type == "native/cua-preview" {
+						// Ephemeral UI notifications must never be replayed as
+						// session history or create entries in the active set.
+						a.dispatchHostEvent(r, event)
+						continue
+					}
 					if event.SessionID != "" {
 						r.active[event.SessionID] = struct{}{}
 					}
-					if a.opening && path == a.project.Path {
-						a.openingEvents = append(a.openingEvents, event)
+					openingTarget := selected
+					if n := a.sessionNavigation; n != nil && n.source != nil {
+						openingTarget = a.runtimes[n.path] == r
 					}
-					if path == a.project.Path || event.SessionID != "" {
-						a.applyEvent(event)
+					if a.opening && openingTarget {
+						a.queueOpeningEvent(event)
 					}
+					if a.isolateWorkspaces && !selected && event.SessionID != "" && event.SessionID == a.sessionID {
+						continue
+					}
+					a.dispatchHostEvent(r, event)
 				}
 			}
 		})
@@ -74,14 +102,20 @@ func (a *desktop) follow(path string, r *projectRuntime) {
 			if a.runtimes[path] != r {
 				return
 			}
-			delete(a.runtimes, path)
+			aliases := a.detachProjectRuntime(r)
 			for session := range r.active {
 				delete(a.running, session)
 				delete(a.pending, session)
 				delete(a.sending, session)
 			}
 			if a.client == client {
+				a.clearComputerPreviews("")
+				if current := a.project.Path; current != "" && a.runtimes[current] == nil {
+					aliases = append(aliases, current)
+				}
 				a.client = nil
+				a.draftSession = nil
+				a.detachAdministration(client)
 				a.refreshNativeSessionCatalog()
 				a.selectRevision++
 				a.opening, a.stopping = false, false
@@ -89,8 +123,20 @@ func (a *desktop) follow(path string, r *projectRuntime) {
 			}
 			a.publishNativeRemoteGeneration()
 			if !a.hostsAreClosing() && a.appContext().Err() == nil && !shellWindow.quitting() {
-				if _, err := a.startProjectRuntime(path); err != nil {
+				replacement, err := a.startProjectRuntime(path, aliases...)
+				if err != nil {
 					a.handleHostFailure(path, err)
+					return
+				}
+				if a.runtimes[a.project.Path] == replacement {
+					a.client = replacement.client
+					a.connecting = a.client == nil
+					if a.client != nil {
+						a.bindAdministration(a.client)
+						a.publishNativeRemoteGeneration()
+						a.refreshNativeSessionCatalog()
+						a.loadProject()
+					}
 				}
 			}
 		})
@@ -114,25 +160,68 @@ func (a *desktop) projectStatus(path string) string {
 	return status
 }
 
-func (a *desktop) showSession(session dsh.Session) {
-	a.sessionID, a.sessionTitle = session.ID, session.Title
-	a.refreshNativeSessionCatalog()
-	a.running[session.ID] = session.State == "running" || a.running[session.ID]
+// resetConversationView releases only the outgoing view. Saved drafts and
+// per-session projections must remain available on a later reopen.
+func (a *desktop) resetConversationView() {
+	a.draftSession = nil
+	a.closeComputerPreview()
+	a.modelRequest++
+	a.presetRequest++
+	a.modelPicker.open, a.modelPicker.pane, a.modelPicker.query = false, "", ""
+	a.settings.permissionOpen = false
 	a.expanded = make(map[string]bool)
 	// The current accessibility tree still references timeline.frame until the
-	// next render. Keep its storage alive; ScrollToEnd below resets the view.
+	// next render. Leave its storage alive and reset the scroll on open.
 	a.transcript.set(nil)
+	a.resetHistoryWindow()
 	a.resetTrajectoryLog()
 	a.sessionMeta.reset()
 	a.markdownOptions = nil
 	a.previewOpen = false
 	a.modelLabel = ""
-	for _, m := range session.Messages {
+}
+
+func (a *desktop) showSession(session dsh.Session) {
+	title := session.Title
+	if titleNeedsSessionRowFallback(title) {
+		if known := a.knownSessionTitle(session.ID); known != "" {
+			title = known
+		}
+	}
+	a.sessionID, a.sessionTitle = session.ID, title
+	// The Host scopes commands per Session; a catalog cached before this one
+	// attached would leave `/plan` and friends reported as unknown.
+	invalidateHostCommands()
+	a.refreshNativeSessionCatalog()
+	a.running[session.ID] = session.State == "running" || a.running[session.ID]
+	a.resetConversationView()
+	a.transcript.actionCardInheritedEventCount = session.InheritedEventCount
+	// A Host page can include more events than the first render budget.
+	// Keep only its surplus locally, with older pages still at the Host.
+	messages, backlog := splitHistoryWindow(session.Messages)
+	a.historyBefore = session.HistoryBefore
+	a.historyBacklog = backlog
+	if a.historyBefore > 0 {
+		through := a.historyBefore - 1
+		a.transcript.historyThrough = &through
+	}
+	if len(backlog) != 0 {
+		if through, err := strconv.ParseInt(backlog[len(backlog)-1].ID, 10, 64); err == nil {
+			a.transcript.historyThrough = &through
+		}
+	}
+	for _, m := range messages {
 		a.transcript.applyHistory(m)
 		a.readDisplayMetadata(m.Raw)
 	}
-	if session.AgentPreset != "" {
-		a.sessionMeta.AgentPreset = session.AgentPreset
+	if session.ID != "" {
+		meta := a.sessionState()
+		// A selection can arrive before its projection. Keep it on the
+		// session so the first stream event cannot erase the header label.
+		if _, projected := meta.seqs["agentPreset"]; !projected && session.AgentPreset != "" {
+			meta.AgentPreset = session.AgentPreset
+		}
+		a.syncSessionState(meta)
 	}
 	queued := a.openingEvents
 	a.openingEvents = nil
@@ -164,7 +253,13 @@ func (a *desktop) cacheSessionMetadata(id string, raw json.RawMessage) *sessionM
 
 func (a *desktop) readDisplayMetadata(raw json.RawMessage) {
 	a.applyTrajectoryEvent(raw)
+	previousInbox := a.sessionMeta.Inbox
 	a.sessionMeta = *a.cacheSessionMetadata(a.sessionID, raw)
+	// Admission can beat the send callback. The Host row takes over by
+	// request ID, never by matching the text or the order of responses.
+	if inbox := a.sessionMeta.Inbox; inbox != nil && inbox != previousInbox {
+		a.transcript.admitQueuedEchoes(previousInbox, inbox)
+	}
 	var event struct {
 		Data struct {
 			Message struct {
@@ -183,8 +278,19 @@ func (a *desktop) readDisplayMetadata(raw json.RawMessage) {
 }
 
 func (a *desktop) applyEvent(event dsh.Event) {
+	if event.SessionID == a.sessionID && a.computerPreview != nil {
+		switch event.Type {
+		case "turn/end":
+			a.computerPreview.finish(time.Now())
+		case "turn/start", "error":
+			a.closeComputerPreview()
+		}
+	}
 	defer a.refreshNativeUiSession()
 	switch event.Type {
+	case "goal/activation-changed":
+		a.applyGoalActivation(event)
+		return
 	case "account", "llm/adapters-updated", "credentials/record-updated", "credentials/reference-updated", "settings/document-updated":
 		a.invalidateModelCatalog()
 		return
@@ -204,68 +310,89 @@ func (a *desktop) applyEvent(event dsh.Event) {
 		return
 	}
 	id := event.SessionID
-	if id != "" {
+	if id != "" && id != a.sessionID {
 		a.cacheSessionMetadata(id, event.Raw)
 	}
 	switch event.Type {
+	case "status", "turn/start", "turn/end", "error":
+		if id != "" {
+			if a.running == nil {
+				a.running = map[string]bool{}
+			}
+			// Keep false distinct from an unknown status so a delayed catalog
+			// response cannot resurrect a turn that just finished.
+			a.running[id] = event.Type == "turn/start" || event.Type == "status" && event.Status == "running"
+			if s := a.shelf; s != nil && s.window != nil && !s.closed {
+				s.window.Invalidate()
+			}
+		}
+	}
+	switch event.Type {
 	case "status":
-		if event.Status == "running" {
-			a.running[id] = true
-		} else {
-			delete(a.running, id)
-			delete(a.pending, id)
+		if event.Status != "running" {
+			a.finishTurnInteractions(id)
 		}
 	case "turn/start":
-		a.running[id] = true
-		if a.completedSessions != nil {
-			delete(a.completedSessions, id)
-			delete(a.failedSessions, id)
+		a.markSessionRead(id)
+	case "turn/end", "error":
+		a.finishTurnInteractions(id)
+		if event.Type == "turn/end" && id != "" {
+			a.observeQuotaEnd(event)
 		}
-	case "turn/end":
-		delete(a.running, id)
-		delete(a.pending, id)
-		// A turn that ends while the user is looking elsewhere is unread.
-		if id != "" && id != a.sessionID {
-			if a.completedSessions == nil {
-				a.completedSessions = map[string]bool{}
-				a.failedSessions = map[string]bool{}
+		if id != "" && (id != a.sessionID || id != a.nativeWorkspace.sidebar.viewing || a.panel != "" || a.nativeMainPanelKey != "" || a.activeTab != "") {
+			if event.Type == "turn/end" {
+				if a.completedSessions == nil {
+					a.completedSessions = map[string]bool{}
+				}
+				a.completedSessions[id] = true
+			} else {
+				if a.failedSessions == nil {
+					a.failedSessions = map[string]bool{}
+				}
+				a.failedSessions[id] = true
 			}
-			a.completedSessions[id] = true
 		}
-	case "error":
-		delete(a.running, id)
-		delete(a.pending, id)
-		if id != "" && id != a.sessionID {
-			if a.failedSessions == nil {
-				a.completedSessions = map[string]bool{}
-				a.failedSessions = map[string]bool{}
-			}
-			a.failedSessions[id] = true
-		}
-		if event.Error != nil && (id == a.sessionID || id == "") {
+		// api-session/error mirrors the turn failure without its specific code.
+		// Its transcript row already shows the failure until turn/end arrives.
+		if event.Type == "error" && event.Error != nil && (id == a.sessionID || id == "") &&
+			(id == "" || event.Error.Code != "agent/error" && !quotaFailure(event.Error.Code)) {
 			a.notice = event.Error.Message
 		}
 	case "approval":
-		a.pending[id] = &interaction{
+		a.enqueueInteraction(id, &interaction{
 			ID: event.CallID, Label: "DSH 请求授权 · " + event.ToolName, ToolName: event.ToolName,
 			Text:    event.Reason,
 			Choices: []interactionChoice{{"rejected", "拒绝"}, {"allowed-once", "允许一次"}},
-		}
+		})
 	case "question":
-		if p := a.pending[id]; p != nil && p.ID == event.CallID {
+		if p := a.findInteraction(id, event.CallID); p != nil {
 			if event.Status == "continued" {
-				p.Continued = true
-				p.Deadline = time.Time{}
-				a.scheduleQuestionCountdown(p)
+				a.continueQuestionInteraction(p)
 			}
 			break
 		}
 		if p := questionInteraction(event.CallID, event.Questions); p != nil {
 			p.Timed = event.Timed
-			a.pending[id] = p
+			if event.Status == "continued" {
+				a.continueQuestionInteraction(p)
+			}
+			a.enqueueInteraction(id, p)
+			// Restored requests already have an open/continued state. Only a
+			// newly submitted plan opens a document; replay never reopens it.
+			if id == a.sessionID && event.Status == "" {
+				a.openQuestionPlanDocument(p)
+			}
 		}
 	case "question-wait":
-		if p := a.pending[id]; p != nil && p.ID == event.CallID && event.RemainingMs > 0 {
+		if event.Status == "held" {
+			if p := a.findInteraction(id, event.CallID); p != nil {
+				holdQuestionWait(p)
+				a.scheduleQuestionCountdown(p)
+			}
+			break
+		}
+		if p := a.findInteraction(id, event.CallID); p != nil && !p.Continued && event.RemainingMs > 0 {
+			p.AutoReject = event.Status == "auto-reject"
 			p.Timed = true
 			p.Continued = false
 			p.Remaining = time.Duration(event.RemainingMs) * time.Millisecond
@@ -273,9 +400,7 @@ func (a *desktop) applyEvent(event dsh.Event) {
 			a.scheduleQuestionCountdown(p)
 		}
 	case "approval-resolved", "question-resolved":
-		if p := a.pending[id]; p != nil && p.ID == event.CallID {
-			delete(a.pending, id)
-		}
+		a.resolveInteraction(id, event.CallID)
 	}
 	if id != a.sessionID || id == "" {
 		return
@@ -288,32 +413,99 @@ func (a *desktop) applyEvent(event dsh.Event) {
 	}
 }
 
+// enqueueInteraction shows p as the session's interaction, or queues it behind
+// the shown one; a repeat of a known request updates it in place.
+func (a *desktop) enqueueInteraction(sessionID string, p *interaction) {
+	if sessionID == "" || p == nil {
+		return
+	}
+	defer a.promoteVisibleInteraction(sessionID)
+	if a.pending == nil {
+		a.pending = map[string]*interaction{}
+	}
+	if a.pendingQueue == nil {
+		a.pendingQueue = map[string][]*interaction{}
+	}
+	if current := a.pending[sessionID]; current != nil {
+		if current.ID == p.ID {
+			*current = *p
+			return
+		}
+		for i, queued := range a.pendingQueue[sessionID] {
+			if queued.ID == p.ID {
+				a.pendingQueue[sessionID][i] = p
+				return
+			}
+		}
+		a.pendingQueue[sessionID] = append(a.pendingQueue[sessionID], p)
+		return
+	}
+	a.pending[sessionID] = p
+}
+
+// findInteraction returns the shown or queued request with this id.
+func (a *desktop) findInteraction(sessionID, requestID string) *interaction {
+	if current := a.pending[sessionID]; current != nil && current.ID == requestID {
+		return current
+	}
+	for _, queued := range a.pendingQueue[sessionID] {
+		if queued.ID == requestID {
+			return queued
+		}
+	}
+	return nil
+}
+
+// resolveInteraction drops one request by id; when it was the shown one the
+// next queued request takes its place, so a late receipt cannot clear a newer
+// request the user has not answered yet.
+func (a *desktop) resolveInteraction(sessionID, requestID string) {
+	defer a.promoteVisibleInteraction(sessionID)
+	if current := a.pending[sessionID]; current != nil && current.ID == requestID {
+		delete(a.pending, sessionID)
+		if queue := a.pendingQueue[sessionID]; len(queue) > 0 {
+			a.pending[sessionID] = queue[0]
+			a.pendingQueue[sessionID] = queue[1:]
+		}
+		return
+	}
+	queue := a.pendingQueue[sessionID]
+	for i, queued := range queue {
+		if queued.ID == requestID {
+			a.pendingQueue[sessionID] = append(queue[:i], queue[i+1:]...)
+			return
+		}
+	}
+}
+
+// clearInteractions drops every pending request of a session.
+func (a *desktop) clearInteractions(sessionID string) {
+	delete(a.pending, sessionID)
+	delete(a.pendingQueue, sessionID)
+}
+
 func questionInteraction(id string, raw json.RawMessage) *interaction {
 	var questions []questionForm
 	if id == "" || json.Unmarshal(raw, &questions) != nil || len(questions) == 0 {
 		return nil
 	}
-	// QuestionComposer's recommendedOptions: the marked single choice (or every
-	// marked multi choice) starts as a draft the user can still change.
+	// QuestionComposer.tsx:56-59 defaults every marked multi choice, but a
+	// single choice only defaults when its first option carries the marker.
 	for i := range questions {
 		question := &questions[i]
 		for j := range question.Options {
+			if !question.MultiSelect && j > 0 {
+				break
+			}
 			if _, recommended := questionOptionCopy(question.Options[j].Label); recommended {
 				question.Options[j].Selected = true
-				if !question.MultiSelect {
-					break
-				}
 			}
 		}
 	}
 	return &interaction{ID: id, Label: "DSH 等待你的回答", Questions: questions}
 }
 
-func (a *desktop) respond(p *interaction, choice string) {
-	client, session := a.client, a.sessionID
-	if client == nil || p.Submitting || p.ID == "" {
-		return
-	}
+func questionAnswers(p *interaction) ([]answerItem, bool) {
 	answers := make([]answerItem, 0, len(p.Questions))
 	for i := range p.Questions {
 		q := &p.Questions[i]
@@ -333,14 +525,27 @@ func (a *desktop) respond(p *interaction, choice string) {
 		if len(selected) == 0 && custom == "" {
 			p.Notice = "请先完成这道问题。"
 			p.Page = i
-			return
+			return nil, false
 		}
 		answers = append(answers, answerItem{ID: q.ID, Selected: selected, Custom: custom})
 	}
+	return answers, true
+}
+
+func (a *desktop) respond(p *interaction, choice string) {
+	client, session := a.client, a.sessionID
+	if client == nil || p.Submitting || p.ID == "" {
+		return
+	}
+	answers, ready := questionAnswers(p)
+	if !ready {
+		return
+	}
 	p.Notice = ""
 	p.Submitting = true
+	continued := p.Continued
 	go func() {
-		ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+		ctx, cancel := context.WithTimeout(a.appContext(), 15*time.Second)
 		defer cancel()
 		var err error
 		if len(answers) > 0 {
@@ -348,14 +553,19 @@ func (a *desktop) respond(p *interaction, choice string) {
 		} else {
 			err = client.AnswerApproval(ctx, session, p.ID, choice)
 		}
-		a.window.Update(func() {
-			if a.client != client || a.pending[session] != p {
+		a.onRuntimeUI(func() {
+			if a.client != client || a.findInteraction(session, p.ID) != p {
+				return
+			}
+			// A foreground receipt cannot settle a draft re-armed for late reply.
+			if len(answers) > 0 && !continued && p.Continued {
 				return
 			}
 			if err != nil {
 				p.Submitting = false
-				a.notice = fmt.Sprintf("操作未确认。%v", err)
-			} else {
+				p.Notice = fmt.Sprintf("操作未确认。%v", err)
+				a.notice = p.Notice
+			} else if len(answers) == 0 {
 				delete(a.pending, session)
 			}
 		})
@@ -368,17 +578,34 @@ type answerItem struct {
 	Custom   string   `json:"custom,omitempty"`
 }
 
+// questionIntent uses the official AskUserQuestionIntent discriminant. Unknown
+// kinds stay in the generic question composer.
+type questionIntent struct {
+	Kind     string                                                 `json:"kind"`
+	Approve  string                                                 `json:"approve"`
+	CallID   string                                                 `json:"callId,omitempty"`
+	Reject   string                                                 `json:"reject,omitempty"`
+	Always   string                                                 `json:"always,omitempty"`
+	Remember *struct{ Approve, Reject string }                      `json:"remember,omitempty"`
+	Subject  *struct{ Name string }                                 `json:"subject,omitempty"`
+	Display  *struct{ Question, Detail, Approve map[string]string } `json:"display,omitempty"`
+}
+
 type questionForm struct {
-	ID          string `json:"id"`
-	Header      string `json:"header"`
-	Question    string `json:"question"`
-	Detail      string `json:"detail"`
-	MultiSelect bool   `json:"multiSelect"`
-	Skipped     bool   `json:"-"`
+	ID          string          `json:"id"`
+	Header      string          `json:"header"`
+	Question    string          `json:"question"`
+	Detail      string          `json:"detail"`
+	Intent      *questionIntent `json:"intent,omitempty"`
+	MultiSelect bool            `json:"multiSelect"`
+	Skipped     bool            `json:"-"`
 	Options     []struct {
 		Label       string `json:"label"`
 		Description string `json:"description"`
 		Selected    bool   `json:"-"`
 	} `json:"options"`
 	Custom string `json:"-"`
+	// Focus history survives paging and collapse; native editors do not share
+	// their input lifetime across questions (QuestionComposer.tsx:247-250).
+	answerFocused bool
 }

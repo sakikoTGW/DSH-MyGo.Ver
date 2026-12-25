@@ -1,8 +1,12 @@
 package dsh
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,11 +14,16 @@ import (
 	"time"
 )
 
-// The model boundary is the only double: this fixture requests the shipped
-// spawn_teammate tool over Anthropic SSE. Team provisioning, durable state,
-// child inbox and scheduler are all the installed SDK.
-func TestInstalledSDKTeamAndSchedule(t *testing.T) {
+// The model boundary is the only double. The installed SDK owns continuable
+// children, inline image admission, user sources, and continuation journals.
+func TestInstalledSDKSubagentContinuationWithImageAndZone(t *testing.T) {
 	ctx, cfg := sdkTestConfig(t)
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, image.NewNRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	encodedPicture := base64.StdEncoding.EncodeToString(picture.Bytes())
+	imageSeen := make(chan struct{}, 1)
 	const parentPrompt, childPrompt = "native-team-fixture-spawn", "native-team-fixture-child"
 	const followup, followupReply = "native-team-fixture-continue", "continuation reached the official child"
 	const halt = "native-team-fixture-cancel"
@@ -27,17 +36,20 @@ func TestInstalledSDKTeamAndSchedule(t *testing.T) {
 		}
 		var request struct {
 			Model    string
-			Messages []struct {
-				Role    string
-				Content json.RawMessage
-			}
-			Tools []struct{ Name string }
+			Stream   bool
+			Messages []sdkFixtureMessage
+			Tools    []struct{ Name string }
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || len(request.Messages) == 0 {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		last := string(request.Messages[len(request.Messages)-1].Content)
+		if !request.Stream {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"id":"msg_fixture_title","type":"message","role":"assistant","model":%q,"content":[{"type":"text","text":"Local fixture"}],"stop_reason":"end_turn","usage":{"input_tokens":4,"output_tokens":2}}`, request.Model)
+			return
+		}
+		last := sdkFixtureLastUserContent(request.Messages)
 		w.Header().Set("Content-Type", "text/event-stream")
 		emit := func(kind string, data map[string]any) {
 			if data == nil {
@@ -55,15 +67,15 @@ func TestInstalledSDKTeamAndSchedule(t *testing.T) {
 		stop := "end_turn"
 		tool := false
 		for _, candidate := range request.Tools {
-			tool = tool || candidate.Name == "spawn_teammate"
+			tool = tool || candidate.Name == "subagent"
 		}
 		if strings.Contains(last, parentPrompt) && !strings.Contains(last, "Generate the session title") && !strings.Contains(last, "tool_result") {
 			if !tool {
-				t.Error("team composition did not advertise the official spawn_teammate tool")
+				t.Error("preset composition did not advertise the official subagent tool")
 			} else {
 				stop = "tool_use"
-				emit("content_block_start", map[string]any{"index": 0, "content_block": map[string]any{"type": "tool_use", "id": "toolu_native_teammate", "name": "spawn_teammate", "input": map[string]any{}}})
-				args, _ := json.Marshal(map[string]string{"name": "native-proof", "description": "Local integration proof", "prompt": childPrompt, "context": "fresh"})
+				emit("content_block_start", map[string]any{"index": 0, "content_block": map[string]any{"type": "tool_use", "id": "toolu_native_teammate", "name": "subagent", "input": map[string]any{}}})
+				args, _ := json.Marshal(map[string]string{"name": "native-proof", "description": "Local integration proof", "prompt": childPrompt})
 				emit("content_block_delta", map[string]any{"index": 0, "delta": map[string]any{"type": "input_json_delta", "partial_json": string(args)}})
 			}
 		}
@@ -71,6 +83,13 @@ func TestInstalledSDKTeamAndSchedule(t *testing.T) {
 			text := "Local SDK fixture reply"
 			if strings.Contains(last, followup) {
 				text = followupReply
+				if !strings.Contains(last, encodedPicture) {
+					t.Errorf("child continuation reached the model without its inline image: %s", last)
+				}
+				select {
+				case imageSeen <- struct{}{}:
+				default:
+				}
 			}
 			emit("content_block_start", map[string]any{"index": 0, "content_block": map[string]any{"type": "text", "text": ""}})
 			emit("content_block_delta", map[string]any{"index": 0, "delta": map[string]any{"type": "text_delta", "text": text}})
@@ -140,19 +159,12 @@ func TestInstalledSDKTeamAndSchedule(t *testing.T) {
 			}
 			var delta struct {
 				Key   string
-				Value struct {
-					Members []struct{ ID, Role, Name, Phase, Error string }
-				}
+				Value []struct{ ID, Name, Mode string }
 			}
-			if json.Unmarshal(event.Raw, &delta) == nil && delta.Key == "agentTeam" {
-				for _, member := range delta.Value.Members {
-					if member.Role == "teammate" && member.Name == "native-proof" {
-						if member.Phase == "failed" {
-							t.Fatalf("SDK teammate provisioning failed: %s", member.Error)
-						}
-						if member.Phase == "active" {
-							childID = member.ID
-						}
+			if json.Unmarshal(event.Raw, &delta) == nil && delta.Key == "subagentCatalog" {
+				for _, member := range delta.Value {
+					if member.Mode == "continuable" && member.Name == "native-proof" {
+						childID = member.ID
 					}
 				}
 			}
@@ -170,8 +182,15 @@ func TestInstalledSDKTeamAndSchedule(t *testing.T) {
 	if err != nil || child.ID != childID {
 		t.Fatalf("open continuable child: %v", err)
 	}
-	if err := project.Send(ctx, childID, followup); err != nil {
-		t.Fatalf("continue official child: %v", err)
+	if err := project.SendWithPromptAttachments(ctx, childID, followup, "queue", []AttachmentRef{{
+		Type: "image", MediaType: "image/png", Data: encodedPicture, Name: "child.png",
+	}}); err != nil {
+		t.Fatalf("continue official child with inline image: %v", err)
+	}
+	select {
+	case <-imageSeen:
+	case <-time.After(10 * time.Second):
+		t.Fatal("inline child image never reached the model transport")
 	}
 	sdkWait(t, func() bool {
 		var transcript Session
@@ -202,38 +221,37 @@ func TestInstalledSDKTeamAndSchedule(t *testing.T) {
 		t.Fatal("official child interrupt did not close the model stream")
 	}
 
-	checkInstalledSchedule(t, project, lead.ID)
+	assertSDKUserMessageTimeZone(t, project, lead.ID, parentPrompt)
+	assertSDKUserMessageTimeZone(t, project, childID, followup)
 }
 
-func checkInstalledSchedule(t *testing.T, c *Client, sessionID string) {
+func assertSDKUserMessageTimeZone(t *testing.T, client *Client, sessionID, marker string) {
 	t.Helper()
-	ctx := t.Context()
-	record := sdkCall[map[string]any](t, ctx, c, "schedule", "create", sessionID, map[string]any{"title": "Recurring", "prompt": "Local reminder", "every_seconds": 3600})
-	id := record["id"]
-	if id == nil {
-		t.Fatal("no id on persisted schedule")
+	var history Session
+	if err := client.call(t.Context(), command{Op: "history", SessionID: sessionID}, &history); err != nil {
+		t.Fatal(err)
 	}
-	listed := sdkCall[[]map[string]any](t, ctx, c, "schedule", "list", map[string]any{"sessionId": sessionID})
-	if len(listed) != 1 || listed[0]["id"] != id {
-		t.Fatal("official schedule is not bound to its original session")
+	for _, message := range history.Messages {
+		if message.Role != "user" || !strings.Contains(message.Text, marker) {
+			continue
+		}
+		var event struct {
+			Data struct {
+				Source struct {
+					Kind           string `json:"kind"`
+					RPCID          string `json:"rpcId"`
+					ClientTimeZone string `json:"clientTimeZone"`
+				} `json:"source"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(message.Raw, &event); err != nil {
+			t.Fatal(err)
+		}
+		source := event.Data.Source
+		if source.Kind != "user" || source.RPCID == "" || (source.ClientTimeZone != "UTC" && !strings.Contains(source.ClientTimeZone, "/")) {
+			t.Fatalf("main send omitted a canonical client zone from the durable user source: %s", message.Raw)
+		}
+		return
 	}
-	request := map[string]any{"sessionId": sessionID, "id": id, "expected": record, "title": "Updated recurring"}
-	if got := sdkCall[map[string]any](t, ctx, c, "schedule", "update", request); got["updated"] != true {
-		t.Fatalf("compare and update unsuccessful: %v", got)
-	}
-	if got := sdkCall[map[string]any](t, ctx, c, "schedule", "update", request); got["code"] != "schedule_conflict" {
-		t.Fatalf("stale edit was not rejected: %v", got)
-	}
-	sdkCall[any](t, ctx, c, "schedule", "delete", map[string]any{"sessionId": sessionID, "id": id})
-	ones := sdkCall[map[string]any](t, ctx, c, "schedule", "create", sessionID, map[string]any{"title": "Due soon", "prompt": "Local delivery proof", "after_seconds": 1})
-	sdkWait(t, func() bool {
-		rows := sdkCall[[]map[string]any](t, ctx, c, "schedule", "catalog")
-		return len(rows) == 1 && rows[0]["id"] == ones["id"] && rows[0]["sessionId"] == sessionID && rows[0]["status"] == "inactive" && rows[0]["lastDelivery"] != nil
-	}, "one-shot due delivery and natural inactive status")
-	history := sdkCall[struct{ Records []json.RawMessage }](t, ctx, c, "schedule", "history", map[string]any{"sessionId": sessionID, "id": ones["id"], "limit": 10})
-	if len(history.Records) != 1 {
-		t.Fatalf("one-shot delivery history count = %d", len(history.Records))
-	}
-	_, err := c.Call(ctx, "schedule", "runNow", ones["id"])
-	sdkRequestError(t, err, "native/method-not-allowed")
+	t.Fatalf("user message %q was not persisted in %s", marker, sessionID)
 }

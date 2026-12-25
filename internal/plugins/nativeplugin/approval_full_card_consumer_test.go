@@ -33,7 +33,7 @@ import (
 	"testing"
 	"time"
 
-	"dsh-mygo/internal/plugins/slotsapi"
+	"dsh-mygo/internal/plugins/shared/slotsapi"
 	"github.com/dop251/goja"
 	"github.com/egoist/mygo/ui"
 )

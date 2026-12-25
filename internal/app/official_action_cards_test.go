@@ -110,24 +110,19 @@ func actionCardTurn(t *testing.T, answer string) *desktop {
 	return a
 }
 
-// TestActionCardRendersFrameAndFallback draws a card of an unknown action and
-// checks the frame's title, brief and Not now, then that pressing Not now shows
-// the official refusal copy instead of claiming a recorded decision.
+// TestActionCardRendersFrameAndFallback keeps the unknown action's summary
+// visible offline, without offering dismiss before the Host admits its proposal.
 func TestActionCardRendersFrameAndFallback(t *testing.T) {
 	a := actionCardTurn(t, "好的。\n\n```action-card\n{\"action\":\"unknown_action\",\"title\":\"新建页面\",\"brief\":\"在右侧栏新建一个页面\",\"details\":{}}\n```")
 	view := ui.NewTester(func(c *ui.Context) { c.SetTheme(workbenchTheme); a.timelineView(c) }, 900, 700)
 	view.Frame()
-	for _, want := range []string{"新建页面", "在右侧栏新建一个页面", "暂不需要"} {
+	for _, want := range []string{"新建页面", "在右侧栏新建一个页面"} {
 		if !view.HasText(want) {
 			t.Fatalf("card is missing %q: %v", want, view.Texts())
 		}
 	}
-	if err := view.Click("暂不需要"); err != nil {
-		t.Fatalf("click Not now: %v", err)
-	}
-	view.Frame()
-	if !view.HasText("暂时无法执行，请到插件页面查看") {
-		t.Fatalf("refusal copy missing after Not now: %v", view.Texts())
+	if _, shown := view.AccessByRole(ui.RoleButton, "暂不需要"); shown {
+		t.Fatalf("an offline proposal offered dismiss: %v", view.Texts())
 	}
 	actionCardDrafts = map[string]*actionCardDraft{}
 }
@@ -183,9 +178,9 @@ func TestActionCardEnglishCopy(t *testing.T) {
 	actionCardDrafts = map[string]*actionCardDraft{}
 }
 
-// TestActionCardSkipsSubagentAndStoppedTurns checks projection.ts:101, :113:
-// a subagent Session offers no card, and an interrupted answer creates none.
-func TestActionCardSkipsSubagentAndStoppedTurns(t *testing.T) {
+// TestActionCardSkipsSubagentAndInterruptedAnswers checks projection.ts:101,
+// :113: a subagent Session offers no card, and an interrupted answer creates none.
+func TestActionCardSkipsSubagentAndInterruptedAnswers(t *testing.T) {
 	answer := "```action-card\n{\"action\":\"a\",\"title\":\"t\",\"brief\":\"b\",\"details\":{}}\n```"
 	message := transcriptMessage{ID: "3", Role: "assistant", Kind: "text", Text: answer}
 
@@ -195,11 +190,14 @@ func TestActionCardSkipsSubagentAndStoppedTurns(t *testing.T) {
 		t.Fatal("a subagent Session admitted a card")
 	}
 	stopped := &desktop{}
+	message.Interrupted = true
+	stopped.transcript.rows = []transcriptMessage{message}
 	stopped.sessionMeta = sessionMeta{turnEnds: map[int]int64{1: 1}, messageTurns: map[int64]int{3: 1}, turnStopped: map[int]bool{1: true}}
 	if _, ok := stopped.actionCardOf(message, 1); ok {
 		t.Fatal("an interrupted answer admitted a card")
 	}
 	settled := &desktop{}
+	message.Interrupted = false
 	settled.transcript.rows = []transcriptMessage{message}
 	settled.sessionMeta = sessionMeta{turnEnds: map[int]int64{1: 1}, messageTurns: map[int64]int{3: 1}}
 	if card, ok := settled.actionCardOf(message, 1); !ok || card.ID != "3" || card.Turn != 1 {

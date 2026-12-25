@@ -3,6 +3,7 @@ package sidebarfiles
 import (
 	"strconv"
 
+	"dsh-mygo/internal/plugins/shared/primitives"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -16,9 +17,9 @@ const (
 	RowPaddingX float32 = 10
 	// RowGap is the room between a row's glyph and its name (`.action` gap 6px).
 	RowGap float32 = 6
-	// LevelIndent is one nested level's indent: `.level .level`
-	// `padding-left: calc(16px + 6px)`.
-	LevelIndent float32 = 22
+	// LevelIndent is one nested level's indent: FileTree.module.css:8-10 sets
+	// the padding to 18px for every nested level.
+	LevelIndent float32 = 18
 	// GlyphSize is the row glyph: the folder sheet and the 16px type sheet.
 	GlyphSize float32 = 16
 	// NameFontSize and NameLineHeight are one row's name.
@@ -138,9 +139,12 @@ type Deps struct {
 	Glyph func(c *ui.Context, name string, size float32) ui.Element
 	// Text resolves the namespace's copy; nil reads the Chinese dictionary.
 	Text Text
-	// Toggle asks to open or collapse one directory; expand says the press asks
-	// to expand it (FileTree.tsx:88-93, `onToggle`).
+	// Toggle asks to open or collapse one directory in the workspace tree;
+	// expand says the press asks to expand it (FileTree.tsx:88-93, `onToggle`).
 	Toggle func(entry TreeEntry, expand bool)
+	// SearchToggle changes only the search result tree's expansion state
+	// (FileNavigator.tsx:265-270; store.go:413-432).
+	SearchToggle func(entry TreeEntry)
 	// Open asks to open one file (FileTree.tsx:94-98, `onOpen`).
 	Open func(entry TreeEntry)
 	// FileMenu and DirectoryMenu bind the current frame's context to their row targets.
@@ -162,6 +166,12 @@ type Deps struct {
 	// ToggleHiddenEntries flips whether hidden entries are listed
 	// (FileNavigator.tsx:375-381).
 	ToggleHiddenEntries func()
+	// OpenSearchSettings opens the search-settings panel
+	// (FileNavigator.tsx:349-361).
+	OpenSearchSettings func()
+	// FocusTree moves the keyboard focus into the tree's first row
+	// (sidebar-files README:88).
+	FocusTree func()
 	// RetrySearch runs a failed search again (FileNavigator.tsx:151-162).
 	RetrySearch func()
 	// Redraw asks for another frame after a press changed state.
@@ -216,6 +226,7 @@ func (d Deps) themeBackground() ui.Color {
 // ui.ListState shown by two lists in one frame is a defect.
 type TreeView struct {
 	list ui.ListState
+	host string
 }
 
 // NewTreeView returns the view of one tree.
@@ -231,22 +242,42 @@ func NewTreeView() *TreeView { return &TreeView{} }
 // The rows are a virtualized list: ui.List builds the rows in its window and a
 // few beyond, so a directory of thousands of entries costs the rows on screen
 // and a scrolled frame measures only what scrolls in.
-func Tree(c *ui.Context, deps Deps, in TreeInput, view *TreeView) ui.Element {
-	return TreeWithNotes(c, deps, in, nil, view)
+func Tree(c *ui.Context, deps Deps, in TreeInput, view *TreeView, host ...string) ui.Element {
+	return TreeWithNotes(c, deps, in, nil, view, host...)
 }
 
 // TreeWithNotes draws the tree's rows and then the lines a search adds below
 // them, in one list, so the lines scroll with the rows as the official body
 // draws them after the matches' tree (FileNavigator.tsx:397-422).
-func TreeWithNotes(c *ui.Context, deps Deps, in TreeInput, notes []string, view *TreeView) ui.Element {
+func TreeWithNotes(c *ui.Context, deps Deps, in TreeInput, notes []string, view *TreeView, host ...string) ui.Element {
 	colors, text := deps.colors(), deps.text()
 	if view == nil {
 		view = &TreeView{}
 	}
 	lines := VisibleRows(in, text)
-	// Keys keep a row's state with its entry, so opening a directory above the
-	// window scrolls no further than the row the drawing was showing.
-	view.list.Key = func(row int) any {
+	hostKey := ""
+	if len(host) > 0 {
+		hostKey = host[0]
+	}
+	visibleIndex := -1
+	var visibleKey any
+	if hostKey != "" && view.host != "" && hostKey != view.host {
+		visibleIndex, _ = view.list.Visible()
+		if visibleIndex >= 0 && view.list.Key != nil {
+			visibleKey = view.list.Key(visibleIndex)
+		}
+	}
+	first := -1
+	for row, line := range lines {
+		if line.Kind != RowNote && !line.Inactive && (line.Node.Kind == KindDirectory || line.Node.Kind == KindFile) {
+			first = row
+			break
+		}
+	}
+	if in.FocusList && first >= 0 {
+		view.list.ScrollTo(first, ui.Start)
+	}
+	keyFor := func(row int) any {
 		switch {
 		case row < 0:
 			return ""
@@ -255,8 +286,28 @@ func TreeWithNotes(c *ui.Context, deps Deps, in TreeInput, notes []string, view 
 				return "sidebarfiles/note-row/" + strconv.Itoa(row)
 			}
 			return rowKey(lines[row])
+		default:
+			return "sidebarfiles/note/" + strconv.Itoa(row-len(lines))
 		}
-		return "sidebarfiles/note/" + strconv.Itoa(row-len(lines))
+	}
+	view.list.Key = keyFor
+	if visibleKey != nil {
+		target := -1
+		for row := range lines {
+			if keyFor(row) == visibleKey {
+				target = row
+				break
+			}
+		}
+		if target < 0 && len(lines) > 0 {
+			target = max(0, min(visibleIndex, len(lines)-1))
+		}
+		if target >= 0 {
+			view.list.ScrollTo(target, ui.Start)
+		}
+	}
+	if hostKey != "" {
+		view.host = hostKey
 	}
 	list := ui.List(c, &view.list, len(lines)+len(notes), func(row int) {
 		if row >= len(lines) {
@@ -268,14 +319,15 @@ func TreeWithNotes(c *ui.Context, deps Deps, in TreeInput, notes []string, view 
 			note(c, deps, colors, line)
 			return
 		}
-		entryRow(c, deps, colors, in.Highlight, line)
+		entryRow(c, deps, colors, in.Highlight, line, row == first, in.FocusList && row == first)
 	}).Grow(1).MinHeight(0).FillWidth().
 		Padding(BodyPaddingTop, 0, BodyPaddingBottom, BodyPaddingLeft)
 	return list
 }
 
-// entryRow draws one entry (FileTree.tsx:219-271, `Entry`).
-func entryRow(c *ui.Context, deps Deps, colors Colors, highlight string, line Row) {
+// entryRow draws one entry (FileTree.tsx:219-271, `Entry`). first marks the
+// list's first actionable row, whose Up key returns to the search field.
+func entryRow(c *ui.Context, deps Deps, colors Colors, highlight string, line Row, first, focus bool) {
 	indent := RowPaddingX + float32(line.Depth)*LevelIndent
 	// A directory toggles and an openable file opens; both take a press. An
 	// entry that opens nothing keeps the row's metrics without a pointer.
@@ -285,6 +337,9 @@ func entryRow(c *ui.Context, deps Deps, colors Colors, highlight string, line Ro
 		box = ui.ButtonBase(c).Key(rowKey(line)).Cursor(ui.CursorPointer)
 	} else {
 		box = ui.Row(c).Key(rowKey(line))
+	}
+	if focus && pressable {
+		box.Focus()
 	}
 	box.Row().FillWidth().Shrink(0).Height(RowHeight).Radius(RadiusMD).Gap(RowGap).AlignItems(ui.Center).
 		Padding(0, RowPaddingX, 0, indent)
@@ -318,12 +373,12 @@ func entryRow(c *ui.Context, deps Deps, colors Colors, highlight string, line Ro
 			// The type's coloured sheet, at the folder glyph's 16px slot.
 			icon, iconInk = "file", colors.Secondary
 		}
-		if deps.FileIcon != nil {
-			if line.Node.Kind == KindDirectory {
-				deps.FileIcon("folder", GlyphSize)
-			} else {
-				deps.FileIcon(line.Node.Entry.Path, GlyphSize)
-			}
+		// FileTree.tsx:230-233 renders open/closed folder glyphs according to
+		// expansion; directory rows must not be routed through the file-type icon.
+		if line.Node.Kind == KindDirectory {
+			deps.glyph(c, icon, GlyphSize).TextColor(iconInk)
+		} else if deps.FileIcon != nil {
+			deps.FileIcon(line.Node.Entry.Path, GlyphSize)
 		} else if icon != "" {
 			deps.glyph(c, icon, GlyphSize).TextColor(iconInk)
 		}
@@ -345,6 +400,37 @@ func entryRow(c *ui.Context, deps Deps, colors Colors, highlight string, line Ro
 			}
 		})
 	})
+	// Tree keys (sidebar-files README:88): Right opens a closed directory, Left
+	// closes an open one, and Up on the first row returns to the search field.
+	// One handler, because an element keeps its last one.
+	if pressable {
+		box.HandleInput(func(input ui.InputEvent) bool {
+			if input.Kind != ui.InputKeyDown {
+				return false
+			}
+			switch input.Key {
+			case ui.KeyUp:
+				if first && input.Mods == 0 && !input.Composing && deps.FocusSearch != nil {
+					deps.FocusSearch()
+					deps.redraw()
+					return true
+				}
+			case ui.KeyLeft:
+				if line.Node.Kind == KindDirectory && line.Expanded && deps.Toggle != nil {
+					deps.Toggle(line.Node.Entry, false)
+					deps.redraw()
+					return true
+				}
+			case ui.KeyRight:
+				if line.Node.Kind == KindDirectory && !line.Expanded && deps.Toggle != nil {
+					deps.Toggle(line.Node.Entry, true)
+					deps.redraw()
+					return true
+				}
+			}
+			return false
+		})
+	}
 	if !pressable || !box.Clicked() {
 		return
 	}
@@ -460,8 +546,12 @@ func NavigatorToggle(c *ui.Context, deps Deps, open bool) ui.Element {
 	if open {
 		label, icon = text(KeyNavigatorHide), "folder-open-regular"
 	}
-	box := ui.ButtonBase(c).Size(ToolSize, ToolSize).Center().Radius(ToolRadius).
-		Label(label).Tooltip(label).Cursor(ui.CursorPointer)
+	colors := deps.colors()
+	box := ui.ButtonBase(c).Size(ToolSize, ToolSize).Shrink(0).Center().Radius(ToolRadius).
+		Label(label).Tooltip(label).Cursor(ui.CursorPointer).TextColor(colors.Secondary)
+	if open || box.Hovered() {
+		box.Background(colors.Hover).TextColor(colors.Primary)
+	}
 	box.Children(func() { deps.glyph(c, icon, ToggleGlyph) })
 	return box
 }
@@ -470,6 +560,10 @@ func NavigatorToggle(c *ui.Context, deps Deps, open bool) ui.Element {
 // control, and the clear control in one bordered box
 // (FileNavigator.tsx:349-391).
 func SearchBar(c *ui.Context, deps Deps, query *string, showHidden bool) ui.Element {
+	return searchBar(c, deps, query, showHidden, false)
+}
+
+func searchBar(c *ui.Context, deps Deps, query *string, showHidden, focus bool) ui.Element {
 	colors, text := deps.colors(), deps.text()
 	bar := ui.Box(c).Height(SearchBarHeight).FillWidth().Shrink(0).Padding(8, 8, 4, 8)
 	bar.Children(func() {
@@ -477,12 +571,33 @@ func SearchBar(c *ui.Context, deps Deps, query *string, showHidden bool) ui.Elem
 			Radius(RadiusMD).BorderWidth(0.5, 0.5, 0.5, 0.5).BorderColor(deps.themeBorder())
 		field.Children(func() {
 			if query != nil {
-				ui.TextInput(c, query).Grow(1).MinWidth(0).FontSize(NameFontSize).
+				field := ui.TextInput(c, query).Grow(1).MinWidth(0).FontSize(NameFontSize).
 					Placeholder(text(KeySearchPlaceholder)).Label(text(KeySearchPlaceholder))
+				if focus {
+					field.Focus()
+				}
+				// Unmodified Down enters the first row; modified arrows stay in
+				// the text input (alpha.2 FileNavigator.tsx:100-108).
+				field.HandleInput(func(input ui.InputEvent) bool {
+					if input.Kind == ui.InputKeyDown && input.Mods == 0 && !input.Composing && input.Key == ui.KeyDown && deps.FocusTree != nil {
+						deps.FocusTree()
+						deps.redraw()
+						return true
+					}
+					return false
+				})
 			}
 			showHiddenIcon := "eye-off-outline-regular"
 			if showHidden {
 				showHiddenIcon = "eye-outline-regular"
+			}
+			// The settings control opens the rules/ignore panel
+			// (FileNavigator.tsx:349-361).
+			if searchTool(c, deps, colors, "settings-outline-regular", text(KeySearchSettings), false) {
+				if deps.OpenSearchSettings != nil {
+					deps.OpenSearchSettings()
+				}
+				deps.redraw()
 			}
 			if searchTool(c, deps, colors, showHiddenIcon, text(KeySearchShowHidden), showHidden) {
 				if deps.ToggleHiddenEntries != nil {
@@ -521,17 +636,20 @@ func searchTool(c *ui.Context, deps Deps, colors Colors, icon, label string, pre
 // SearchStatus draws the results line between the bar and the results: the
 // count, and a mark while a search is under way
 // (FileNavigator.tsx:392-396).
-func SearchStatus(c *ui.Context, deps Deps, count int, found, pending bool) ui.Element {
+func SearchStatus(c *ui.Context, deps Deps, count int, hasResult, pending bool) ui.Element {
 	colors, text := deps.colors(), deps.text()
 	line := ui.Row(c).FillWidth().Shrink(0).MinHeight(SearchStatusMinHeight).Gap(RowGap).AlignItems(ui.Center).
 		Padding(2, 8, 0, SearchStatusPaddingLeft)
 	line.Children(func() {
-		if found {
+		// FileNavigator.tsx:392-396 always renders the settled count, including zero.
+		if hasResult {
 			ui.Text(c, text(KeySearchResults, KV{Name: "count", Value: strconv.Itoa(count)})).FontSize(NoteFontSize).
 				FixedLineHeight(NoteLineHeight).SingleLine().TextColor(colors.Tertiary)
 		}
+		// FileNavigator.tsx:392-396 uses the shared StateDot for an in-flight search.
 		if pending {
-			ui.Text(c, "…").FontSize(NoteFontSize).FixedLineHeight(NoteLineHeight).TextColor(colors.Tertiary)
+			dark := deps.Theme != nil && deps.Theme.Dark
+			primitives.StateDot(c, primitives.PaletteFor(dark), primitives.StateDotProps{State: primitives.StateDotOngoing})
 		}
 	})
 	return line
@@ -554,6 +672,11 @@ type NavigatorInput struct {
 	ShowHidden bool
 	// SearchBarOpen says the bar is drawn above the tree.
 	SearchBarOpen bool
+	// FocusSearch asks the rendered search input to take keyboard focus.
+	FocusSearch bool
+	// ViewHost identifies the page or inline preview that currently parents the
+	// shared list; changing hosts restores its first visible row by entry key.
+	ViewHost string
 	// Search is the pane's search, drawn instead of the tree once its query is
 	// not blank.
 	Search *FilesSearchState
@@ -583,18 +706,18 @@ func Navigator(c *ui.Context, deps Deps, in NavigatorInput) ui.Element {
 	}
 	pane.Children(func() {
 		if in.SearchBarOpen {
-			SearchBar(c, deps, in.Query, in.ShowHidden)
+			searchBar(c, deps, in.Query, in.ShowHidden, in.FocusSearch)
 		}
 		// The results line is only mounted while a search is drawn, as the
 		// official drawing zeroes it while idle (FileNavigator.tsx:392-396,
 		// `.searchStatusIdle`).
 		if in.Search != nil {
-			found := in.Search.Result != nil && in.Search.Result.Kind == SearchFound && in.Search.Result.Count > 0
+			hasResult := in.Search.Result != nil && in.Search.Result.Kind == SearchFound
 			count := 0
-			if found {
+			if hasResult {
 				count = in.Search.Result.Count
 			}
-			SearchStatus(c, deps, count, found, in.Search.Pending)
+			SearchStatus(c, deps, count, hasResult, in.Search.Pending)
 		}
 		body(c, deps, colors, text, in)
 	})
@@ -612,7 +735,7 @@ func body(c *ui.Context, deps Deps, colors Colors, text Text, in NavigatorInput)
 	case in.Search == nil && in.Tree == nil:
 		noteBody(c, func() { loadingNote(c, colors, text) })
 	case in.Search == nil:
-		Tree(c, deps, *in.Tree, in.TreeView)
+		Tree(c, deps, *in.Tree, in.TreeView, in.ViewHost)
 	case in.Search.Result == nil:
 		noteBody(c, func() { loadingNote(c, colors, text) })
 	case in.Search.Result.Kind == SearchFailed:
@@ -623,7 +746,14 @@ func body(c *ui.Context, deps Deps, colors Colors, text Text, in NavigatorInput)
 			noteBody(c, func() { noteLines(c, colors, lines) })
 			return
 		}
-		TreeWithNotes(c, deps, *in.SearchTree, lines, in.SearchTreeView)
+		// A search result tree has a separate expansion store. FileNavigator.tsx:265-270
+		// routes its toggle through SearchToggled instead of the workspace tree.
+		searchDeps := deps
+		searchDeps.Toggle = nil
+		if deps.SearchToggle != nil {
+			searchDeps.Toggle = func(entry TreeEntry, _ bool) { deps.SearchToggle(entry) }
+		}
+		TreeWithNotes(c, searchDeps, *in.SearchTree, lines, in.SearchTreeView, in.ViewHost)
 	}
 }
 

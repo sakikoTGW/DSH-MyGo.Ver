@@ -3,7 +3,7 @@ package app
 import (
 	"strconv"
 
-	"dsh-mygo/internal/plugins/slotsapi"
+	"dsh-mygo/internal/plugins/shared/slotsapi"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -156,6 +156,46 @@ func init() {
 		Render: func(a *desktop, c *ui.Context, node chatNode) { a.turnErrorView(c, node.Message) },
 	})
 	registerOfficialChatNode(chatNodeRenderer{
+		Kind:   ChatNodeCompaction,
+		Source: "ui-chat/src/client/chat/CompactionItem.tsx",
+		Render: func(a *desktop, c *ui.Context, node chatNode) { a.compactionView(c, node.Message) },
+	})
+	registerOfficialChatNode(chatNodeRenderer{
+		Kind:   ChatNodeModelRetry,
+		Source: "ui-chat/src/client/chat/MessageItem.tsx RetryNodeView (63-127)",
+		Render: func(a *desktop, c *ui.Context, node chatNode) { a.modelRetryView(c, node.Message) },
+	})
+	registerOfficialChatNode(chatNodeRenderer{
+		Kind:   ChatNodeSystemPrompt,
+		Source: "ui-chat/src/client/chat/SystemPromptRow.tsx",
+		Render: func(a *desktop, c *ui.Context, node chatNode) { a.systemPromptView(c, node.Message) },
+	})
+	registerOfficialChatNode(chatNodeRenderer{
+		Kind:   ChatNodeContext,
+		Source: "ui-chat/src/client/chat/ContextInjectionRow.tsx",
+		Render: func(a *desktop, c *ui.Context, node chatNode) { a.contextInjectionView(c, node.Message) },
+	})
+	registerOfficialChatNode(chatNodeRenderer{
+		Kind:   ChatNodeCommand,
+		Source: "ui-chat/src/client/chat/CommandNodeView.tsx + GenericCommandCard.tsx",
+		Render: func(a *desktop, c *ui.Context, node chatNode) { a.commandView(c, node.Message) },
+	})
+	registerOfficialChatNode(chatNodeRenderer{
+		Kind:   ChatNodeManualCompaction,
+		Source: "ui-chat/src/client/chat/CompactionCommandCard.tsx",
+		Render: func(a *desktop, c *ui.Context, node chatNode) { a.compactionView(c, node.Message) },
+	})
+	registerOfficialChatNode(chatNodeRenderer{
+		Kind:   ChatNodeInheritedHistory,
+		Source: "ui-chat/src/client/chat/MessageItem.tsx:394-405",
+		Render: func(a *desktop, c *ui.Context, node chatNode) { a.inheritedHistoryView(c, node.Message) },
+	})
+	registerOfficialChatNode(chatNodeRenderer{
+		Kind:   ChatNodeTurnTrigger,
+		Source: "ui-chat/src/client/chat/TurnTriggerNodeView.tsx:29-55",
+		Render: func(a *desktop, c *ui.Context, node chatNode) { a.turnTriggerView(c, node.Message) },
+	})
+	registerOfficialChatNode(chatNodeRenderer{
 		Kind:   ChatNodeTurnMaxTokens,
 		Source: "ui-chat/src/client/chat/MessageItem.tsx:149-162",
 		Render: func(a *desktop, c *ui.Context, node chatNode) { a.turnMaxTokensView(c) },
@@ -209,6 +249,28 @@ func (a *desktop) nodeForMessage(message transcriptMessage, trajectory bool, hov
 	switch {
 	case message.WorkflowRun != nil:
 		node.Kind = ChatNodeWorkflowRun
+	case message.TurnTrigger != nil:
+		node.Kind = ChatNodeTurnTrigger
+	case message.Command != nil && message.Kind == "manual-compaction":
+		// A merged manual compaction owns its command row, ahead of the plain
+		// compaction marker it carries.
+		node.Kind = ChatNodeManualCompaction
+	case message.Compaction != nil:
+		node.Kind = ChatNodeCompaction
+	case message.Retry != nil:
+		node.Kind = ChatNodeModelRetry
+	case message.System != nil:
+		node.Kind = ChatNodeSystemPrompt
+	case message.Context != nil:
+		node.Kind = ChatNodeContext
+	case message.Command != nil:
+		if message.Kind == "manual-compaction" {
+			node.Kind = ChatNodeManualCompaction
+		} else {
+			node.Kind = ChatNodeCommand
+		}
+	case message.Inherited != nil:
+		node.Kind = ChatNodeInheritedHistory
 	case message.Kind == "reasoning":
 		node.Kind = ChatNodeReasoning
 	case message.Tool != nil || message.Role == "tool":
@@ -269,19 +331,6 @@ func (a *desktop) chatNodeSeatDiagnostics(c *ui.Context, gaps []string) {
 			a.unknownNodeView(c, label)
 		})
 	}
-}
-
-// chatNodeMessageID is the owner prop value of `conversation.chat.assistant-
-// actions` (ui-chat/src/client/contract/slots.ts:507-512): the durable message
-// id, which is the row id without a block suffix.
-func chatNodeMessageID(message transcriptMessage) string {
-	id := message.ID
-	for i := 0; i < len(id); i++ {
-		if id[i] == ':' {
-			return id[:i]
-		}
-	}
-	return id
 }
 
 // chatNodeTurnProp formats a Turn number for plugin owner props, which cross the

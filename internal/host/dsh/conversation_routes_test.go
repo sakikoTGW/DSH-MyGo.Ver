@@ -49,68 +49,6 @@ func TestConversationRoutesMatchOfficialWireNames(t *testing.T) {
 	}
 }
 
-// Message feedback is a web-app bundle row, not a base-bundle row, so the
-// native project runtime mounts the official service itself and never in the
-// administration tree. An installed runtime without the package keeps booting.
-func TestMessageFeedbackMountsOnlyInProjectRuntime(t *testing.T) {
-	source, err := os.ReadFile("bridge.mjs")
-	if err != nil {
-		t.Fatalf("read bridge.mjs: %v", err)
-	}
-	text := string(source)
-	for _, want := range []string{
-		`if (administration || root.get("messageFeedback")) return;`,
-		`if (!existsSync(runtimePackage("dsh-message-feedback"))) return;`,
-		`await root.plugin(MessageFeedback, { maxNoteBytes: 8192 });`,
-		"await mountMessageFeedback();",
-	} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("bridge.mjs is missing %q", want)
-		}
-	}
-	// The mount sits inside the project-runtime branch, after boot and before
-	// the ready frame.
-	projectBranch := strings.Index(text, "if (!administration) {\n  await mountMessageFeedback();")
-	if projectBranch < 0 {
-		t.Fatal("the message-feedback mount is not in the project runtime branch")
-	}
-	if ready := strings.Index(text, "emit({ kind: \"ready\""); ready < 0 || ready < projectBranch {
-		t.Fatal("the message-feedback mount does not run before the ready frame")
-	}
-}
-
-// The background-jobs, workspace-changes, and present-tool sources are Web app
-// rows, not base-bundle rows. The native project runtime probes each installed
-// package and mounts the official plugin before the ready frame; an installed
-// runtime without one keeps booting and the UI reports that exact gap.
-func TestRuntimeDataMountsProbeInstalledPackages(t *testing.T) {
-	source, err := os.ReadFile("bridge.mjs")
-	if err != nil {
-		t.Fatalf("read bridge.mjs: %v", err)
-	}
-	text := string(source)
-	for _, want := range []string{
-		`if (!existsSync(runtimePackage("dsh-api-job-controller"))) return;`,
-		`await root.plugin(JobController);`,
-		`if (!existsSync(runtimePackage("dsh-workspace-changes"))) return;`,
-		`await root.plugin(workspaceChanges, { maxFiles: 500 });`,
-		`if (!existsSync(runtimePackage("dsh-tool-present"))) return;`,
-		`await root.plugin(present, { maxFiles: 8 });`,
-		"await mountJobController();",
-		"await mountWorkspaceChanges();",
-		"await mountPresentTool();",
-	} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("bridge.mjs is missing %q", want)
-		}
-	}
-	projectBranch := strings.Index(text, "if (!administration) {")
-	ready := strings.Index(text, "emit({ kind: \"ready\"")
-	if projectBranch < 0 || ready < 0 || ready < projectBranch {
-		t.Fatal("the runtime-data mounts do not run inside the project runtime branch before ready")
-	}
-}
-
 // The runtime-data routes use the official Remote wire names and named
 // parameters: `job/list`, `job/kill`, and `job/follow` take one request object;
 // `workspaceChanges/summary` and `workspaceChanges/diff` take the service's

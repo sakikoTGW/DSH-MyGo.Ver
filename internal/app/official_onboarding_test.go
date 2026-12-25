@@ -164,6 +164,54 @@ func TestOnboardingCreditColumns(t *testing.T) {
 	}
 }
 
+func TestOnboardingCreditActionsFitMinimumWindow(t *testing.T) {
+	for _, test := range []struct {
+		name, locale string
+		unfunded     bool
+		labels       []string
+	}{
+		{name: "funded Chinese", locale: "zh-CN", labels: []string{"继续", "去充值"}},
+		{name: "unfunded Chinese", locale: "zh-CN", unfunded: true, labels: []string{"去充值", "下一步"}},
+		{name: "funded English", locale: "en", labels: []string{"Continue", "Add credits"}},
+		{name: "unfunded English", locale: "en", unfunded: true, labels: []string{"Add credits", "Next"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			a := newOnboardingTestDesktop(t, onboardingCreditStep)
+			if test.unfunded {
+				a.account.view = &accountView{Status: "credential-stored"}
+				a.account.balances = &accountBalances{Status: "ready", Value: []accountWallet{{Currency: "CNY", Balance: "0"}}}
+			}
+			view := ui.NewTester(a.view, 520, 600)
+			view.SetLocale(test.locale)
+			view.Frame()
+			for _, label := range test.labels {
+				r := onboardingButtonBounds(t, view, label)
+				if r.X < 0 || r.Y < 40 || r.W <= 0 || r.H <= 0 || r.X+r.W > 520 || r.Y+r.H > 600 {
+					t.Errorf("%s action is clipped at 520x600: %+v", label, r)
+				}
+			}
+			if test.name == "funded Chinese" {
+				if output := os.Getenv("DSH_AUDIT_ONBOARDING_CREDIT_SCREENSHOT"); output != "" {
+					if err := os.MkdirAll(filepath.Dir(output), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					file, err := os.Create(output)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := png.Encode(file, view.Image()); err != nil {
+						_ = file.Close()
+						t.Fatal(err)
+					}
+					if err := file.Close(); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestOnboardingRechargeUsesPlatformTopUpURL(t *testing.T) {
 	a := newOnboardingTestDesktop(t, onboardingCreditStep)
 	a.onboardingPreview = false

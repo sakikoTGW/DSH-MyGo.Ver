@@ -12,6 +12,13 @@ import (
 // mountImageFileDrag offers the original file to native applications; it never
 // exports the decoded bitmap (DraggableImage.tsx, image-drag.ts).
 func (a *desktop) mountImageFileDrag(c *ui.Context, target ui.Element, source fileActionSource) {
+	if fileActionHasOriginal(source) {
+		a.mountOriginalFileDrag(c, target, source)
+		return
+	}
+	if a.stateDir != "" {
+		a.shelfFileSource(target, source)
+	}
 	target.DragDataFrom(func() transfer.Data {
 		path, available := a.fileActionPath(source)
 		if !available {

@@ -200,7 +200,7 @@ func TestSidebarTreeKeepsSubagentChildrenOut(t *testing.T) {
 		{ID: "p1", Title: "主任务", UpdatedAt: 2},
 		{ID: "c1", Title: "子任务 A", Origin: subagentOrigin, UpdatedAt: 1},
 	}
-	rows := a.sidebarSessions(sessions, "项目")
+	rows := a.sidebarSessions("", sessions, "项目")
 	if len(rows) != 1 || rows[0].ID != "p1" {
 		t.Fatalf("sidebar rows = %+v; want only the top-level Session", rows)
 	}

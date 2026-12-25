@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"dsh-mygo/internal/plugins/kernel/slots"
+	"dsh-mygo/internal/plugins/shared/slots"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -37,6 +37,7 @@ func (a *desktop) openSettings(page string) {
 
 // closeSettings clears the selected page without clearing another panel destination.
 func (a *desktop) closeSettings() {
+	a.settings.revealCodeView = false
 	a.settings.active = ""
 	a.settings.dialogOpen = false
 	a.settings.dialogActive = false
@@ -49,6 +50,7 @@ func (a *desktop) closeSettings() {
 // The visible settings destinations now come from the kernel slot registry:
 // MyGo-UI registers the official pages and plugins register their own sections.
 func (a *desktop) navigateSettings(id string) {
+	a.settings.revealCodeView = false
 	a.settings.active = id
 	a.settings.error, a.settings.notice = "", ""
 	if id == "plugin-inventory" {
@@ -64,17 +66,24 @@ func (a *desktop) navigateSettings(id string) {
 
 func (a *desktop) settingsLoadState(c *ui.Context) bool {
 	a.ensureSettingsLoaded(false)
-	// A settings read that never answers would leave the page blank forever.
-	// The first overdue read is reissued once: a freshly restarted runtime can
-	// still be warming its Host services, where the first describe legitimately
-	// outlives the UI budget. Only the second miss becomes the official error row.
-	if !a.settings.loaded && a.settings.loading && !a.settings.loadStarted.IsZero() && time.Since(a.settings.loadStarted) > 8*time.Second {
-		a.settings.loading = false
-		if !a.settings.loadRetried {
-			a.settings.loadRetried = true
-			a.ensureSettingsLoaded(true)
-		} else {
-			a.settings.loadError = "设置读取超时"
+	// The first describe waits for the lazy administration Host to cold-start.
+	// That wait is not a failed settings read, so the UI budget starts at the
+	// later of the request and the administration connection. After the Host is
+	// connected, a read that never answers is reissued once; only the second
+	// miss becomes the official error row.
+	if !a.settings.loaded && a.settings.loading && !a.settings.loadStarted.IsZero() && a.admin.client != nil {
+		started := a.settings.loadStarted
+		if started.Before(a.admin.connectedAt) {
+			started = a.admin.connectedAt
+		}
+		if time.Since(started) > 8*time.Second {
+			a.settings.loading = false
+			if !a.settings.loadRetried {
+				a.settings.loadRetried = true
+				a.ensureSettingsLoaded(true)
+			} else {
+				a.settings.loadError = "设置读取超时"
+			}
 		}
 	}
 	if a.settings.loadError != "" {
@@ -92,7 +101,11 @@ func (a *desktop) settingsLoadState(c *ui.Context) bool {
 		if len(a.settings.namespaces) > 0 {
 			return true
 		}
-		small(c, settingsPageText(c, "加载中…"))
+		if a.admin.client == nil {
+			small(c, localizedText(c, "正在连接设置服务…", "Connecting to settings…"))
+		} else {
+			small(c, settingsPageText(c, "加载中…"))
+		}
 		return false
 	}
 	return true

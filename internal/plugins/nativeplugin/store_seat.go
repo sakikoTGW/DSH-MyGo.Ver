@@ -8,8 +8,8 @@ import (
 
 	"github.com/dop251/goja"
 
-	"dsh-mygo/internal/plugins/slotsapi"
-	"dsh-mygo/internal/plugins/storeapi"
+	"dsh-mygo/internal/plugins/shared/slotsapi"
+	"dsh-mygo/internal/plugins/shared/storeapi"
 )
 
 // store_seat.go is the runtime's store seat: the official `store:` registration
@@ -19,7 +19,7 @@ import (
 // by its apply closure from a `createXXXStore()` factory, ui-slots/src/index.ts
 // :876-877) and components read it through `props.useStore(selector)` and write
 // through `props.actions.*` (ui-slots/src/index.ts:604-607). The engine itself is
-// internal/storeapi (a mirror of the official snapshot store).
+// internal/plugins/shared/storeapi (a mirror of the official snapshot store).
 //
 // A compiled plugin cannot export a Go handle, so the declaration travels as
 // data: `ctx.defineStore({name, init, actions: {<action>: <logic function id>}})`

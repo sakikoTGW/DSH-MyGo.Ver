@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +38,197 @@ func presetDefaultFixture(t *testing.T) *desktop {
 	}
 	a.settings.active = "agent-presets"
 	return a
+}
+
+func TestAgentPresetChatUsesInstalledRosterAndOfficialCopy(t *testing.T) {
+	a := presetDefaultFixture(t)
+	if _, ok := settingsFallbackView(a).Find("设为新任务默认: 聊天模式"); ok {
+		t.Fatal("chat mode appeared on an older host")
+	}
+	a.settings.presets = append(a.settings.presets, agentPresetView{ID: "chat"})
+	view := settingsFallbackView(a)
+	if err := view.Click("设为新任务默认: 聊天模式"); err != nil {
+		t.Fatal(err)
+	}
+	mutateOp(t, takeAdminRequest(t, a), "chat")
+	guide := agentPresetGuides["chat"]
+	if !strings.Contains(guide.explanation, "联网搜索") || guide.usage == "" {
+		t.Fatalf("missing chat guide: %#v", guide)
+	}
+	custom := agentPresetView{ID: "chat", Name: "My chat", Description: "My tools"}
+	if name, description := localizedAgentPresetCopy(nil, custom); name != custom.Name || description != custom.Description {
+		t.Fatalf("custom chat copy lost: %q %q", name, description)
+	}
+}
+
+func TestAgentPresetChatHeroFollowsHostLocale(t *testing.T) {
+	a := presetDefaultFixture(t)
+	a.settings.presets = []agentPresetView{{ID: "standard"}, {ID: "chat", IsDefault: true}}
+	for locale, label := range map[string]string{"zh-CN": "聊天模式", "en-US": "Chat mode"} {
+		view := ui.NewTester(a.heroAgentPreset, 860, 240)
+		view.SetLocale(locale)
+		if _, ok := view.Find(label); !ok {
+			t.Fatalf("%s hero selections = %v, want %q", locale, view.Texts(), label)
+		}
+	}
+}
+
+func TestAgentPresetChatHeaderShowsCapabilityAndKeepsSessionSelection(t *testing.T) {
+	a := presetDefaultFixture(t)
+	a.settings.presets = append(a.settings.presets, agentPresetView{ID: "chat"})
+	a.sessionID, a.sessionTitle, a.sessionMeta.AgentPreset = "existing", "问候", "chat"
+	a.addMessage("1", "user", "你好", "", "")
+	view := ui.NewTester(a.conversationHeader, 1050, 92)
+	view.SetLocale("zh-CN")
+	if !view.HasText("聊天模式") || !view.HasText("仅网页工具") {
+		t.Fatalf("chat header lost the current session or its tool limit: %v", view.Texts())
+	}
+	a.sessionMeta.AgentPreset = "standard"
+	view.Frame()
+	if !view.HasText("标准模式") || view.HasText("仅网页工具") {
+		t.Fatalf("standard mode inherited a chat restriction: %v", view.Texts())
+	}
+}
+
+// Exercise the actual desktop, native menus, SDK preset registry and settings
+// writer with isolated homes. Never submit a prompt or use existing credentials.
+func TestInstalledRuntimeAgentPresetDesktopFlow(t *testing.T) {
+	root := os.Getenv("DSH_MYGO_RUNTIME_ROOT")
+	if root == "" {
+		t.Skip("set DSH_MYGO_RUNTIME_ROOT to exercise the installed SDK")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	path := t.TempDir()
+	client, err := dsh.New(ctx, dsh.Config{
+		NodePath: os.Getenv("DSH_MYGO_TEST_NODE"), RuntimeRoot: root, StateDir: t.TempDir(),
+		ManagementStateDir: t.TempDir(), WorkingDirectory: path, Unified: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	a := &desktop{ctx: ctx, client: client, stateDir: t.TempDir(), welcomeDismissed: true, running: map[string]bool{}}
+	a.project.Path, a.project.Name = path, "测试工作区"
+	a.admin.client = client
+	a.account.loaded, a.modelEditor.loaded = true, true
+	a.account.view = &accountView{Status: "signed-out"}
+	a.plugins.Status = "ready"
+	updates := make(chan func(), 64)
+	a.runtimeUI = func(fn func()) {
+		select {
+		case updates <- fn:
+		case <-ctx.Done():
+		}
+	}
+	view := ui.NewTester(a.view, 1448, 898)
+	view.SetLocale("zh-CN")
+	await := func(label string, ready func() bool) {
+		t.Helper()
+		timeout := time.NewTimer(15 * time.Second)
+		defer timeout.Stop()
+		for !ready() {
+			select {
+			case fn := <-updates:
+				fn()
+				view.Frame()
+			case <-timeout.C:
+				t.Fatalf("%s: %s %s %s %v", label, a.notice, a.settings.error, a.settings.presetsError, view.Texts())
+			}
+		}
+	}
+	click := func(label string) {
+		t.Helper()
+		if err := view.Click(label); err != nil {
+			t.Fatalf("click %q: %v, visible %v", label, err, view.Texts())
+		}
+	}
+	capture := func(name string) {
+		t.Helper()
+		if dir := os.Getenv("DSH_MYGO_COMPATIBILITY_EVIDENCE"); dir != "" {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			file, err := os.Create(filepath.Join(dir, "preset-"+name+".png"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			if err := png.Encode(file, view.Image()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	await("preset roster", func() bool { return a.settings.presetsLoaded })
+	click("新会话")
+	await("create a blank session", func() bool { return a.sessionID != "" && !a.opening })
+	click("标准模式")
+	menu := view.Menu()
+	capture("menu")
+	for _, label := range []string{"标准模式", "PTC 模式", "极简模式", "创造模式"} {
+		if !slices.Contains(menu, label) {
+			t.Fatalf("missing %q in %v", label, menu)
+		}
+	}
+	manifest, err := os.ReadFile(filepath.Join(root, "node_modules", "@deepseek-ai", "dsh-web-app", "package.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(manifest), "./presets/chat.patch.yml") {
+		if slices.Contains(menu, "聊天模式") {
+			t.Fatalf("the old Host advertised a chat preset: %v", menu)
+		}
+		return
+	}
+	if err := view.ChooseMenuItem("聊天模式"); err != nil {
+		t.Fatalf("chat mode in %v: %v", menu, err)
+	}
+	await("new chat session", func() bool { return a.sessionID != "" && a.sessionMeta.AgentPreset == "chat" })
+	if !view.HasText(chatPresetCapabilities(nil)) {
+		t.Fatalf("chat tools were not explained: %v", view.Texts())
+	}
+	capture("chat")
+	click("聊天模式")
+	if err := view.ChooseMenuItem("标准模式"); err != nil {
+		t.Fatal(err)
+	}
+	await("return to standard mode", func() bool { return a.sessionMeta.AgentPreset == "standard" })
+	if view.HasText(chatPresetCapabilities(nil)) {
+		t.Fatal("chat-only tool notice remained on the standard composer")
+	}
+	view.KeyAt(ui.Cmd, ui.KeyComma)
+	click("Agent 预设")
+	click("设为新任务默认: 聊天模式")
+	await("saved chat default", func() bool {
+		return a.settingsAgentPresetSelectedDefault() == "chat" && a.settings.presetsLoaded
+	})
+	if a.sessionMeta.AgentPreset != "standard" {
+		t.Fatal("changing a default rewrote the active session")
+	}
+	if count := strings.Count(strings.Join(view.Texts(), "\n"), "设置已保存。"); count != 1 {
+		t.Fatalf("expected one confirmation of the setting, got %d", count)
+	}
+	capture("settings")
+	click("模式说明: 聊天模式")
+	if !view.HasText("模式说明 · 聊天模式") {
+		t.Fatalf("chat explanation did not open: %v", view.Texts())
+	}
+	capture("guide")
+	click("关闭")
+	click("如何使用: 聊天模式")
+	if !view.HasText("如何使用 · 聊天模式") {
+		t.Fatalf("chat usage examples did not open: %v", view.Texts())
+	}
+	click("关闭")
+	click("查看配置: 聊天模式")
+	await("official chat configuration", func() bool {
+		state := a.settings.presetDetails["chat"]
+		return state != nil && state.loaded
+	})
+	if content := a.settings.presetDetails["chat"].document.Content; !strings.Contains(content, "web_search") || !strings.Contains(content, "web_fetch") || strings.Contains(content, "tool-bash") {
+		t.Fatalf("unexpected installed chat composition: %s", content)
+	}
+	capture("config")
 }
 
 // TestAgentPresetCardClickRequestsSelectedDefaultMutation pins the card's
@@ -123,7 +317,7 @@ func mutateOp(t *testing.T, request adminRequest, wantValue string) any {
 	if request.service != "settings" || request.method != "mutate" {
 		t.Fatalf("call = %s/%s, want settings/mutate", request.service, request.method)
 	}
-	if len(request.args) != 3 {
+	if len(request.args) != 2 && (len(request.args) != 3 || request.args[2] == nil) {
 		t.Fatalf("mutate args = %#v", request.args)
 	}
 	if ns, _ := request.args[0].(string); ns != settingsAgentPresetNS {
@@ -132,6 +326,9 @@ func mutateOp(t *testing.T, request adminRequest, wantValue string) any {
 	ops, ok := request.args[1].([]settingsPathOp)
 	if !ok || len(ops) != 1 || strings.Join(ops[0].Path, ".") != "selectedDefault" || ops[0].Value != wantValue {
 		t.Fatalf("mutate ops = %#v, want selectedDefault=%s", request.args[1], wantValue)
+	}
+	if len(request.args) == 2 {
+		return nil
 	}
 	return request.args[2]
 }
@@ -233,7 +430,7 @@ func realSettingsDesktop(t *testing.T) (*desktop, *dsh.Client, func()) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	state := t.TempDir()
-	cfg := dsh.Config{RuntimeRoot: root, StateDir: state, ManagementStateDir: state, WorkingDirectory: t.TempDir(), Administration: true}
+	cfg := dsh.Config{NodePath: os.Getenv("DSH_MYGO_TEST_NODE"), RuntimeRoot: root, StateDir: state, ManagementStateDir: state, WorkingDirectory: t.TempDir(), Administration: true}
 	client, err := dsh.New(ctx, cfg)
 	if err != nil {
 		cancel()
@@ -321,10 +518,10 @@ func TestInstalledRuntimeAgentPresetRegistryWrite(t *testing.T) {
 		t.Fatal("card click during the document reload did not request settings.mutate")
 	}
 	request = a.admin.queue[len(a.admin.queue)-1]
-	if request.args[2] != nil {
-		t.Fatalf("revision fence during the reload = %#v, want none", request.args[2])
+	if len(request.args) != 2 {
+		t.Fatalf("expected no revision during the reload, got %#v", request.args)
 	}
-	t.Logf("unfenced mutate args: ns=%#v ops=%#v revision=%#v", request.args[0], request.args[1], request.args[2])
+	t.Logf("unfenced mutate args: ns=%#v ops=%#v", request.args[0], request.args[1])
 	drainAdmin(t, a, client)
 	if a.settings.error != "" {
 		t.Fatalf("unfenced real mutation failed: %s", a.settings.error)

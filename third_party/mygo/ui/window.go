@@ -20,7 +20,16 @@ import (
 // Content is a user interface for a window, the value of
 // mygo.WindowOptions.Content. Create it with View.
 type Content struct {
-	view func(*context)
+	view     func(*context)
+	deferGPU bool
+}
+
+// DeferGPU lets a Windows window paint in memory while its first Direct3D
+// device is being created. Composited and thread-bound surfaces keep their
+// normal initialization path.
+func (v *Content) DeferGPU() *Content {
+	v.deferGPU = true
+	return v
 }
 
 // View returns the content of a window whose user interface view builds,
@@ -78,7 +87,7 @@ func FontFamilies() []FontFamily {
 
 // AttachContent connects the content to a window; package mygo calls it.
 func (v *Content) AttachContent(conn *surface.Conn) {
-	h := &windowHost{conn: conn}
+	h := &windowHost{conn: conn, deferGPU: v.deferGPU}
 	rt := newRuntime(v.view, h)
 	h.rt = rt
 	conn.Event = h.event
@@ -128,14 +137,17 @@ type windowHost struct {
 	// its place, and gpuSince when the renderer was made. After a failure,
 	// retryAt is when a frame makes another, and backoff how long the next
 	// failure waits.
-	gpuTried bool
-	onGPU    bool
-	degraded bool
-	gpuSince time.Time
-	retryAt  time.Time
-	backoff  time.Duration
-	soft     raster.Renderer
-	last     *scene.Scene
+	gpuTried   bool
+	deferGPU   bool
+	gpuEpoch   uint64
+	gpuPending bool
+	onGPU      bool
+	degraded   bool
+	gpuSince   time.Time
+	retryAt    time.Time
+	backoff    time.Duration
+	soft       raster.Renderer
+	last       *scene.Scene
 	// lastFrame is when the last frame was presented.
 	lastFrame time.Time
 	// framing tells that the surface asked for the frame being drawn, and
@@ -323,6 +335,8 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
 		return false // the window closed: it draws nothing more
 	}
 	if ev.Kind == platform.SurfaceRenew {
+		h.gpuEpoch++
+		h.gpuPending = false
 		// The next frame makes the renderer again, for the surface's new
 		// native objects.
 		if h.gpu != nil {
@@ -335,6 +349,10 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
 	}
 	if ev.Kind >= platform.SurfaceLowMemory && ev.Kind <= platform.SurfaceStackPopped {
 		if ev.Kind == platform.SurfaceLowMemory {
+			h.gpuEpoch++
+			if h.gpuPending {
+				h.gpuTried, h.gpuPending = false, false
+			}
 			// What the next frame makes again: the renderer's textures, its
 			// atlases and pipelines among them.
 			if h.gpu != nil {
@@ -659,7 +677,40 @@ func (h *windowHost) makeGPU() {
 	if os.Getenv("MYGO_GPU") == "0" || n == (platform.SurfaceNative{}) {
 		return
 	}
+	if h.deferGPU && !retry && n.HWND != 0 && !n.Composed && h.conn.Post != nil {
+		// Capture immutable native handles. Do not touch the view, the
+		// immediate context, or the swap chain from the device worker.
+		post, create, epoch := h.conn.Post, newGPU, h.gpuEpoch
+		h.gpuPending = true
+		go func() {
+			r, err := create(n)
+			post(func() {
+				if epoch == h.gpuEpoch {
+					h.gpuPending = false
+				}
+				if h.detached || epoch != h.gpuEpoch || h.conn.Surface.Native() != n {
+					if err == nil && r != nil {
+						r.Release()
+					}
+					return
+				}
+				if warm, ok := r.(interface{ DeferFirstPresent() }); err == nil && ok {
+					warm.DeferFirstPresent()
+				}
+				h.installGPU(r, err, false)
+				if h.gpu != nil {
+					h.soft.Release()
+					h.requestFrame()
+				}
+			})
+		}()
+		return
+	}
 	r, err := newGPU(n)
+	h.installGPU(r, err, retry)
+}
+
+func (h *windowHost) installGPU(r gpuRenderer, err error, retry bool) {
 	switch {
 	case err != nil:
 		log.Printf("mygo: drawing without the GPU: %v", err)

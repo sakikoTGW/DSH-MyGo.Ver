@@ -39,6 +39,7 @@ const env = {
   DEEPSEEK_API_KEY: 'mygo-fixture-not-a-real-key',
 }
 for (const dir of [dist, state, project, env.TEMP, env.HOME, env.APPDATA, env.LOCALAPPDATA]) mkdirSync(dir, { recursive: true })
+writeFileSync(path.join(state, 'client-preferences.json'), JSON.stringify({ locale: 'zh-CN', theme: 'dark', developerTools: true }) + '\n')
 seedProfile(env.HOME)
 writeFileSync(path.join(project, 'README.md'), '# 发布检查\n\n核对 release-note.md 的状态与实际文件改动。\n')
 writeFileSync(note, '# 发布记录\n\n版本状态：草稿\n- 等待核对\n')
@@ -125,6 +126,23 @@ function reveal(predicate, description, direction = 0) {
   throw new Error(`Window did not show ${description}`)
 }
 
+function revealList(listLabel, predicate, description, direction) {
+  for (let scroll = 0; scroll <= 12; scroll++) {
+    const tree = nodes()
+    const list = tree.find(node => node.role === 'list' && node.label === listLabel)
+    const node = list && tree.find(node => {
+      if (!predicate(node)) return false
+      if (node.bounds.height <= 0) return false
+      const center = node.bounds.y + node.bounds.height / 2
+      return center >= list.bounds.y && center <= list.bounds.y + list.bounds.height
+    })
+    if (node) return node
+    if (!list || scroll === 12) break
+    drive('wheel', `id=${list.id}`, '0', String(direction * 200), '--precise', '--settle', '--timeout', '3s')
+  }
+  throw new Error(`Window did not show ${description}`)
+}
+
 function screenshot(name) {
   const file = path.join(dist, `Go官方前端-${name}.png`)
   console.log(drive('screenshot', file).trim())
@@ -147,9 +165,13 @@ try {
   await eventually(() => runDriver(['open', '--socket', socket], 3_000).status === 0, 'native automation socket', desktop)
   attached = true
   await eventually(() => drive('windows').includes('[content] "DSH-MyGo"'), 'native DSH-MyGo content window', desktop)
+  const contentWindow = drive('windows').split('\n').find(line => line.includes('[content] "DSH-MyGo"'))
+  if (!contentWindow) throw new Error('native DSH-MyGo content window disappeared')
+  drive('window', contentWindow.trim().split(/\s+/)[0])
   drive('screenshot', path.join(testRoot, 'startup.png'))
   waitText('探索未至之境', '47s')
   waitText('消息')
+  await eventually(() => nodes().some(node => node.role === 'button' && /^选择模型，当前 DeepSeek-V4\.1-Flash/.test(node.label ?? '')), 'the model catalog provider becoming ready', desktop, 30_000)
   key('Ctrl+L')
   type('官方前端复刻验收。请读取项目说明和已有发布记录，更新文件并记录任务进度。')
   key('Ctrl+Enter')
@@ -162,7 +184,11 @@ try {
     return tree.some(node => textOf(node).includes('发布记录已更新'))
   }, 'model response after DSH executes the tools', desktop, 45_000)
   waitText('DSH 已连接')
- await eventually(()=>nodes().some(node=>/1 轮 · 5 步 · .*325 token · 缓存命中 0%/.test(node.label??'')), 'the official SDK footer showing one turn, five steps and 325 tokens',desktop)
+  await eventually(() => {
+    const tree = nodes()
+    return tree.some(node => /^1 轮 5 步 · /.test(node.label ?? '')) &&
+      tree.some(node => node.label === '325 tok · 缓存命中 0%')
+  }, 'the official SDK footer showing one turn, five steps and 325 tokens', desktop)
   assert.equal(readFileSync(note, 'utf8'), '# 发布记录\n\n版本状态：可发布\n- 核对会话输出\n- 保留真实文件差异\n')
 
   const taskControl = action('任务')
@@ -188,12 +214,16 @@ try {
   screenshot('会话')
   press(reveal(taskControl, 'task dock'))
 
-  const processGroup = node => node.actions?.includes('press') && /已读取文件.*已修改文件/.test(node.label)
+  const completedTurn = node => node.actions?.includes('press') && node.label?.startsWith('已完成')
+  press(reveal(completedTurn, 'completed turn fold', -1))
+  assert.ok(!nodes().some(node => node.actions?.includes('press') && /^read\s*·/.test(node.label ?? '')),
+    'the process group must start collapsed')
+  const processGroup = node => node.actions?.includes('press') && /已读取文件.*已写入文件.*更新了计划/.test(node.label)
   press(reveal(processGroup, 'collapsed process group for reads and write', -1))
   reveal(node => node.actions?.includes('press') && /^read\s*·.*README\.md$/.test(node.label), 'README read inside the process group', -1)
   press(reveal(node => node.actions?.includes('press') && /^write\s*·.*release-note\.md$/.test(node.label), 'write call inside the process group', -1))
   waitText('Updated file')
-  press(reveal(node => node.actions?.includes('press') && /查看改动.*release-note\.md$/.test(node.label), 'write diff disclosure', -1))
+  press(reveal(node => node.actions?.includes('press') && /查看改动.*release-note\.md$/.test(node.label), 'write diff disclosure', 1))
   waitText('内容预览')
   await eventually(() => {
     const tree = nodes()
@@ -204,21 +234,16 @@ try {
   key('Escape')
   drive('wait', '--text', '内容预览', '--gone', '--timeout', '5s')
 
-  key('Ctrl+K')
-  waitText('查找命令')
-  waitText('显示轨迹')
-  screenshot('命令')
-  type('显示轨迹')
-  key('Enter')
-  const thought = '只改发布记录，保持项目说明原样。'
-  press(reveal(action('思考'), 'reasoning disclosure in trajectory', -1))
-  waitText(thought)
-  reveal(node => node.actions?.includes('press') && /^write\s*·.*release-note\.md$/.test(node.label), 'standalone trajectory tool row', 1)
+  press(reveal(action('轨迹'), 'trajectory tab'))
+  waitText('轨迹事件')
+  revealList('轨迹事件', node => node.actions?.includes('press') && textOf(node).includes('先核对项目说明和原始发布记录。'), 'trajectory reasoning row', -1)
+  revealList('轨迹事件', node => node.actions?.includes('press') && /^工具\s*·\s*write\s*·/.test(textOf(node)) && textOf(node).endsWith('release-note.md'), 'trajectory write row', 1)
   screenshot('轨迹')
-  console.log(`PASS native rich output, Markdown image/table/code, recorded file diff, tasks, trajectory and command palette (${testRoot})`)
+  console.log(`PASS native rich output, Markdown image/table/code, recorded file diff, tasks and trajectory (${testRoot})`)
 } catch (error) {
   if (attached && desktop.exitCode === null) {
     try {
+      drive('screenshot', path.join(testRoot, 'failure.png'))
       const snapshotFile = path.join(testRoot, 'failure.snapshot.txt')
       writeFileSync(snapshotFile, drive('snapshot', '--full'))
       console.error(`Window snapshot: ${snapshotFile}`)

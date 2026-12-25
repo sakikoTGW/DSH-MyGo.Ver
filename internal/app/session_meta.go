@@ -11,6 +11,7 @@ import (
 // Those whole-log projections, not the displayed transcript or current page,
 // are the source of cumulative readings. Missing capabilities stay absent.
 type sessionMeta struct {
+	turnRevision     uint64
 	Activity         *sessionActivity
 	Usage            *sessionUsage
 	Context          *sessionContext
@@ -21,7 +22,8 @@ type sessionMeta struct {
 	Origin           string
 	ParentSession    string
 	Subagents        []sessionSubagent // direct children; nil if no catalog was served
-	Team             *sessionTeam      // nil if no Agent Teams roster was served
+	SubagentTiming   *sessionSubagentTiming
+	Team             *sessionTeam // nil if no Agent Teams roster was served
 	// Inbox is the `inbox` projection's pending queue: the official QueueDock
 	// reads next-turn rows, edit/remove/steer go through session/updateQueue.
 	Inbox *sessionInbox
@@ -87,11 +89,17 @@ type sessionMeta struct {
 	toolTurns    map[string]int
 	messageSteps map[int64]int
 	toolSteps    map[string]int
+	// turnStartSeqs and turnEndSeqs locate a Turn in durable event order.
+	// A context injection between its start and end belongs to that Turn.
+	turnStartSeqs map[int]int64
+	turnEndSeqs   map[int]int64
 	// turnStarts and turnEnds keep the turn/start and turn/end envelope times in
 	// milliseconds. The process header's "用时" is turn end - start
 	// (ui-chat/src/client/chat/TurnProcessNodeView.tsx:22-25).
 	turnStarts map[int]int64
 	turnEnds   map[int]int64
+	// Fork cuts are event positions. turnEnds holds wall-clock times only.
+	turnForks map[int]turnForkEvents
 	// turnStopped and turnFailed keep the turn/end reason: stopped is
 	// aborted/interrupted, failed is error (TurnProcessNodeView.tsx:20-30).
 	// turnMaxTokens records the output-token ceiling outcome, which owns the
@@ -252,9 +260,22 @@ type turnTokenUsage struct {
 }
 
 type sessionSubagent struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
-	Mode  string `json:"mode"`
+	ID        string `json:"id"`
+	Label     string `json:"label"`
+	Name      string `json:"name"`
+	Mode      string `json:"mode"`
+	CreatedAt int64  `json:"createdAt"`
+}
+
+type sessionSubagentTiming struct {
+	SettledMs         int64                      `json:"settledMs"`
+	Active            *sessionSubagentActiveTurn `json:"active"`
+	LastTurnCompleted bool                       `json:"lastTurnCompleted"`
+}
+
+type sessionSubagentActiveTurn struct {
+	Since   int64 `json:"since"`
+	Through int64 `json:"through"`
 }
 
 type sessionTeam struct {
@@ -279,6 +300,38 @@ type sessionTeamMember struct {
 	Error string `json:"error"`
 }
 
+// TurnTailNodeView uses the last visible event to decide eligibility, and the
+// turn/end event for the actual cut. Older pages can arrive after the end.
+type turnForkEvents struct {
+	lastContent int64
+	end         int64
+}
+
+func (m *sessionMeta) recordForkEvent(turn int, seq *int64, end bool) {
+	if seq == nil || *seq < 0 || turn <= 0 {
+		return
+	}
+	if m.turnForks == nil {
+		m.turnForks = make(map[int]turnForkEvents)
+	}
+	f := m.turnForks[turn]
+	if end {
+		f.end = *seq
+	} else {
+		f.lastContent = max(f.lastContent, *seq)
+	}
+	m.turnForks[turn] = f
+}
+
+func (m *sessionMeta) replyForkBoundary(turn int, message transcriptMessage) (int64, bool) {
+	f := m.turnForks[turn]
+	seq := messageBoundarySeq(message.ID)
+	if seq <= 0 || f.end <= seq || f.lastContent != seq || m.messageTurns[seq] != turn || m.turnFailed[turn] || message.Live {
+		return 0, false
+	}
+	return f.end, true
+}
+
 // recordStreamEvent folds the durable facts the message stream renders beyond
 // the transcript rows themselves: Turn boundaries, Turn identity of messages
 // and tool calls, and Turn token accounting. It consumes only event types that
@@ -288,9 +341,9 @@ type sessionTeamMember struct {
 // Official sources: SessionEventMap (packages/core/session/src/types.ts:300-400),
 // TurnProcessNodeView.tsx:20-25 (reason and elapsed time), and
 // token-meter/src/turn-usage.ts:178-274 (per-Turn usage folding).
-func (m *sessionMeta) recordStreamEvent(eventType string, seq *int64, timestamp int64, data json.RawMessage) {
+func (m *sessionMeta) recordStreamEvent(eventType string, seq *int64, timestamp int64, data, surfaceOp json.RawMessage) {
 	switch eventType {
-	case "turn/start", "turn/end", "assistant/message", "assistant/attempt", "tool/call", "tool/result", "deliverables/presented":
+	case "turn/start", "turn/end", "assistant/message", "assistant/attempt", "tool/call", "tool/result", "llm/retry", "deliverables/presented":
 	default:
 		return
 	}
@@ -303,6 +356,7 @@ func (m *sessionMeta) recordStreamEvent(eventType string, seq *int64, timestamp 
 		}
 		m.seenEvents[*seq] = struct{}{}
 	}
+	m.turnRevision++
 	switch eventType {
 	case "turn/start":
 		var event struct {
@@ -310,6 +364,12 @@ func (m *sessionMeta) recordStreamEvent(eventType string, seq *int64, timestamp 
 		}
 		if json.Unmarshal(data, &event) != nil || event.Turn <= 0 {
 			return
+		}
+		if seq != nil && *seq >= 0 {
+			if m.turnStartSeqs == nil {
+				m.turnStartSeqs = make(map[int]int64)
+			}
+			m.turnStartSeqs[event.Turn] = *seq
 		}
 		if m.turnStarts == nil {
 			m.turnStarts = make(map[int]int64)
@@ -328,6 +388,13 @@ func (m *sessionMeta) recordStreamEvent(eventType string, seq *int64, timestamp 
 		}
 		if json.Unmarshal(data, &event) != nil || event.Turn <= 0 {
 			return
+		}
+		m.recordForkEvent(event.Turn, seq, true)
+		if seq != nil && *seq >= 0 {
+			if m.turnEndSeqs == nil {
+				m.turnEndSeqs = make(map[int]int64)
+			}
+			m.turnEndSeqs[event.Turn] = *seq
 		}
 		if m.turnEnds == nil {
 			m.turnEnds = make(map[int]int64)
@@ -364,6 +431,7 @@ func (m *sessionMeta) recordStreamEvent(eventType string, seq *int64, timestamp 
 			return
 		}
 		if seq != nil {
+			m.recordForkEvent(event.Turn, seq, false)
 			if m.messageTurns == nil {
 				m.messageTurns = make(map[int64]int)
 			}
@@ -414,6 +482,7 @@ func (m *sessionMeta) recordStreamEvent(eventType string, seq *int64, timestamp 
 		if json.Unmarshal(data, &event) != nil || event.CallID == "" || event.Turn <= 0 {
 			return
 		}
+		m.recordForkEvent(event.Turn, seq, false)
 		if m.toolTurns == nil {
 			m.toolTurns = make(map[string]int)
 		}
@@ -437,6 +506,9 @@ func (m *sessionMeta) recordStreamEvent(eventType string, seq *int64, timestamp 
 		if json.Unmarshal(data, &event) != nil || event.Turn <= 0 {
 			return
 		}
+		if (sessionEvent{SurfaceOp: surfaceOp}).appendsSurface() {
+			m.recordForkEvent(event.Turn, seq, false)
+		}
 		callID := event.Message.Source.CallID
 		if callID == "" {
 			callID = event.Message.ToolCallID
@@ -448,6 +520,11 @@ func (m *sessionMeta) recordStreamEvent(eventType string, seq *int64, timestamp 
 			m.toolTurns = make(map[string]int)
 		}
 		m.toolTurns[callID] = event.Turn
+	case "llm/retry":
+		var event struct{ Turn int }
+		if json.Unmarshal(data, &event) == nil {
+			m.recordForkEvent(event.Turn, seq, false)
+		}
 	case "deliverables/presented":
 		m.recordPresentedEvent(data)
 	}
@@ -638,6 +715,11 @@ func (m *sessionMeta) turnOfMessage(message transcriptMessage) (int, bool) {
 			return turn, true
 		}
 	}
+	if message.Context != nil {
+		if seq, err := strconv.ParseInt(strings.TrimPrefix(message.ID, "context:"), 10, 64); err == nil {
+			return m.turnContainingSeq(seq)
+		}
+	}
 	id := message.ID
 	for i := 0; i < len(id); i++ {
 		if id[i] == ':' {
@@ -649,8 +731,27 @@ func (m *sessionMeta) turnOfMessage(message transcriptMessage) (int, bool) {
 	if err != nil {
 		return 0, false
 	}
-	turn, ok := m.messageTurns[seq]
-	return turn, ok
+	if turn, ok := m.messageTurns[seq]; ok {
+		return turn, true
+	}
+	return 0, false
+}
+
+// turnContainingSeq finds the durable Turn whose start and end bracket seq.
+// The largest matching start wins if a partially loaded log lacks an end.
+func (m *sessionMeta) turnContainingSeq(seq int64) (int, bool) {
+	bestTurn := 0
+	bestStart := int64(-1)
+	for turn, start := range m.turnStartSeqs {
+		if start >= seq || start < bestStart {
+			continue
+		}
+		if end, closed := m.turnEndSeqs[turn]; closed && seq >= end {
+			continue
+		}
+		bestTurn, bestStart = turn, start
+	}
+	return bestTurn, bestTurn > 0
 }
 
 // stepOfMessage resolves one transcript row's Step from the assistant/message
@@ -676,15 +777,32 @@ func (m *sessionMeta) stepOfMessage(message transcriptMessage) int {
 	return m.messageSteps[seq]
 }
 
+// recordHistoryEvent restores durable facts shared by reconnect snapshots and
+// older pages. Only the live session feed may replace current projections.
+func (m *sessionMeta) recordHistoryEvent(raw json.RawMessage) {
+	var event struct {
+		SurfaceOp json.RawMessage `json:"surfaceOp"`
+		Type      string          `json:"type"`
+		Seq       *int64          `json:"seq"`
+		Time      int64           `json:"time"`
+		Data      json.RawMessage `json:"data"`
+	}
+	if json.Unmarshal(raw, &event) == nil {
+		m.recordMessageTime(event.Type, event.Seq, event.Time)
+		m.recordStreamEvent(event.Type, event.Seq, event.Time, event.Data, event.SurfaceOp)
+	}
+}
+
 func (m *sessionMeta) apply(raw json.RawMessage) {
 	var frame struct {
-		Type   string          `json:"type"`
-		Seq    *int64          `json:"seq"`
-		Time   int64           `json:"time"`
-		Key    string          `json:"key"`
-		Value  json.RawMessage `json:"value"`
-		Data   json.RawMessage `json:"data"`
-		Header *struct {
+		SurfaceOp json.RawMessage `json:"surfaceOp"`
+		Type      string          `json:"type"`
+		Seq       *int64          `json:"seq"`
+		Time      int64           `json:"time"`
+		Key       string          `json:"key"`
+		Value     json.RawMessage `json:"value"`
+		Data      json.RawMessage `json:"data"`
+		Header    *struct {
 			Origin        string  `json:"origin"`
 			ParentSession string  `json:"parentSession"`
 			AgentPreset   *string `json:"agentPreset"`
@@ -701,24 +819,17 @@ func (m *sessionMeta) apply(raw json.RawMessage) {
 		return
 	}
 	m.recordMessageTime(frame.Type, frame.Seq, frame.Time)
-	m.recordStreamEvent(frame.Type, frame.Seq, frame.Time, frame.Data)
+	m.recordStreamEvent(frame.Type, frame.Seq, frame.Time, frame.Data, frame.SurfaceOp)
 	// A reconnect snapshot carries the durable records the transcript replays,
 	// so their message clocks must come from the same frame.
 	if frame.Type == "snapshot" {
 		for _, record := range frame.Records {
-			var event struct {
-				Type string          `json:"type"`
-				Seq  *int64          `json:"seq"`
-				Time int64           `json:"time"`
-				Data json.RawMessage `json:"data"`
-			}
-			if json.Unmarshal(record.Event, &event) == nil {
-				m.recordMessageTime(event.Type, event.Seq, event.Time)
-				m.recordStreamEvent(event.Type, event.Seq, event.Time, event.Data)
-			}
+			m.recordHistoryEvent(record.Event)
 		}
 	}
 	switch frame.Type {
+	case "user/message":
+		m.retireDeliveredQueueItem(frame.Data)
 	case "snapshot", "projection-baseline":
 		if frame.Type == "snapshot" && frame.Header != nil {
 			m.Origin = frame.Header.Origin
@@ -816,6 +927,8 @@ func (m *sessionMeta) setProjection(key string, raw json.RawMessage) bool {
 		m.PermissionPreset = value.CurrentValue
 	case "subagentCatalog":
 		return decodeMetaField(raw, &m.Subagents)
+	case "subagentTiming":
+		return decodeMetaField(raw, &m.SubagentTiming)
 	case "agentTeam":
 		return decodeMetaField(raw, &m.Team)
 	case "inbox":

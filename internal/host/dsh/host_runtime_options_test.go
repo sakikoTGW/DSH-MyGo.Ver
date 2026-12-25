@@ -74,6 +74,39 @@ func writeHostRuntimeFixture(t *testing.T, path string, content []byte) {
 	}
 }
 
+func TestPrepareBridgeKeepsIdenticalSourcesAndRepairsEdits(t *testing.T) {
+	state := t.TempDir()
+	path := filepath.Join(state, "adapter", "bridge.mjs")
+	cfg := Config{StateDir: state, AgentsDir: filepath.Join(state, "agents"), BridgePath: path}
+	prepare := func() {
+		t.Helper()
+		if err := prepareBridge(cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prepare()
+	stamp := time.Unix(1600000000, 0)
+	if err := os.Chtimes(path, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	prepare()
+	if info, err := os.Stat(path); err != nil || !info.ModTime().Equal(stamp) {
+		t.Fatalf("unchanged adapter was rewritten: %v %v", info, err)
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeHostRuntimeFixture(t, path, []byte(strings.Repeat("x", len(want))))
+	if err := os.Chtimes(path, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	prepare()
+	if got, err := os.ReadFile(path); err != nil || string(got) != string(want) {
+		t.Fatalf("adapter edit was not repaired: %v", err)
+	}
+}
+
 func TestHostRuntimeOptionsManagementState(t *testing.T) {
 	fixtures := map[string]string{"host-config.json": `{"heapMB":2048}`, "host-display.json": `{"palette":"nord"}`}
 	prepare := func(state, management string, admin bool) error {

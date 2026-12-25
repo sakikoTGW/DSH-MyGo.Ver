@@ -77,6 +77,11 @@ function host({ sessions = [], live = [], bundles = [], remoteAccess, sandboxPol
     },
     agents: { get: (id) => agents.get(id) },
     pluginManager: { async listBundles() { return bundles; } },
+    listeners: new Map(),
+    on(event, listener) {
+      this.listeners.set(event, listener);
+      return () => this.listeners.delete(event);
+    },
     get(name) {
       if (name === "remoteAccess") return remoteAccess;
       if (name === "sandboxPolicy") return sandboxPolicy;
@@ -445,4 +450,129 @@ test("describe reports an unreadable catalog instead of an empty result", async 
   root.pluginManager.listBundles = async () => { throw new Error("catalog down"); };
   const recommendations = installNativePluginRecommendations(root, installNativeActionCards(root));
   await assert.rejects(() => recommendations.describe("s", "m1"), /catalog down/);
+});
+
+test("recorded decisions produce status notices with proposal titles and selected fields", async () => {
+  const session = makeSession("s");
+  answer(session, "m1", 1, "Ready." + cardBlock(card({ title: "  First page  " })));
+  answer(session, "m2", 2, "Another." + cardBlock(card({ title: "Second page" })));
+  const root = host({ sessions: [session], live: [session] });
+  // This fixture supplies createUserMessage; it does not run the SDK agent loop or a model request.
+  const cards = installNativeActionCards(root, { userMessage: (message) => message });
+  cards.register({
+    action: "create_personalized_page", verbs: {}, openPhases: [],
+    statusGuidance: ["Prefer the page the card created."], statusFields: ["slot"],
+  });
+  await cards.record("s", { cardId: "m1", action: "create_personalized_page", phase: "placed", data: { slot: "page", private: "omit first" } });
+  await cards.record("s", { cardId: "m2", action: "create_personalized_page", phase: "removed", data: { slot: "sidebar", private: "omit second" } });
+  await cards.record("s", { cardId: "unproposed", action: "create_personalized_page", phase: "failed", data: { slot: "detached", private: "omit orphan" } });
+
+  const listener = root.listeners.get("agent/pre-step");
+  assert.equal(typeof listener, "function", "no agent/pre-step listener was registered");
+  const next = async () => ({ kind: "continue", messages: [] });
+  const result = await listener({ agent: { session } }, next);
+  assert.equal(result.messages.length, 1, "the decisions were not reported");
+  const notice = result.messages[0];
+  assert.equal(notice.source.kind, "action-cards");
+  assert.equal(notice.source.through, session.events.at(-1).seq, "the notice must acknowledge the latest decision's seq");
+  const updates = JSON.parse(notice.content[0].text.split("\n").at(-1));
+  assert.deepEqual(updates, [
+    { action: "create_personalized_page", title: "First page", phase: "placed", data: { slot: "page" } },
+    { action: "create_personalized_page", title: "Second page", phase: "removed", data: { slot: "sidebar" } },
+    { action: "create_personalized_page", phase: "failed", data: { slot: "detached" } },
+  ], "receipts use proposal titles and the kind's statusFields; no proposal means no title");
+  assert.match(notice.content[0].text, /Prefer the page the card created\./);
+
+  const unlogged = await listener({ agent: { session } }, next);
+  assert.deepEqual(unlogged.messages, result.messages, "building a notice without logging it must leave every decision pending");
+
+  // The real agent loop logs the notice; only this durable through value acknowledges it.
+  session.append("user/message", {
+    id: "notice-1", role: "user", source: notice.source, content: notice.content,
+  });
+  const again = await listener({ agent: { session } }, next);
+  assert.equal(again.messages.length, 0, "the notice repeated after its acknowledgement was logged");
+});
+
+test("status notices preserve all data without statusFields and none for an explicit empty list", async () => {
+  const data = { slot: "page", detail: { label: "Created page", count: 2 } };
+  for (const policy of [
+    { label: "explicit empty list", statusFields: [], expected: {} },
+    { label: "omitted statusFields", expected: data },
+  ]) {
+    const session = makeSession("s");
+    answer(session, "m1", 1, "Ready." + cardBlock(card({ title: "Field policy" })));
+    const root = host({ sessions: [session], live: [session] });
+    const cards = installNativeActionCards(root, { userMessage: (message) => message });
+    cards.register({
+      action: "create_personalized_page", verbs: {}, openPhases: [],
+      ...(Object.hasOwn(policy, "statusFields") ? { statusFields: policy.statusFields } : {}),
+    });
+    await cards.record("s", { cardId: "m1", action: "create_personalized_page", phase: "placed", data });
+    const result = await root.listeners.get("agent/pre-step")({ agent: { session } }, async () => ({ kind: "continue", messages: [] }));
+    assert.equal(result.messages.length, 1);
+    assert.deepEqual(JSON.parse(result.messages[0].content[0].text.split("\n").at(-1)), [
+      { action: "create_personalized_page", title: "Field policy", phase: "placed", data: policy.expected },
+    ], policy.label);
+    cards.close();
+  }
+});
+
+test("partial acknowledgements retain newer updates and replay deduplicates logged notices", async () => {
+  const session = makeSession("s");
+  answer(session, "m1", 1, "Ready." + cardBlock(card({ title: "First page" })));
+  answer(session, "m2", 2, "Another." + cardBlock(card({ title: "Second page" })));
+  const root = host({ sessions: [session], live: [session] });
+  const cards = installNativeActionCards(root, { userMessage: (message) => message });
+  cards.register({ action: "create_personalized_page", verbs: {}, openPhases: [], statusFields: ["slot"] });
+  const listener = root.listeners.get("agent/pre-step");
+  const next = async () => ({ kind: "continue", messages: [] });
+
+  await cards.record("s", { cardId: "m1", action: "create_personalized_page", phase: "placed", data: { slot: "page" } });
+  const first = await listener({ agent: { session } }, next);
+  assert.equal(first.messages.length, 1);
+  assert.deepEqual(JSON.parse(first.messages[0].content[0].text.split("\n").at(-1)), [
+    { action: "create_personalized_page", title: "First page", phase: "placed", data: { slot: "page" } },
+  ]);
+
+  await cards.record("s", { cardId: "m2", action: "create_personalized_page", phase: "removed", data: { slot: "sidebar" } });
+  await cards.record("s", { cardId: "m1", action: "create_personalized_page", phase: "renamed", data: { slot: "updated" } });
+  session.append("user/message", { id: "notice-1", role: "user", source: first.messages[0].source, content: first.messages[0].content });
+  const second = await listener({ agent: { session } }, next);
+  assert.equal(second.messages.length, 1, "an older acknowledgement cleared a newer decision");
+  assert.ok(second.messages[0].source.through > first.messages[0].source.through);
+  const expected = [
+    { action: "create_personalized_page", title: "First page", phase: "renamed", data: { slot: "updated" } },
+    { action: "create_personalized_page", title: "Second page", phase: "removed", data: { slot: "sidebar" } },
+  ];
+  assert.deepEqual(JSON.parse(second.messages[0].content[0].text.split("\n").at(-1)), expected,
+    "a partial ACK must preserve the new card and the same card's latest phase/data");
+  cards.close();
+
+  const replayed = makeSession("s");
+  replayed.events.push(...structuredClone(session.events));
+  const replayRoot = host({ sessions: [replayed], live: [replayed] });
+  const replayCards = installNativeActionCards(replayRoot, { userMessage: (message) => message });
+  const replayListener = replayRoot.listeners.get("agent/pre-step");
+  const pending = await replayListener({ agent: { session: replayed } }, next);
+  assert.deepEqual(pending.messages, second.messages, "service reconstruction must recover unacknowledged updates from the log");
+  replayed.append("user/message", { id: "notice-2", role: "user", source: pending.messages[0].source, content: pending.messages[0].content });
+  replayCards.close();
+
+  const acknowledgedRoot = host({ sessions: [replayed], live: [replayed] });
+  installNativeActionCards(acknowledgedRoot, { userMessage: (message) => message });
+  const acknowledged = await acknowledgedRoot.listeners.get("agent/pre-step")({ agent: { session: replayed } }, next);
+  assert.equal(acknowledged.messages.length, 0, "rebuilding the service replayed decisions whose notice was already logged");
+});
+
+test("a rejected pre-step carries no status notice", async () => {
+  const session = makeSession("s");
+  answer(session, "m1", 1, "Ready." + cardBlock(card()));
+  const root = host({ sessions: [session], live: [session] });
+  const cards = installNativeActionCards(root, { userMessage: (message) => message });
+  cards.register({ action: "create_personalized_page", verbs: {}, openPhases: [] });
+  await cards.record("s", { cardId: "m1", action: "create_personalized_page", phase: "dismissed" });
+  const listener = root.listeners.get("agent/pre-step");
+  const rejected = await listener({ agent: { session } }, async () => ({ kind: "reject" }));
+  assert.deepEqual(rejected, { kind: "reject" });
 });

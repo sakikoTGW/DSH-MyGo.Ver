@@ -7,7 +7,7 @@ import (
 )
 
 // A floating pane has one tab. Replace its record as one surface update, keeping the pane id and rectangle.
-func (s *nativeSidebarRightService) replaceFloatingTab(state *rightbarPanelState, pane dockkit.PaneNode, previous, next *rightbarTabRecord) error {
+func (a *desktop) replaceFloatingRightbarTab(state *rightbarPanelState, pane dockkit.PaneNode, previous, next *rightbarTabRecord) error {
 	if pane.Host != dockkit.HostFloat || len(pane.Tabs) != 1 || string(pane.Tabs[0]) != previous.id {
 		return errors.New("sidebarRight: invalid floating replacement")
 	}
@@ -31,7 +31,7 @@ func (s *nativeSidebarRightService) replaceFloatingTab(state *rightbarPanelState
 	if err != nil {
 		return err
 	}
-	if !s.desktop.removeRightbarRecord(state, previous.id) {
+	if !a.removeRightbarRecord(state, previous.id) {
 		return errors.New("sidebarRight: tab replacement canceled")
 	}
 	state.dock = restored

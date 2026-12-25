@@ -3,7 +3,10 @@ package app
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"image/png"
+	"slices"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 )
@@ -94,21 +97,81 @@ func (a *desktop) installTray() {
 	shellWindow.mu.Lock()
 	shellWindow.tray = tray
 	shellWindow.mu.Unlock()
-	mygo.App.OnLocaleChanged(func(string) {
+	// MyGo's Windows backend fires RightClicked before opening the native
+	// menu. Snapshot the current player here, even while both windows hide.
+	refreshMenu := func() {
 		if !shellWindow.quitting() {
 			tray.SetMenu(a.trayMenu())
 		}
-	})
+	}
+	tray.OnRightClick(refreshMenu)
+	mygo.App.OnLocaleChanged(func(string) { refreshMenu() })
 }
 
-// trayMenu is the tray's context menu: 打开 <product>, a separator, 退出 <product>
-// (tray.ts:35-39 with messages.openApplication/quitApplication, locale.ts:239-240).
+// The shelf remains available while the conversation window is hidden.
 func (a *desktop) trayMenu() *mygo.Menu {
-	return mygo.NewMenu([]*mygo.MenuItem{
-		{Label: nativeDesktopText(a.nativeLocale(), "openApplication"), Click: func(*mygo.MenuItem, *mygo.Window) { a.activate() }},
+	locale := a.nativeLocale()
+	items := []*mygo.MenuItem{
+		{Label: nativeDesktopText(locale, "openApplication"), Click: func(*mygo.MenuItem, *mygo.Window) { a.activate() }},
+	}
+	if mygoExtras && a.window != nil {
+		// Opening the context menu alone must not load a shelf or discover
+		// local music accounts. Only the launch actions create a missing shelf.
+		items = append(items,
+			&mygo.MenuItem{Label: "Pocket", Click: func(*mygo.MenuItem, *mygo.Window) { a.localShelf().launchPocket() }},
+			mygo.Separator(),
+			&mygo.MenuItem{
+				Label: localizedTextForLanguage(locale, "打开随身听", "Open music player"),
+				Click: func(*mygo.MenuItem, *mygo.Window) { a.localShelf().openPocketMusicFromTray() },
+			})
+		if s := a.shelf; s != nil && !s.closed {
+			items = append(items, s.musicTrayItems()...)
+		}
+	}
+	return mygo.NewMenu(append(items,
 		mygo.Separator(),
 		// The tray's quit runs the same confirmation as every other quit entry
 		// (tray.ts:14, README.zh.md:80).
-		{Label: nativeDesktopText(a.nativeLocale(), "quitApplication"), Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }},
-	})
+		&mygo.MenuItem{Label: nativeDesktopText(locale, "quitApplication"), Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }},
+	))
+}
+
+func (s *shelfController) musicTrayItems() []*mygo.MenuItem {
+	p := &s.pocket
+	if !p.keepMusic() {
+		return nil
+	}
+	title := p.current.Title
+	if title == "" && p.loading {
+		title = s.tr("正在加载…", "Loading…")
+	}
+	// Keep a long title from pushing the native menu off screen. Subtitle
+	// displays literal ampersands instead of treating them as accelerators.
+	if utf8.RuneCountInString(title) > 32 {
+		title = fmt.Sprintf("%.31s…", title)
+	}
+	ready := !p.switching && (!p.loading || p.path != "")
+	canStep := ready && slices.ContainsFunc(p.tracks, pocketTrack.playable)
+	canBack := canStep
+	if canStep && p.mode == pocketShuffle {
+		_, canBack = p.previous(nil)
+	}
+	playing := p.playing
+	transport := s.tr("继续播放", "Resume")
+	if playing {
+		transport = s.tr("暂停", "Pause")
+	}
+	return []*mygo.MenuItem{
+		{Label: s.tr("Pocket 音乐", "Pocket Music"), Subtitle: title, Disabled: true},
+		{Label: s.tr("上一首", "Previous track"), Disabled: !canBack, Click: func(*mygo.MenuItem, *mygo.Window) { s.stepMusic(-1, false) }},
+		{Label: transport, Disabled: !ready, Click: func(*mygo.MenuItem, *mygo.Window) {
+			if p.playing == playing && p.current.ID != "" {
+				s.togglePocketMusic()
+			}
+		}},
+		{Label: s.tr("下一首", "Next track"), Disabled: !canStep, Click: func(*mygo.MenuItem, *mygo.Window) { s.stepMusic(1, false) }},
+		{Label: s.tr("桌面歌词", "Desktop lyrics"), Subtitle: s.lyricModeName(p.desktopLyrics), Type: mygo.MenuItemCheckbox, Checked: p.desktopLyrics != pocketLyricsOff, Disabled: !ready && p.desktopLyrics == pocketLyricsOff,
+			Click: func(*mygo.MenuItem, *mygo.Window) { s.toggleDesktopLyrics() }},
+		{Label: s.tr("停止音乐", "Stop music"), Click: func(*mygo.MenuItem, *mygo.Window) { s.stopPocketMusic() }},
+	}
 }

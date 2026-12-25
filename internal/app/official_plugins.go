@@ -270,6 +270,9 @@ type pluginInstall struct {
 	PendingBuilds                                                 []string
 }
 type pluginState struct {
+	inventoryDeferred                                                                         bool
+	NativeDetail                                                                              string
+	NativeScroll                                                                              ui.ScrollState
 	InventoryQuery, InventoryExpanded, InventoryPreset                                        string
 	InventoryGlobalOpen, InventoryPresetClosed                                                bool
 	Reload                                                                                    bool
@@ -324,6 +327,10 @@ func pluginDecode(raw json.RawMessage, out any) error {
 	return json.Unmarshal(raw, out)
 }
 func (a *desktop) loadPlugins() {
+	a.loadPluginCatalog(a.admin.client.PluginManagerAvailableAtStartup())
+}
+
+func (a *desktop) loadPluginCatalog(managed bool) {
 	p := &a.plugins
 	if p.Loading {
 		p.Reload = true
@@ -352,60 +359,83 @@ func (a *desktop) loadPlugins() {
 		p.Status = "error"
 		finish()
 	}
-	a.pluginCall("pluginInventory", "list", nil, func(raw json.RawMessage, err error) {
-		if revision != p.Revision {
-			return
+	// listPlugins already includes the active inventory rows. Fetch the full
+	// inventory (including agent presets) only for the inventory page, older
+	// bridges and Hosts that decline a manager read.
+	var readInventory func(error)
+	readManager := func() {
+		var bundles []pluginBundle
+		var entries []pluginEntry
+		var firstErr error
+		remaining := 2
+		read := func(method string, dst any) {
+			a.pluginCall("pluginManager", method, nil, func(raw json.RawMessage, err error) {
+				if revision != p.Revision {
+					return
+				}
+				if err == nil {
+					err = pluginDecode(raw, dst)
+				}
+				if firstErr == nil {
+					firstErr = err
+				}
+				remaining--
+				if remaining != 0 {
+					return
+				}
+				if firstErr != nil {
+					if managed {
+						readInventory(firstErr)
+					} else {
+						fail(firstErr)
+					}
+					return
+				}
+				// Publish the two projections together, never a mix of revisions.
+				if managed {
+					p.Inventory = pluginInventory{ManagementAvailable: true, Entries: entries}
+					p.inventoryDeferred = true
+				}
+				p.Bundles, p.Entries = bundles, entries
+				p.Status, p.Error = "ready", ""
+				finish()
+			})
 		}
-		if err != nil {
-			fail(err)
-			return
-		}
-		var inventory pluginInventory
-		if err = pluginDecode(raw, &inventory); err != nil {
-			fail(err)
-			return
-		}
-		p.Inventory = inventory
-		if !inventory.ManagementAvailable {
-			p.Status = "unavailable"
-			p.Bundles = nil
-			p.Entries = inventory.Entries
-			finish()
-			return
-		}
-		a.pluginCall("pluginManager", "listBundles", nil, func(raw json.RawMessage, err error) {
+		read("listBundles", &bundles)
+		read("listPlugins", &entries)
+	}
+	readInventory = func(managerError error) {
+		a.pluginCall("pluginInventory", "list", nil, func(raw json.RawMessage, err error) {
 			if revision != p.Revision {
 				return
+			}
+			var inventory pluginInventory
+			if err == nil {
+				err = pluginDecode(raw, &inventory)
 			}
 			if err != nil {
 				fail(err)
 				return
 			}
-			var bundles []pluginBundle
-			if err = pluginDecode(raw, &bundles); err != nil {
-				fail(err)
+			p.Inventory, p.inventoryDeferred = inventory, false
+			if !inventory.ManagementAvailable {
+				p.Error, p.Status = "", "unavailable"
+				p.Bundles, p.Entries = nil, inventory.Entries
+				finish()
 				return
 			}
-			a.pluginCall("pluginManager", "listPlugins", nil, func(raw json.RawMessage, err error) {
-				if revision != p.Revision {
-					return
-				}
-				if err != nil {
-					fail(err)
-					return
-				}
-				var entries []pluginEntry
-				if err = pluginDecode(raw, &entries); err != nil {
-					fail(err)
-					return
-				}
-				p.Bundles = bundles
-				p.Entries = entries
-				p.Status = "ready"
-				finish()
-			})
+			if managerError != nil {
+				fail(managerError)
+				return
+			}
+			readManager()
 		})
-	})
+	}
+	if managed {
+		readManager()
+	} else {
+		readInventory(nil)
+	}
 }
 func (a *desktop) pluginsChanged(name string, raw json.RawMessage) {
 	p := &a.plugins
@@ -970,6 +1000,7 @@ func (a *desktop) searchPluginMarket(appendPage, refresh bool) {
 // resetPluginsView leaves the selected tab intact when the panel is left.
 func (a *desktop) resetPluginsView() {
 	a.plugins.Detail = ""
+	a.plugins.NativeDetail = ""
 	a.plugins.MarketDetail = ""
 	a.plugins.SettingsPage = ""
 	a.plugins.More = false
@@ -985,20 +1016,34 @@ func (a *desktop) openPluginsList() {
 
 func (a *desktop) pluginsView(c *ui.Context) {
 	p := &a.plugins
-	if p.Status == "" {
-		a.loadPlugins()
-	}
+	// The built-in settings come from describe, independently of the package
+	// manifests. Send the cheap request before the Host starts synchronous
+	// package I/O, and leave the settings usable during that scan.
 	a.ensureSettingsLoaded(false)
+	managed := a.admin.client.PluginManagerAvailableAtStartup()
+	if p.Status == "" && !(managed && a.settings.loading) {
+		a.loadPluginCatalog(managed)
+	}
 	if p.Tab == "" || p.Tab == "discover" && !p.marketAvailable() {
 		p.Tab = "installed"
 	}
-	ui.Scroll(c).TrackScroll(&p.Scroll).Grow(1).MinHeight(0).FillWidth().Children(func() {
+	scroll := &p.Scroll
+	if p.NativeDetail != "" {
+		scroll = &p.NativeScroll
+	}
+	ui.Scroll(c).TrackScroll(scroll).Grow(1).MinHeight(0).FillWidth().Children(func() {
 		pad := max(float32(24), min(float32(48), c.Root().Bounds().W*.04))
 		// PluginManagerPage.module.css:38-42,64-80: every page child centers one
 		// 960px column between the 24–48px inline inset, and 32px separate the
 		// head from the groups. The inset sits inside this column here, so the cap
 		// carries it on both sides.
 		ui.Column(c).FillWidth().MaxWidth(960+2*pad).AlignSelf(ui.Center).Padding(28, pad, 48, pad).Gap(32).Children(func() {
+			if p.NativeDetail != "" {
+				if a.nativePluginDetail(c, p.NativeDetail) {
+					return
+				}
+				p.NativeDetail = ""
+			}
 			if p.Detail != "" {
 				if b := p.bundle(p.Detail); b != nil {
 					a.pluginBundleDetail(c, *b)
@@ -1023,15 +1068,27 @@ func (a *desktop) pluginsView(c *ui.Context) {
 				a.pluginDiscoverView(c)
 				return
 			}
-			if p.Status == "loading" {
+			if p.Status == "loading" || p.Status == "" {
+				if managed && a.settings.loaded {
+					a.pluginConfigurationGroup(c)
+					a.pluginBundleGroup(c, "实验性插件", nil, true)
+					a.pluginBundleGroup(c, "已安装插件", nil, false)
+					a.pluginCommandsGroup(c)
+				}
 				// PluginManagerPage.tsx:1802-1804: a first read paints the list
 				// skeleton under the header instead of a loading sentence.
 				a.pluginListSkeleton(c)
 				return
 			}
 			if p.Status == "unavailable" {
-				small(c, officialText(c, "本部署没有可管理的 profile，无法安装或启停插件。")).FillWidth()
-				a.pluginsInventoryView(c)
+				ui.Column(c).FillWidth().Gap(12).Children(func() {
+					appText(c, "DSH 插件清单").FontSize(14).FontWeight(500).FixedLineHeight(22)
+					small(c, officialText(c, "本部署没有可管理的 profile，无法安装或启停插件。")).FillWidth()
+					a.pluginsInventoryView(c)
+				})
+				a.pluginBundleGroup(c, "实验性插件", nil, true)
+				a.pluginBundleGroup(c, "已安装插件", nil, false)
+				a.pluginCommandsGroup(c)
 				return
 			}
 			if p.Error != "" {
@@ -1048,15 +1105,14 @@ func (a *desktop) pluginsView(c *ui.Context) {
 					for _, bundle := range p.listedBundles(true) {
 						a.pluginBundleCard(c, bundle)
 					}
+					a.nativePluginRows(c, true)
 				})
 				return
 			}
 			a.pluginConfigurationGroup(c)
 			a.pluginBundleGroup(c, "实验性插件", p.listedBundles(true), true)
 			a.pluginBundleGroup(c, "已安装插件", p.listedBundles(false), false)
-			// MyGo additions follow the official groups.
 			a.pluginCommandsGroup(c)
-			a.nativePluginsGroup(c)
 		})
 	})
 	a.pluginInstallDialog(c)
@@ -1067,12 +1123,14 @@ func (a *desktop) pluginsView(c *ui.Context) {
 	a.pluginSettingsOverlay(c)
 	a.connectorAccountActivation(c)
 }
+
 func (a *desktop) pluginBundleGroup(c *ui.Context, title string, bundles []pluginBundle, official bool) {
 	p := &a.plugins
 	catalog := *p
 	catalog.More = true
 	offersMore := official && !p.More && len(catalog.listedBundles(true)) > 0
-	if len(bundles) == 0 && !offersMore {
+	includeNative := a.nativePlugins.hasInstalledRows(official)
+	if len(bundles) == 0 && !offersMore && !includeNative {
 		return
 	}
 	ui.Column(c).FillWidth().Gap(8).Children(func() {
@@ -1091,15 +1149,15 @@ func (a *desktop) pluginBundleGroup(c *ui.Context, title string, bundles []plugi
 				}
 			}
 		})
-		if len(bundles) == 0 {
-			if !official {
-				small(c, officialText(c, "还没有安装任何插件。")).FontSize(13)
-			}
+		if len(bundles) == 0 && !includeNative {
 			return
 		}
 		ui.Column(c).FillWidth().Gap(2).Children(func() {
 			for _, b := range bundles {
 				a.pluginBundleCard(c, b)
+			}
+			if includeNative {
+				a.nativePluginRows(c, official)
 			}
 		})
 	})
@@ -1138,29 +1196,39 @@ func (a *desktop) pluginArtwork(c *ui.Context, src string, size float32) {
 	}
 	glyph(c, key, size)
 }
-func (a *desktop) pluginBundleCard(c *ui.Context, b pluginBundle) {
-	p := &a.plugins
-	row := ui.ButtonBase(c).Row().AlignSelf(ui.Stretch).Margin(0, -8).Padding(8).Gap(14).Radius(20).AlignItems(ui.Center).Label("查看 " + b.title()).Cursor(ui.CursorPointer)
-	row.OnClick(func() {
-		p.Detail, p.RowQuery = b.Name, ""
-		p.Scroll.Y = 0
-	})
+func pluginInstalledRow(c *ui.Context, label, title, description string, open, artwork, tags, toggle func()) {
+	// Make the switch a sibling so it is separately reachable by pointer,
+	// keyboard and assistive technology.
+	row := ui.Row(c).AlignSelf(ui.Stretch).Margin(0, -8).Padding(0, 8, 0, 0).Radius(20).AlignItems(ui.Center)
 	if row.Hovered() {
 		row.Background(c.Theme().SurfaceHover)
 	}
 	row.Children(func() {
-		ui.Box(c).Size(48, 48).Shrink(0).Radius(16).Border(.5, c.Theme().Border).Center().Children(func() { a.pluginArtwork(c, b.Meta.Icon, 36) })
-		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-			ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
-				appText(c, b.title()).FontSize(14).FontWeight(500).FixedLineHeight(20).SingleLine()
-				a.pluginBundleStatusTags(c, b)
+		body := ui.ButtonBase(c.Key("details")).Row().Grow(1).MinWidth(0).Padding(8).Gap(14).AlignItems(ui.Center).Label(label).Cursor(ui.CursorPointer)
+		body.OnClick(open)
+		body.Children(func() {
+			ui.Box(c).Size(48, 48).Shrink(0).Radius(16).Border(.5, c.Theme().Border).Center().Children(artwork)
+			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+				ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+					appText(c, title).FontSize(14).FontWeight(500).FixedLineHeight(20).SingleLine()
+					tags()
+				})
+				if description != "" {
+					appText(c, description).FontSize(13).TextColor(c.Theme().TextMuted).FixedLineHeight(18).FillWidth().SingleLine()
+				}
 			})
-			if s := b.description(); s != "" {
-				appText(c, s).FontSize(13).TextColor(c.Theme().TextMuted).FixedLineHeight(18).FillWidth().SingleLine()
-			}
 		})
-		a.pluginBundleSwitch(c, b)
+		toggle()
 	})
+}
+
+func (a *desktop) pluginBundleCard(c *ui.Context, b pluginBundle) {
+	p := &a.plugins
+	pluginInstalledRow(c, "查看 "+b.title(), b.title(), b.description(), func() {
+		p.Detail, p.RowQuery = b.Name, ""
+		p.Scroll.Y = 0
+	}, func() { a.pluginArtwork(c, b.Meta.Icon, 36) },
+		func() { a.pluginBundleStatusTags(c, b) }, func() { a.pluginBundleSwitch(c, b) })
 	if b.Meta.Error != "" {
 		appText(c, "包元信息错误："+b.Meta.Error).FontSize(12).FixedLineHeight(18).TextColor(c.Theme().Warning).FillWidth()
 	}
@@ -1190,11 +1258,11 @@ func (a *desktop) pluginBundleSwitch(c *ui.Context, b pluginBundle) {
 func (a *desktop) pluginBundleStatusTags(c *ui.Context, b pluginBundle) {
 	experimental := false
 	// EXPERIMENTAL_BUNDLES is explicit; package prefixes are not metadata.
-	for _, name := range []string{"@deepseek-ai/dsh-personalized-recommendations", "@deepseek-ai/dsh-cua-bundle", "@deepseek-ai/dsh-experimental-voice-input-bundle", "@deepseek-ai/dsh-experimental-auto-review", "@deepseek-ai/dsh-experimental-inspector-profile", "@deepseek-ai/dsh-experimental-forge-bundle", "@deepseek-ai/dsh-experimental-tool-worktree", "@deepseek-ai/dsh-experimental-cot-translation-bundle", "@deepseek-ai/dsh-experimental-session-search", "@deepseek-ai/dsh-experimental-session-titles-bundle", "@deepseek-ai/dsh-experimental-badge-skill-bundle", "@deepseek-ai/dsh-experimental-ralph-bundle", "@deepseek-ai/dsh-experimental-plugin-market-bundle", "@deepseek-ai/dsh-experimental-liveshare", "@deepseek-ai/dsh-deepseek-chat-import"} {
+	for _, name := range []string{"@deepseek-ai/dsh-experimental-agent-team-profile", "@deepseek-ai/dsh-personalized-recommendations", "@deepseek-ai/dsh-cua-bundle", "@deepseek-ai/dsh-experimental-voice-input-bundle", "@deepseek-ai/dsh-experimental-auto-review", "@deepseek-ai/dsh-experimental-inspector-profile", "@deepseek-ai/dsh-experimental-forge-bundle", "@deepseek-ai/dsh-experimental-tool-worktree", "@deepseek-ai/dsh-experimental-cot-translation-bundle", "@deepseek-ai/dsh-experimental-session-search", "@deepseek-ai/dsh-experimental-session-titles-bundle", "@deepseek-ai/dsh-experimental-badge-skill-bundle", "@deepseek-ai/dsh-experimental-ralph-bundle", "@deepseek-ai/dsh-experimental-plugin-market-bundle", "@deepseek-ai/dsh-experimental-liveshare", "@deepseek-ai/dsh-deepseek-chat-import"} {
 		experimental = experimental || b.Name == name
 	}
 	if experimental {
-		pluginTag(c, "实验性")
+		pluginExperimentalTag(c)
 	}
 	if b.Error != nil {
 		pluginTag(c, "异常")
@@ -1213,6 +1281,15 @@ func (a *desktop) pluginBundleStatusTags(c *ui.Context, b pluginBundle) {
 		pluginTag(c, "可更新")
 	}
 }
+
+func pluginExperimentalTag(c *ui.Context) {
+	ink := ui.Hex("#416fe0")
+	if c.Theme().Dark {
+		ink = ui.Hex("#91b3ff")
+	}
+	appText(c, officialText(c, "实验性")).FontSize(11).FontWeight(500).FixedLineHeight(18).Padding(0, 7).Height(18).Radius(9).
+		Background(ink.Alpha(.12)).TextColor(ink).Shrink(0)
+}
 func pluginComponentStateDot(c *ui.Context, e pluginEntry) {
 	if e.Enabled && (e.FiberPhase == "pending" || e.FiberPhase == "loading" || e.FiberPhase == "unloading") {
 		ui.Spinner(c).Size(14, 14)
@@ -1230,6 +1307,19 @@ func pluginComponentStateDot(c *ui.Context, e pluginEntry) {
 	ui.Box(c).Size(10, 10).Center().Children(func() { ui.Box(c).Size(6, 6).Radius(3).Background(color) })
 }
 
+func pluginDetailBack(c *ui.Context, crumbText, crumbLabel string) bool {
+	crumbColor := c.Theme().TextMuted
+	crumb := ui.ButtonBase(c).Row().Height(20).Gap(6).AlignItems(ui.Center).Justify(ui.Start).AlignSelf(ui.Start).Label(officialText(c, crumbLabel)).Cursor(ui.CursorPointer)
+	if crumb.Hovered() {
+		crumbColor = c.Theme().Text
+	}
+	crumb.Children(func() {
+		glyph(c, "chevron-down-outline-regular", 14).Rotate(90).TextColor(crumbColor)
+		appText(c, officialText(c, crumbText)).FontSize(12.5).FixedLineHeight(20).TextColor(crumbColor)
+	})
+	return crumb.Clicked()
+}
+
 // PackageDetail/DetailTop in the installed PluginManagerPage.tsx:718-840.
 func (a *desktop) pluginBundleDetail(c *ui.Context, b pluginBundle) {
 	p := &a.plugins
@@ -1238,16 +1328,7 @@ func (a *desktop) pluginBundleDetail(c *ui.Context, b pluginBundle) {
 		if p.More && b.Official {
 			crumbText, crumbLabel = "实验性插件", "返回 实验性插件"
 		}
-		crumbColor := c.Theme().TextMuted
-		crumb := ui.ButtonBase(c).Row().Height(20).Gap(6).AlignItems(ui.Center).Justify(ui.Start).AlignSelf(ui.Start).Label(officialText(c, crumbLabel)).Cursor(ui.CursorPointer)
-		if crumb.Hovered() {
-			crumbColor = c.Theme().Text
-		}
-		crumb.Children(func() {
-			glyph(c, "chevron-down-outline-regular", 14).Rotate(90).TextColor(crumbColor)
-			appText(c, officialText(c, crumbText)).FontSize(12.5).FixedLineHeight(20).TextColor(crumbColor)
-		})
-		if crumb.Clicked() {
+		if pluginDetailBack(c, crumbText, crumbLabel) {
 			p.Detail, p.RowQuery = "", ""
 			p.Scroll.Y = 0
 		}
@@ -1303,6 +1384,7 @@ func (a *desktop) pluginBundleDetail(c *ui.Context, b pluginBundle) {
 		}
 		ui.Column(c).FillWidth().Margin(32, 0, 0).Gap(32).Children(func() {
 			a.connectorAccountSection(c, b.Name)
+			a.optionalBundleSection(c, b)
 			if b.Availability != "missing" && !(b.Error != nil && len(b.Rows) == 0) {
 				ui.Column(c).FillWidth().Gap(12).Children(func() {
 					ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
@@ -1545,29 +1627,65 @@ func (a *desktop) pluginListSkeleton(c *ui.Context) {
 	})
 }
 
+func (a *desktop) checkPluginInventoryTimeout(now time.Time) {
+	p := &a.plugins
+	if !p.Loading || p.LoadingSince.IsZero() || a.admin.client == nil {
+		return
+	}
+	started := p.LoadingSince
+	if started.Before(a.admin.connectedAt) {
+		started = a.admin.connectedAt
+	}
+	if now.Sub(started) > 8*time.Second {
+		p.Loading, p.Status, p.Error = false, "error", "插件清单读取超时"
+	}
+}
+
 func (a *desktop) pluginsInventoryView(c *ui.Context) {
 	p := &a.plugins
 	if p.Status == "" {
 		a.loadPlugins()
 	}
-	// Native plugins are read from disk by this application, not from the Host
-	// inventory, so their section paints whether or not that read has answered.
-	a.nativePluginsGroup(c)
+	if p.inventoryDeferred && !p.Loading && p.Status == "ready" {
+		p.inventoryDeferred = false
+		revision := p.Revision
+		p.Loading, p.LoadingSince = true, time.Now()
+		a.pluginCall("pluginInventory", "list", nil, func(raw json.RawMessage, err error) {
+			if p.Revision != revision {
+				return
+			}
+			var inv pluginInventory
+			if err == nil {
+				err = pluginDecode(raw, &inv)
+			}
+			p.Loading = false
+			if err != nil {
+				p.Status, p.Error = "error", err.Error()
+			} else {
+				p.Inventory, p.Status, p.Error = inv, "ready", ""
+				if !inv.ManagementAvailable {
+					p.Status, p.Bundles, p.Entries = "unavailable", nil, inv.Entries
+				}
+			}
+			if p.Reload {
+				p.Reload = false
+				a.loadPlugins()
+			}
+		})
+	}
 	var presets []pluginInventoryPreset
 	_ = json.Unmarshal(p.Inventory.AgentPresets, &presets)
 	// An inventory read that never answers would leave the placeholder cards up
 	// forever; report it as a failure once the wait exceeds the budget.
-	if p.Loading && !p.LoadingSince.IsZero() && time.Since(p.LoadingSince) > 8*time.Second {
-		p.Loading, p.Status = false, "error"
-		if p.Error == "" {
-			p.Error = "插件清单读取超时"
-		}
-	}
+	a.checkPluginInventoryTimeout(time.Now())
 	if p.Loading || p.Status == "" {
 		// The installed inventory tab paints placeholder cards while the Host
 		// answers; it does not show a bare loading sentence.
 		a.pluginInventorySkeleton(c)
 		return
+	}
+	if p.Status == "error" && ui.Button(c, officialText(c, "重试")).Height(28).Clicked() {
+		a.loadPlugins()
 	}
 	var selected *pluginInventoryPreset
 	for i := range presets {

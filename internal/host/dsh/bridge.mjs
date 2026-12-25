@@ -3,11 +3,16 @@ import { existsSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { createAdministration } from "./administration.mjs";
+import { loadProfileBoot } from "./native_boot_cache.mjs";
+import { createDraftWarmup } from "./native_draft.mjs";
+import { controlFrames, createSessionInspector, loadAccountHelpers, prepareForkReader } from "./native_compat.mjs";
 import { installNativeServices } from "./native_services.mjs";
 import { createNativePlatform } from "./native_platform.mjs";
-import { officialModule, resolveNativeProfile } from "./native_profile.mjs";
+import { installedPackageDir, officialModule, resolveNativeProfile } from "./native_profile.mjs";
 import { eventWithAttachmentPaths, withAttachmentPaths } from "./presentation.mjs";
 import { createSessionOperations } from "./session_operations.mjs";
+import { createBridgeOutput } from "./bridge_output.mjs";
+import { pocketMix } from "./pocket_mix.mjs";
 
 const runtimeRoot = process.env.DSH_RUNTIME_ROOT;
 if (!runtimeRoot) throw new Error("DSH_RUNTIME_ROOT is required");
@@ -18,6 +23,10 @@ const agentsHome = resolve(process.env.DSH_RUNTIME_AGENTS_HOME ?? join(dshHome, 
 const cwdDefault = resolve(process.env.DSH_RUNTIME_CWD ?? process.cwd());
 const managementHome = process.env.DSH_RUNTIME_MANAGEMENT_HOME;
 const administration = process.env.DSH_RUNTIME_ADMINISTRATION === "1";
+// Desktop Hosts serve two distinct local operations on one Cordis tree.
+// Standalone project adapters still cannot accept management commands.
+const unified = !administration && !!managementHome && process.env.DSH_RUNTIME_UNIFIED === "1";
+const servesManagement = administration || unified;
 mkdirSync(agentsHome, { recursive: true });
 process.env.DSH_HOME = dshHome;
 process.env.DSH_AGENTS_HOME = agentsHome;
@@ -44,6 +53,8 @@ let shutdown;
 let admin;
 let platform;
 let sessionOperations;
+// Session header and log reader; set once the profile has booted.
+let inspect;
 const requests = new Map();
 const followers = new Map();
 const followCursors = new Map();
@@ -51,17 +62,29 @@ const childAddresses = new Map();
 const controlController = new AbortController();
 const pendingApprovals = new Map();
 const pendingQuestions = new Map();
-let outputTail = Promise.resolve();
+const writeOutput = createBridgeOutput(process.stdout);
+let outputFailed = false;
 let closing = false;
 let analyticsMountError = "";
 
 function emit(value) {
-  outputTail = outputTail.then(() => new Promise((resolveOutput) => {
-    process.stdout.write(JSON.stringify(value) + "\n", resolveOutput);
-  })).catch(() => {});
-  return outputTail;
+  return writeOutput(value).catch((error) => {
+    if (outputFailed) return;
+    outputFailed = true;
+    console.error("Native bridge output failed:", error instanceof Error ? error.message : String(error));
+    // A partial response cannot be recovered on this pipe. EOF lets every Go
+    // waiter fail immediately instead of waiting for its business deadline.
+    process.stdout.end();
+  });
 }
 function emitEvent(event) { emit({ kind: "event", event }); }
+// Time the actual work here. The parent can receive several lines together
+// after a synchronous SDK import even when the stages took seconds apart.
+const startupMs = {};
+function emitStartup(phase) {
+  startupMs[phase] = Math.round(performance.now());
+  return emit({ kind: "startup", phase });
+}
 function jsonError(error) {
   if (error && typeof error === "object") {
     return {
@@ -105,9 +128,26 @@ const presentationEventTypes = new Set([
   "turn/start", "turn/end", "step/start", "step/end", "todo/write", "goal/change",
   "tool-workflow/run-start", "tool-workflow/agent-start",
   "tool-workflow/agent-end", "tool-workflow/run-end",
+  // The chat flow also renders these as their own nodes: a system prompt card,
+  // a compacted-history marker, and a model-request retry row
+  // (ui-chat conversation-nodes/request-prompt.ts, compaction.ts, retry.ts).
+  "system/message", "developer/message",
+  "command/run", "command/done", "session/end-seed",
+  "action-cards/decision", "plugin:action-cards/decision",
+  "compaction/start", "compaction/summary", "compaction/end",
+  "llm/retry", "llm/retry-started",
+  // The Inbox claim decides whether an injected message wakes a turn, which
+  // renders as the trigger row (conversation-nodes/inbox.ts, message.ts).
+  "agent/inbox/spliced",
 ]);
 function isPresentationEvent(event) {
-  return presentationEventTypes.has(event?.type) && (event.type !== "user/message" || roleFor(event.type, event.data) === "user");
+  if (!presentationEventTypes.has(event?.type)) return false;
+  // A user/message with a non-user source is logged context the chat shows as
+  // a context row (a skill catalog, instructions, a recalled session, or a
+  // compaction checkpoint), not a person's message.
+  if (event.type !== "user/message") return true;
+  const kind = event.data?.source?.kind;
+  return kind === "user" || (typeof kind === "string" && kind.length > 0);
 }
 function snapshotWithPaths(frame) {
   const records = frame.records.map((record) => ({ ...record, event: eventWithPaths(record.event) }));
@@ -168,7 +208,7 @@ function summaryToSession(summary, messages = [], subagents = undefined) {
     // A child Session is not a top-level sidebar row (tree.ts sessionVisible
     // hides `origin === 'subagent'`). The list still reports the row, marked,
     // so the parent's running-child totals above keep their list round trip.
-    ...(summary.origin === "subagent" ? { origin: "subagent" } : {}),
+    ...(summary.origin === "subagent" || summary.parentSessionId ? { origin: "subagent" } : {}),
     // Direct subagent children and how many of them have a running Agent, so
     // the sidebar can show the official running-subagent indicator per parent.
     ...(subagents === undefined || subagents.length === 0 ? {} : {
@@ -185,22 +225,23 @@ function summaryToSession(summary, messages = [], subagents = undefined) {
 function subagentsByParent(items) {
   const byParent = new Map();
   for (const item of items) {
-    if (item.origin !== "subagent" || !item.parentSessionId) continue;
+    if (!item.parentSessionId) continue;
     const children = byParent.get(item.parentSessionId) ?? [];
     children.push({ id: item.sessionId, running: item.running === true });
     byParent.set(item.parentSessionId, children);
   }
   return byParent;
 }
+// One kernel serves every workspace the shell opens: the cwd on a request
+// selects which sessions it sees instead of scoping the whole process. Opening a
+// session still checks that the session belongs to the requested workspace
+// (see the `open` and child-address paths below).
 function projectCwd(value) {
-  const cwd = resolve(value || cwdDefault);
-  const left = process.platform === "win32" ? cwd.toLowerCase() : cwd;
-  const right = process.platform === "win32" ? cwdDefault.toLowerCase() : cwdDefault;
-  if (left !== right) throw new Error(`this DSH runtime is scoped to ${cwdDefault}; create a new client for ${cwd}`);
-  return cwd;
+  return resolve(value || cwdDefault);
 }
-async function inspectSession(id, address) {
-  const inspection = await root.sessionController.inspect(id);
+async function inspectSession(id, address, signal) {
+  const inspection = await inspect(id, signal);
+  signal?.throwIfAborted();
   const meta = inspection.meta;
   if (meta.origin === "subagent" && (!address || meta.parentSession !== address.parentSessionId)) {
     throw Object.assign(new Error("This child session requires its owning parent"), { code: "subagent/unauthorized" });
@@ -210,13 +251,14 @@ async function inspectSession(id, address) {
     id: meta.id, cwd: meta.cwd ?? "", title: "",
     state: root.agents.get(meta.id) ? "ready" : "cold",
     updatedAt: inspection.events.at(-1)?.time ?? meta.createdAt, messages,
+    inheritedEventCount: inspection.inheritedEventCount,
   };
 }
 // A child Session is only readable under its direct-parent address. Default to
 // the address recorded by open-subagent; callers that already hold one (the
 // open-subagent path itself) pass it explicitly.
-async function assertSession(id, address = childAddresses.get(id)) {
-  const session = await inspectSession(id, address);
+async function assertSession(id, address = childAddresses.get(id), signal) {
+  const session = await inspectSession(id, address, signal);
   projectCwd(session.cwd);
   return session;
 }
@@ -248,11 +290,11 @@ async function forkSourceTitle(sessionId) {
   const title = item?.projections?.values?.title;
   return typeof title === "string" && title !== "" ? title : undefined;
 }
-async function checkChildAddress(address) {
+async function checkChildAddress(address, signal = controlController.signal) {
   // Ask the same official journal reader used by Web to verify the durable
   // descriptor and continuation mode. A -1 cut reads no transcript rows and
   // neither this check nor follow resumes an Agent.
-  await root.sessionController.page({ address, throughSeq: -1, maxMessages: 1 }, controlController.signal);
+  await root.sessionController.page({ address, throughSeq: -1, maxMessages: 1 }, signal);
 }
 async function prepareChildPrompt(address) {
   if (root.agents.get(address.parentSessionId)) return;
@@ -261,53 +303,105 @@ async function prepareChildPrompt(address) {
     throw Object.assign(new Error(parent.error.message ?? "The parent session is unavailable"), { code: parent.error.code });
   }
 }
-async function stopFollower(id) {
+function stopFollower(id) {
+  restoredQuestionCalls.delete(id);
   const controller = followers.get(id);
   if (!controller) return;
   followers.delete(id);
   controller.abort();
 }
-function startFollower(id, address = { kind: "session", sessionId: id }) {
-  void stopFollower(id).then(async () => {
-    const controller = new AbortController();
-    followers.set(id, controller);
-    try {
-      const stream = root.sessionController.follow({
-        address, maxMessages: 500, assistantStream: true,
-      }, controller.signal);
-      for await (const frame of stream) {
-        if (controller.signal.aborted) break;
-        if (frame.type === "snapshot") {
-          followCursors.set(id, frame.cursor);
-          emitEvent({ sessionId: id, type: "snapshot", status: "ready", seq: frame.cursor, raw: snapshotWithPaths(frame) });
-          const pending = frame.projections?.values?.userQuestions?.active ?? [];
-          for (const question of pending) {
-            emitEvent({ sessionId: id, type: "question", callId: question.callId, questions: question.questions, status: question.state });
-          }
-        } else {
-          if (typeof frame?.seq === "number") followCursors.set(id, frame.seq);
-          else if (typeof frame?.event?.seq === "number") followCursors.set(id, frame.event.seq);
-          emitEvent(eventFromFrame(id, frame));
-        }
+function publishSnapshot(id, frame) {
+  followCursors.set(id, frame.cursor);
+  emitEvent({ sessionId: id, type: "snapshot", status: "ready", seq: frame.cursor, raw: snapshotWithPaths(frame) });
+  restoreQuestionInteractions(id, frame.projections?.values?.userQuestions?.active ?? []);
+}
+async function pumpFollower(id, controller, stream) {
+  try {
+    for await (const frame of stream) {
+      if (controller.signal.aborted) break;
+      if (frame.type === "snapshot") {
+        publishSnapshot(id, frame);
+      } else {
+        if (typeof frame?.seq === "number") followCursors.set(id, frame.seq);
+        else if (typeof frame?.event?.seq === "number") followCursors.set(id, frame.event.seq);
+        emitEvent(eventFromFrame(id, frame));
       }
-    } catch (error) {
-      if (!controller.signal.aborted) emitEvent({ sessionId: id, type: "error", status: "error", error: jsonError(error) });
-    } finally {
-      if (followers.get(id) === controller) followers.delete(id);
     }
-  });
+  } catch (error) {
+    if (!controller.signal.aborted) emitEvent({ sessionId: id, type: "error", status: "error", error: jsonError(error) });
+  } finally {
+    if (followers.get(id) === controller) {
+      followers.delete(id);
+      restoredQuestionCalls.delete(id);
+    }
+  }
+}
+function startFollower(id, address = { kind: "session", sessionId: id }) {
+  stopFollower(id);
+  const controller = new AbortController();
+  followers.set(id, controller);
+  void pumpFollower(id, controller, root.sessionController.follow({
+    address, maxMessages: 500, assistantStream: true,
+  }, controller.signal));
+}
+// Use the Host's validated, message-aligned opening cut for both the chat and
+// live feed. The listener already buffers deltas while it reads that cut.
+async function openWindow(command, address, signal) {
+  const { sessionId: id, maxMessages } = command;
+  const controller = new AbortController();
+  const cancel = () => controller.abort(signal.reason);
+  signal.throwIfAborted();
+  signal.addEventListener("abort", cancel, { once: true });
+  let stream;
+  try {
+    stream = root.sessionController.follow({ address, maxMessages, assistantStream: true }, controller.signal)[Symbol.asyncIterator]();
+    const { value: frame } = await stream.next();
+    const meta = frame?.header;
+    if (frame?.type !== "snapshot" || meta?.id !== id || projectCwd(meta.cwd) !== projectCwd(command.cwd)) {
+      throw new Error("The session does not belong to the requested workspace");
+    }
+    if (meta.origin === "subagent" && (address.kind !== "subagent" || meta.parentSession !== address.parentSessionId)) {
+      throw Object.assign(new Error("This child session requires its owning parent"), { code: "subagent/unauthorized" });
+    }
+    // Only seeded logs need the exact inherited boundary for action cards.
+    const inheritedEventCount = meta.isSeeded ? (await inspect(id, signal)).inheritedEventCount : 0;
+    const messages = frame.records.map(({ event }) => ({ id: String(event.seq), raw: eventWithPaths(event) }));
+    signal.throwIfAborted();
+    stopFollower(id);
+    if (address.kind === "subagent") childAddresses.set(id, address);
+    else childAddresses.delete(id);
+    followers.set(id, controller);
+    // The reply owns the durable events. Only send the small live baseline
+    // through the UI event queue, before the first uncovered increment.
+    publishSnapshot(id, { ...frame, records: [] });
+    void pumpFollower(id, controller, stream);
+    return {
+      id, cwd: meta.cwd, title: frame.projections?.values?.title ?? "",
+      state: root.agents.get(id) ? "ready" : "cold",
+      updatedAt: frame.records.at(-1)?.event?.time ?? meta.createdAt,
+      messages, inheritedEventCount, historyBefore: frame.hasMore ? frame.records[0].event.seq : 0,
+    };
+  } catch (error) {
+    controller.abort();
+    await stream?.return?.();
+    throw error;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
 }
 function startControl() {
   void (async () => {
     try {
-      for await (const frame of root.sessionController.control(controlController.signal)) {
+      for await (const control of root.sessionController.control(controlController.signal)) {
         if (controlController.signal.aborted) break;
-        sessionOperations?.projection(frame);
-        if (frame.type === 'projection') {
-          emitEvent({sessionId: frame.sessionId, type: 'projection', seq: frame.seq, raw: frame});
-        } else if (frame.type === 'baseline') {
-          for (const [sessionId, projections] of Object.entries(frame.value.projections ?? {})) {
-            emitEvent({sessionId, type: 'projection-baseline', seq: projections.asOfSeq, raw: {type:'projection-baseline',projections}});
+        for (const frame of controlFrames(control)) {
+          sessionOperations?.projection(frame);
+          if (frame.type === 'projection') {
+            emitEvent({sessionId: frame.sessionId, type: 'projection', seq: frame.seq, raw: frame});
+          } else if (frame.type === 'baseline') {
+            for (const [sessionId, projections] of Object.entries(frame.value.projections ?? {})) {
+              emitEvent({sessionId, type: 'projection-baseline', seq: projections.asOfSeq, raw: {type:'projection-baseline',projections}});
+            }
           }
         }
       }
@@ -324,8 +418,63 @@ function interactionEvent(kind, request) {
     timed: request?.wait?.timed === true,
   };
 }
+const restoredQuestionCalls = new Map();
+function restoreQuestionInteractions(sessionId, questions) {
+  restoredQuestionCalls.set(sessionId, new Set(questions.map((question) => question.callId)));
+  for (const question of questions) {
+    emitEvent({ sessionId, type: "question", callId: question.callId, questions: question.questions, status: question.state });
+  }
+}
+// Windows previews use the compositor directly. A submission is not proof of
+// HWND ownership. Only a matching native prepare event (after helper validation)
+// can open a preview. Never forward input, model arguments or screenshot bytes.
+function watchComputerUse(ctx) {
+  if (process.platform !== "win32") return;
+  ctx.inject(["cuaEnabled", "cuaPreviewPreference", "agents"], scope => {
+    const preference = scope.cuaPreviewPreference;
+    const operations = new Set();
+    const clear = () => {
+      operations.clear();
+      emitEvent({ type: "native/cua-preview", status: "clear" });
+    };
+    scope.effect(() => preference.register());
+    scope.effect(() => preference.onChange(() => { if (preference.blocked.get()) clear(); }));
+    scope.effect(() => clear);
+    scope.on("agent/disposed", ({ agent }) => {
+      for (const op of operations) {
+        if (op.sessionId === agent.id) operations.delete(op);
+      }
+      emitEvent({ type: "native/cua-preview", status: "clear", sessionId: agent.id });
+    });
+    scope.on("cua/operation-submit", ({ sessionId, target, method, finished }) => {
+      if (preference.blocked.get() || !target?.appId || !/^[1-9][0-9]{0,9}$/.test(target.windowId)) return;
+      const session = scope.agents.get(sessionId)?.session;
+      const turn = session && scope.agents.turnBoundaryOf(session).openTurnStartSeq;
+      if (turn == null) return;
+      const operation = { sessionId, session, turn, method, windowId: target.windowId, app: target.appName };
+      operations.add(operation);
+      const forget = () => operations.delete(operation);
+      finished.then(forget, forget);
+    });
+    scope.on("cua/operation-prepare", ({ sessionId, method, windowId }) => {
+      if (!windowId || preference.blocked.get()) return;
+      const session = scope.agents.get(sessionId)?.session;
+      const turn = session && scope.agents.turnBoundaryOf(session).openTurnStartSeq;
+      if (turn == null) return;
+      for (const op of operations) {
+        if (op.sessionId !== sessionId || op.session !== session || op.turn !== turn ||
+            op.windowId !== windowId || op.method !== method) continue;
+        operations.delete(op);
+        emitEvent({ type: "native/cua-preview", sessionId, status: "show", windowId, text: op.app });
+        break;
+      }
+    });
+  });
+}
+
 function installInteractions() {
   globalThis.__DSH_NATIVE_INTERACTIONS = {
+    watchComputerUse,
     approval(request, next) {
       const callId = request?.callId;
       if (!callId) return next();
@@ -347,8 +496,12 @@ function installInteractions() {
       });
     },
     question(request, next) {
-      const callId = request?.callId ?? request?.wait?.callId;
-      if (!callId) return next();
+      const officialCallId = request?.callId ?? request?.wait?.callId;
+      // Some blocking requests (including plan review) have no keyed Client
+      // identity. Give the UI a bridge-only correlation id without turning the
+      // request into an official keyed question.
+      const keyed = typeof officialCallId === "string" && officialCallId !== "";
+      const callId = keyed ? officialCallId : randomUUID();
       const questionEvent = { ...interactionEvent("question", { ...request, callId }), timed: request?.wait?.timed === true };
       emitEvent(questionEvent);
       return new Promise((resolveQuestion, rejectQuestion) => {
@@ -359,7 +512,12 @@ function installInteractions() {
         };
         const onAbort = () => {
           settleWait();
-          if (request.signal?.reason?.code === "ASK_TIMED_OUT") {
+          if (request.timeout?.id) {
+            // A blocking deadline expires definitively. Only attachWait
+            // questions have a continued answer channel.
+            pendingQuestions.delete(String(callId));
+            emitEvent({ sessionId: entry.sessionId, type: "question-resolved", callId });
+          } else if (request.signal?.reason?.code === "ASK_TIMED_OUT") {
             entry.continued = true;
             emitEvent({ ...questionEvent, status: "continued" });
           } else {
@@ -370,6 +528,8 @@ function installInteractions() {
         entry = {
           sessionId: request.agent?.session?.id,
           agent: request.agent,
+          keyed,
+          timeoutId: request.timeout?.id,
           continued: false,
           waitController: null,
           resolve: (answer) => {
@@ -392,7 +552,21 @@ function installInteractions() {
         };
         request.signal?.addEventListener("abort", onAbort, { once: true });
         pendingQuestions.set(String(callId), entry);
-        if (request.wait?.timed && request.agent) {
+        if (entry.timeoutId && request.agent && root.userQuestions?.watchTimeout) {
+          entry.waitController = new AbortController();
+          const signal = entry.waitController.signal;
+          void (async () => {
+            try {
+              for await (const frame of root.userQuestions.watchTimeout(request.agent, entry.timeoutId, signal)) {
+                if (signal.aborted) break;
+                emitEvent({ sessionId: entry.sessionId, type: "question-wait", callId,
+                  status: frame.held ? "held" : "auto-reject", remainingMs: frame.remainingMs });
+              }
+            } catch (error) {
+              if (!signal.aborted) console.error("Question deadline:", jsonError(error).message);
+            }
+          })();
+        } else if (request.wait?.timed && request.agent) {
           // attachWait yields the Host-computed remaining duration before this
           // Client starts its local countdown.
           entry.waitController = new AbortController();
@@ -411,6 +585,27 @@ function installInteractions() {
     },
   };
 }
+function dismissQuestion(command) {
+  const callId = String(command.callId);
+  const pending = pendingQuestions.get(callId);
+  if (!pending) {
+    if (restoredQuestionCalls.get(command.sessionId)?.has(callId)) {
+      return { accepted: true, dismissal: "hide" };
+    }
+    throw new Error(`unknown or no longer pending question ${callId}`);
+  }
+  if (command.sessionId && pending.sessionId && pending.sessionId !== command.sessionId) {
+    throw new Error("question belongs to a different session");
+  }
+  if (pending.keyed) return { accepted: true, dismissal: "hide" };
+  if (pending.continued) throw new Error(`question ${callId} no longer has a cancellable waterfall`);
+  pending.reject(Object.assign(new Error("the user cancelled ask_user_question"), {
+    name: "UserQuestionError",
+    code: "ASK_CANCELLED",
+  }));
+  emitEvent({ sessionId: pending.sessionId, type: "question-resolved", callId });
+  return { accepted: true, dismissal: "cancel" };
+}
 async function handle(command, signal = controlController.signal) {
   if (administration && command.op !== "call" && command.op !== "close" && command.op !== "inspect-quit" && command.op !== "quiesce-account-tasks" && command.op !== "platform-prepare" && command.op !== "platform-release") {
     throw Object.assign(new Error("Use the owning project runtime for sessions"), { code: "native/wrong-runtime" });
@@ -418,12 +613,17 @@ async function handle(command, signal = controlController.signal) {
   switch (command.op) {
     case "platform-prepare":
     case "platform-release": {
-      if (!administration || !platform) throw Object.assign(new Error("Use the account Host for Platform pages"), { code: "native/wrong-runtime" });
+      if (!servesManagement) throw Object.assign(new Error("Use the account Host for Platform pages"), { code: "native/wrong-runtime" });
+      if (!platform) throw Object.assign(new Error("Platform service is unavailable"), { code: "platform/unavailable" });
       const expected = command.op === "platform-prepare" ? 2 : 1;
       if (!Array.isArray(command.args) || command.args.length !== expected) throw Object.assign(new Error("Invalid Platform request"), { code: "native/bad-request" });
       return command.op === "platform-prepare" ? platform.prepare(...command.args) : platform.release(...command.args);
     }
     case "call": return admin.call(command.service, command.method, command.args, signal);
+    case "pocket-mix": return pocketMix(root, command, signal);
+    case "admin-call":
+      if (!unified) throw Object.assign(new Error("Management is not enabled on this Host"), { code: "native/wrong-runtime" });
+      return admin.call(command.service, command.method, command.args, signal, true);
     case "export-session": return admin.exportSession(command.sessionId, command.exportFormat, command.outputPath, command.includeDescendants === true, signal);
     case "inspect-quit": return admin.inspectQuit(signal);
     case "session-call": return sessionOperations.call(command.sessionId, command.method, command.args ?? [], signal);
@@ -452,6 +652,7 @@ async function handle(command, signal = controlController.signal) {
     }
     case "session-create":
     case "create": {
+      if (command.op === "create") draftWarmup?.cancel();
       const cwd = projectCwd(command.cwd);
       const result = await root.sessionController.create({
         cwd,
@@ -461,14 +662,35 @@ async function handle(command, signal = controlController.signal) {
       const session = await inspectSession(result.sessionId);
       if (typeof result.agentPreset === "string") session.agentPreset = result.agentPreset;
       if (command.op === "create") startFollower(result.sessionId);
+      else if (command.warmDraft === true && !command.sessionId && !signal.aborted) {
+        draftWarmup?.schedule(result.sessionId, cwd);
+      }
       return session;
     }
     case "open": {
+      draftWarmup?.cancel();
+      if (command.maxMessages > 0) return openWindow(command, { kind: "session", sessionId: command.sessionId }, signal);
       const expectedCwd = projectCwd(command.cwd);
-      const session = await inspectSession(command.sessionId);
+      const session = await inspectSession(command.sessionId, undefined, signal);
       if (resolve(session.cwd || cwdDefault) !== expectedCwd) throw new Error(`session ${command.sessionId} belongs to ${session.cwd}, not ${expectedCwd}`);
+      signal.throwIfAborted();
       startFollower(command.sessionId);
       return session;
+    }
+    case "session-rename": {
+      // Rename a Session through the Host's session controller, as the official
+      // Session menu does (manager.ts:565-566). The source must belong to this
+      // runtime's project; the returned title is the Host's accepted one.
+      const sessionId = command.sessionId;
+      if (typeof sessionId !== "string" || sessionId === "") {
+        throw Object.assign(new Error("session id is required"), { code: "native/bad-request" });
+      }
+      if (typeof command.title !== "string" || command.title.trim() === "") {
+        throw Object.assign(new Error("title is required"), { code: "native/bad-request" });
+      }
+      await assertSession(sessionId);
+      const renamed = await root.sessionController.rename({ sessionId, title: command.title.trim() });
+      return { title: renamed?.title, seq: renamed?.seq };
     }
     case "session-fork": {
       // Fork one cold-readable exact event prefix into a new ordinary Session.
@@ -533,13 +755,21 @@ async function handle(command, signal = controlController.signal) {
     }
     case "open-subagent": {
       const expectedCwd = projectCwd(command.cwd);
-      const { sessionId: childSessionId, parentSessionId } = command;
-      if (!parentSessionId || !childSessionId || childSessionId === parentSessionId) throw new Error("A distinct parent and child session are required");
-      const address = { kind: "subagent", parentSessionId, childSessionId, mode: "continuable" };
-      await assertSession(parentSessionId);
-      await checkChildAddress(address);
-      const session = await assertSession(childSessionId, address);
+      const { sessionId: childSessionId, parentSessionId, mode } = command;
+      if (typeof parentSessionId !== "string" || !parentSessionId || typeof childSessionId !== "string" || !childSessionId || childSessionId === parentSessionId) {
+        throw Object.assign(new Error("A distinct parent and child session are required"), { code: "native/bad-request" });
+      }
+      if (!["one-shot", "continuable", "unknown"].includes(mode)) {
+        throw Object.assign(new Error("Subagent mode must be one-shot, continuable or unknown"), { code: "native/bad-request" });
+      }
+      const address = { kind: "subagent", parentSessionId, childSessionId, mode };
+      if (command.maxMessages > 0) return openWindow(command, address, signal);
+      // The official reader validates the child's direct parent and descriptor
+      // without requiring that parent (which may itself be a child) to be open.
+      await checkChildAddress(address, signal);
+      const session = await assertSession(childSessionId, address, signal);
       if (resolve(session.cwd) !== expectedCwd) throw new Error("The child session belongs to another project");
+      signal.throwIfAborted();
       childAddresses.set(childSessionId, address);
       startFollower(childSessionId, address);
       return session;
@@ -568,7 +798,7 @@ async function handle(command, signal = controlController.signal) {
       // the Go client can address `workspaceChanges/summary` without folding a
       // client-side projection of the Session log.
       await assertSession(command.sessionId, childAddresses.get(command.sessionId));
-      const inspection = await root.sessionController.inspect(command.sessionId);
+      const inspection = await inspect(command.sessionId);
       const changes = [];
       for (const event of inspection.events ?? []) {
         if (event?.type !== "workspace/changes") continue;
@@ -579,33 +809,38 @@ async function handle(command, signal = controlController.signal) {
       return changes;
     }
     case "send": {
-      const address = childAddresses.get(command.sessionId);
-      await assertSession(command.sessionId, address);
+      draftWarmup?.cancel();
       const requestId = String(command.promptId || randomUUID());
       const content = [{ type: "text", text: String(command.prompt ?? "") }];
-    for (const attachment of Array.isArray(command.attachments) ? command.attachments : []) {
-      if (!attachment || attachment.type !== "file" || typeof attachment.receiptId !== "string") continue;
-      content.push({ type: "file", receiptId: attachment.receiptId });
-    }
-      const delivery = command.mode === "steer" ? "steer" : "queue";
-      if (address) {
-        await prepareChildPrompt(address);
-        const { parentSessionId, childSessionId, mode } = address;
-        return admin.promptChild({ requestId, parentSessionId, childSessionId, mode, delivery, content }, signal);
+      for (const attachment of Array.isArray(command.attachments) ? command.attachments : []) {
+        if (attachment?.type === "file" && typeof attachment.receiptId === "string") {
+          content.push({ type: "file", receiptId: attachment.receiptId });
+        } else if (attachment?.type === "image" && typeof attachment.mediaType === "string" && typeof attachment.data === "string") {
+          content.push({ type: "image", mediaType: attachment.mediaType, data: attachment.data,
+            ...(typeof attachment.name === "string" && attachment.name !== "" ? { name: attachment.name } : {}) });
+        } else {
+          throw Object.assign(new Error("Invalid prompt attachment"), { code: "native/bad-request" });
+        }
       }
-      return root.fileUploads.prompt({ requestId, sessionId: command.sessionId, mode: delivery, content }, signal);
+      const delivery = command.mode === "steer" ? "steer" : "queue";
+      // The foreground composer and plugin Session face share prompt admission:
+      // it owns parent addressing, child file rejection, cancellation and the
+      // real Intl-resolved IANA/UTC clientTimeZone on both Host branches.
+      return sessionOperations.call(command.sessionId, "prompt", [content, delivery, requestId], signal);
     }
     case "page": {
-      await assertSession(command.sessionId, childAddresses.get(command.sessionId));
       const cursor = followCursors.get(command.sessionId);
       if (cursor === undefined) throw Object.assign(new Error("The session has no follow cursor yet"), { code: "native/not-ready" });
       const address = childAddresses.get(command.sessionId) ?? { kind: "session", sessionId: command.sessionId };
-      return root.sessionController.page({
+      // page validates the same durable address as follow. A separate full
+      // history inspection here would replay the entire log on every scroll.
+      const page = await root.sessionController.page({
         address,
         throughSeq: cursor,
         ...(Number.isSafeInteger(command.beforeSeq) && command.beforeSeq > 0 ? { beforeSeq: command.beforeSeq } : {}),
         ...(Number.isSafeInteger(command.maxMessages) && command.maxMessages > 0 ? { maxMessages: command.maxMessages } : {}),
-      }, controlController.signal);
+      }, signal);
+      return snapshotWithPaths(page);
     }
     case "tool-schema": {
       const tools = root.get("tools");
@@ -646,11 +881,17 @@ async function handle(command, signal = controlController.signal) {
         action: command.action,
       });
     }
-    case "cancel": {
-      const address = childAddresses.get(command.sessionId);
-      if (address) return root.subagents.interruptByParent(address.childSessionId, address.parentSessionId, address.mode);
-      await assertSession(command.sessionId);
-      return root.sessionController.cancel({ sessionId: command.sessionId });
+    case "cancel":
+      return sessionOperations.call(command.sessionId, "cancel", [], signal);
+    case "dismiss-question":
+      return dismissQuestion(command);
+    case "hold-question": {
+      const pending = pendingQuestions.get(String(command.callId));
+      if (!pending?.timeoutId || pending.sessionId !== command.sessionId ||
+          !await root.userQuestions.holdTimeout(pending.agent, pending.timeoutId)) {
+        throw new Error("question deadline is no longer available");
+      }
+      return { accepted: true };
     }
     case "timeout-question": {
       const callId = String(command.callId);
@@ -700,19 +941,28 @@ async function handle(command, signal = controlController.signal) {
       // it only starts once these settle. A teardown that never settles (seen
       // after a terminal exits on its own) would otherwise keep the runtime, and
       // the app's quit, waiting forever: bound each step and start the SDK bound.
-      const bounded = (work, ms) => Promise.race([
-        Promise.resolve().then(work).catch(() => {}),
-        new Promise(resolve => setTimeout(resolve, ms)),
-      ]);
+      const bounded = async (work, ms) => {
+        let timer;
+        try {
+          await Promise.race([
+            Promise.resolve().then(work).catch(() => {}),
+            new Promise(resolve => { timer = setTimeout(resolve, ms); }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
+      };
       try { await bounded(() => platform?.close(), 2000); await bounded(() => admin?.close(), 2000); }
       finally {
         if (shutdown) {
-          void shutdown.shutdown(0);
-          // The SDK sets its exit code once the tree disposes, but a handle left
-          // by a shell that exited on its own (observed with a ConPTY child)
-          // keeps Node's loop alive and the process never ends. The parent waits
-          // for this process, so bound it: reply is already out, teardown started.
-          setTimeout(() => process.exit(0), 6000);
+          // Keep the watchdog while Cordis disposes. Once disposal completes,
+          // a leaked ConPTY handle must still be bounded, but the timer itself
+          // must not keep an otherwise idle Host alive for six seconds.
+          const watchdog = setTimeout(() => process.exit(0), 6000);
+          void Promise.resolve(shutdown.shutdown(0)).then(
+            () => watchdog.unref(),
+            error => console.error("Native Host shutdown:", jsonError(error).message),
+          );
         }
       }
       return { closed: true };
@@ -730,7 +980,7 @@ installInteractions();
 // the package keeps booting and the controls report that the capability is
 // absent instead of recording a rating nowhere.
 function runtimePackage(pkg) {
-  return join(runtimeRoot, "node_modules", "@deepseek-ai", pkg, "package.json");
+  return join(installedPackageDir(runtimeRoot, "@deepseek-ai/" + pkg), "package.json");
 }
 async function mountMessageFeedback() {
   if (administration || root.get("messageFeedback")) return;
@@ -820,29 +1070,46 @@ async function mountProductAnalytics() {
     console.error("Native product analytics:", jsonError(error).message);
   }
 }
-const { runProfile } = await import(bootURL);
+await emitStartup("bootstrap");
+await prepareForkReader(runtimeRoot);
+const { runProfile, releaseBootCache } = await loadProfileBoot(bootURL, runtimeRoot,
+  unified ? officialModule(runtimeRoot, "dsh-app-boot") : undefined);
+await emitStartup("profile");
 const launch = await resolveNativeProfile(runtimeRoot, dshHome, managementHome);
+await emitStartup("plugins");
 const booted = await runProfile({ ...launch, environment: envSnapshot, args: [] });
 root = booted.ctx; shutdown = booted.shutdown;
+const draftWarmup = unified ? createDraftWarmup(root, runtimeRoot, controlController.signal) : undefined;
 if (!root.get("sessionController") || !root.get("typertGateway")) throw new Error("The installed SDK did not activate required native services");
+await emitStartup("history");
+inspect = await createSessionInspector(root, runtimeRoot);
+await emitStartup("administration");
 admin = await createAdministration(root, {
-  runtimeRoot, administration, managed: managementHome !== undefined, managedHome: managementHome ?? dshHome, assertSession, emitEvent,
+  runtimeRoot, administration, managed: managementHome !== undefined, assertSession, emitEvent,
   emitStream: ({ streamId, ...message }) => emit({ kind: "stream", id: streamId, ...message }),
 });
-if (administration) {
-  const { platformClientHeaders } = await import(officialModule(runtimeRoot, "dsh-deepseek-account"));
-  platform = createNativePlatform(root, { emitEvent, platformClientHeaders });
+if (servesManagement) {
+  // Only the usage and top-up pages need the account Platform service. When an
+  // installed kernel moves its helpers again, settings, plugins and accounts
+  // keep their runtime; those two pages report the service as unavailable.
+  try {
+    const { platformClientHeaders } = await loadAccountHelpers(runtimeRoot);
+    platform = createNativePlatform(root, { emitEvent, platformClientHeaders });
+  } catch (error) {
+    console.error("Native Platform:", jsonError(error).message);
+  }
 }
 // Host services the installed runtime does not ship. They mount on the plane
 // that owns their data: Session reading on the project runtime, connector
 // accounts on the administration runtime that loads enabled bundles.
-await installNativeServices(root, { administration });
+await emitStartup("services");
+await installNativeServices(root, { administration, inspect });
 // The Plugins page follows connector accounts through the official watch
 // stream (ui-connector-account/src/index.ts:105-135). The native protocol is
 // request/response, so this runtime subscribes once and forwards each frame as
 // one event; the shell applies it with the same validator the Web client uses.
 let connectorWatch;
-if (administration) {
+if (servesManagement) {
   const accounts = root.get("connectorAccounts");
   if (accounts) {
     const controller = new AbortController();
@@ -859,12 +1126,12 @@ if (administration) {
     })();
   }
 }
+releaseBootCache?.();
+await emitStartup("extensions");
 if (!administration) {
-  await mountMessageFeedback();
-  await mountJobController();
-  await mountWorkspaceChanges();
-  await mountPresentTool();
-  await mountProductAnalytics();
+  root.on("goal/activation-changed", payload => emitEvent({
+    sessionId: payload.sessionId, type: "goal/activation-changed", raw: payload,
+  }));
   root.on("api-session/status", (id, running) => { const event = { sessionId: id, type: "status", status: running ? "running" : "ready" }; emitEvent(event); sessionOperations?.event(event); });
   root.on("api-session/error", (id, message) => { const event = { sessionId: id, type: "error", status: "error", error: { code: "agent/error", message } }; emitEvent(event); sessionOperations?.event(event); });
   sessionOperations = createSessionOperations({ root, admin, assertSession, prepareChildPrompt, addressOf: id => childAddresses.get(id) ?? {kind:"session",sessionId:id}, eventFromFrame, snapshotWithPaths, eventWithPaths, emit, lifetime: controlController.signal });
@@ -874,7 +1141,55 @@ if (!administration) {
 // A native connection owns one Host process; its release cannot change in-place.
 const moduleRegistry = root.get("clientModules");
 if (!moduleRegistry) throw new Error("native modules: official Host registry failed to activate");
-emit({ kind: "ready", profile: launch.profile, home: dshHome, moduleRelease: moduleRegistry.graph().release });
+// The desktop's client halves follow the same active-module graph the browser
+// gets: the ready handshake carries the composed entries once, and a graph
+// change (a bundle enabled, disabled, or rebuilt) publishes the new entries.
+const clientModuleEntries = () => moduleRegistry.graph()?.entries?.map(entry => entry.id) ?? [];
+const releaseClientModules = typeof moduleRegistry.onGraphChanged === "function"
+  ? moduleRegistry.onGraphChanged(() => emitEvent({ type: "client-modules/changed", raw: { entries: clientModuleEntries() } }))
+  : undefined;
+if (releaseClientModules) controlController.signal.addEventListener("abort", releaseClientModules, { once: true });
+
+// Where the launcher enabled a compile cache, persist it before ready. Node's
+// flushCompileCache is synchronous; doing the cold write after the handshake
+// can freeze the event loop for tens of seconds while the desktop already looks
+// interactive. Older Node releases simply skip this optimization.
+let flushCompileCache;
+try {
+  const nodeModule = await import("node:module");
+  flushCompileCache = typeof nodeModule.flushCompileCache === "function" ? nodeModule.flushCompileCache : undefined;
+} catch {
+  flushCompileCache = undefined;
+}
+if (!process.env.NODE_COMPILE_CACHE) flushCompileCache = undefined;
+startupMs.flush = Math.round(performance.now());
+if (flushCompileCache) {
+  try { flushCompileCache(); } catch {}
+}
+
+// Same capability test as dsh-host-plugin-inventory. The native manager can
+// avoid reading every plugin's localized inventory twice on its first visit.
+emit({ kind: "ready", profile: launch.profile, home: dshHome, moduleRelease: moduleRegistry.graph().release, clientModules: clientModuleEntries(), pluginManagerAvailable: root.get("pluginManager") !== undefined,
+  startupMs: { ...startupMs, ready: Math.round(performance.now()) } });
+
+// Page-level plugins mount after the handshake: the first screen is the session
+// list and the composer, and none of these serve it. Each one owns its own
+// failure, so a missing capability reports itself on its page instead of
+// keeping the shell waiting.
+if (!administration) {
+  for (const mount of [mountMessageFeedback, mountJobController, mountWorkspaceChanges, mountPresentTool, mountProductAnalytics]) {
+    setTimeout(() => { void mount(); }, 0).unref?.();
+  }
+}
+
+// Persist later compilations periodically. The cold graph was flushed before
+// ready, so this timer never holds the first interactive request behind the
+// initial multi-second cache write.
+if (flushCompileCache) {
+  const flush = () => { try { flushCompileCache(); } catch {} };
+  const steadyFlush = setInterval(flush, 15_000);
+  steadyFlush.unref?.();
+}
 
 const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 input.on("line", (line) => {

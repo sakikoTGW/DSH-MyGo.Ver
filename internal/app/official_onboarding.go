@@ -341,7 +341,7 @@ func (a *desktop) onboardingCreditPage(c *ui.Context, layout onboardingLayout, p
 			// may move on second. A control that cannot act is disabled rather
 			// than hidden.
 			funded, canRecharge := a.onboardingCreditFunded(), a.onboardingRechargeAvailable()
-			ui.Row(c).Gap(24).Children(func() {
+			renderActions := func() {
 				primaryLabel, laterLabel := "onboardingContinue", "onboardingFundedTopUp"
 				if !funded {
 					primaryLabel, laterLabel = "onboardingTopUp", "onboardingLater"
@@ -361,7 +361,14 @@ func (a *desktop) onboardingCreditPage(c *ui.Context, layout onboardingLayout, p
 						a.onboardingCreditLater()
 					}
 				}
-			})
+			}
+			if copyWidth < 344 {
+				// Preserve both 160px targets by stacking them before the copy column
+				// becomes too narrow for the official 160px + 24px + 160px row.
+				ui.Column(c).Gap(12).AlignItems(ui.Center).Children(renderActions)
+			} else {
+				ui.Row(c).Gap(24).Children(renderActions)
+			}
 		})
 	})
 }

@@ -194,6 +194,9 @@ func TestSidebarPinGestureSavesState(t *testing.T) {
 
 func TestSidebarPinnedOrderNewestFirstPersists(t *testing.T) {
 	a := testSidebarDesktop(t)
+	// The saved pin order is the Manual-mode layout; Last updated sorts both
+	// partitions by recency instead (official workspace README:38).
+	a.workspaceSort = "manual"
 	a.sessions = []dsh.Session{
 		{ID: "chat-a", Title: "甲会话", UpdatedAt: 3000},
 		{ID: "chat-b", Title: "乙会话", UpdatedAt: 2000},

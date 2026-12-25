@@ -34,7 +34,7 @@ func actionCardHostResponse(t *testing.T, a *desktop, decision *actionCardDecisi
 		decisions[card.ID] = *decision
 	}
 	raw, err := json.Marshal(map[string]any{
-		"proposals": map[string]any{card.ID: map[string]any{"cardId": card.ID, "action": card.Action, "title": card.Title, "brief": card.Brief, "details": card.Details}},
+		"proposals": map[string]any{card.ID: map[string]any{"cardId": card.ID, "turn": card.Turn, "action": card.Action, "title": card.Title, "brief": card.Brief, "details": card.Details}},
 		"decisions": decisions,
 	})
 	if err != nil {
@@ -90,6 +90,48 @@ func TestPluginRecommendationDirectoryLoadingThenNavigates(t *testing.T) {
 	}
 	if a.plugins.bundle("example-plugin").Enabled || acts != 0 {
 		t.Fatal("opening details enabled the plugin")
+	}
+}
+
+func TestPluginRecommendationInstallableRequiresExplicitEnable(t *testing.T) {
+	a := pluginRecommendationTurn(t)
+	id := a.transcript.rows[1].MessageID
+	var decision *actionCardDecision
+	acts := 0
+	a.plugins.call = func(service, method string, args []any, done func(json.RawMessage, error)) {
+		switch service + "/" + method {
+		case "actionCards/view":
+			done(actionCardHostResponse(t, a, decision), nil)
+		case "pluginRecommendations/describe":
+			done(json.RawMessage(`{"status":"installable","title":{"zh":"示例连接器","en":"Example"},"description":{"zh":"读取示例文档","en":"Read example documents"}}`), nil)
+		case "actionCards/act":
+			acts++
+			if acts != 1 || len(args) < 3 || len(args) > 4 || args[0] != a.sessionID || args[1] != id || args[2] != "enable" {
+				t.Fatalf("unexpected card action: %#v", args)
+			}
+			if len(args) == 4 {
+				if payload, _ := json.Marshal(args[3]); string(payload) != "null" {
+					t.Fatalf("unexpected install payload: %s", payload)
+				}
+			}
+			decision = &actionCardDecision{CardID: id, Action: "enable_official_plugin", Phase: "failed", Data: json.RawMessage(`{"pendingBuilds":["example"]}`)}
+			raw, _ := json.Marshal(map[string]any{"status": "settled", "decision": decision})
+			done(raw, nil)
+		default:
+			t.Fatalf("unexpected call %s/%s", service, method)
+		}
+	}
+	view := pluginRecommendationView(a)
+	view.Frame()
+	if acts != 0 || !view.HasText("示例连接器") || !view.HasText("读取示例文档") || !slices.Contains(view.Texts(), "安装并启用") {
+		t.Fatalf("missing installable offer: %v", view.Texts())
+	}
+	if err := view.Click("安装并启用"); err != nil {
+		t.Fatal(err)
+	}
+	view.Frame()
+	if acts != 1 || !view.HasText("安装脚本需要批准，请前往插件页确认。") {
+		t.Fatalf("missing script approval guidance: %v", view.Texts())
 	}
 }
 

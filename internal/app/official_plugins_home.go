@@ -17,6 +17,7 @@ var pluginConfigurations = []pluginConfiguration{
 	{"web-search", "网页搜索与获取", "选择网页搜索与网页获取使用的提供方。", "dsh-client-ui-settings-web-search", []string{"web", "web-search-deepseek", "web-deepseek-api"}, []string{"web"}},
 	{"agent-loop", "Agent 循环", "控制 Agent 派发工具调用的方式。", "dsh-client-ui-settings-agent-loop", []string{"agent-loop"}, []string{"agent-loop"}},
 	{"shell", "终端", "限制每条命令最多能跑多久、最多输出多少内容。", "dsh-client-ui-settings-shell", []string{"bash-sandbox", "pwsh-sandbox"}, []string{"bash-sandbox", "pwsh-sandbox"}},
+	{"ui-cua", "自动电脑操作", "允许智能体直接操作电脑上的应用程序。", "dsh-cua", []string{"ui-cua"}, []string{"ui-cua"}},
 }
 
 func (a *desktop) servedPluginConfigurations() []pluginConfiguration {
@@ -251,7 +252,7 @@ func (a *desktop) pluginItemDetailHead(c *ui.Context) {
 	// (module.css:1482-1495). The 8px under the title is .detailMain's gap to
 	// the one-liner the page's own header draws next (module.css:1502-1507).
 	ui.Column(c).FillWidth().Margin(20, 0, 0).Padding(0, 0, 8, 0).Children(func() {
-		appText(c, officialTextFrom(c, item.Owner, item.Title)).FontSize(20).FontWeight(500).FixedLineHeight(28).
+		appText(c, settingsSectionName(c, item.ID)).FontSize(20).FontWeight(500).FixedLineHeight(28).
 			Role(ui.RoleHeading).Level(3)
 	})
 }
@@ -262,6 +263,9 @@ func (a *desktop) pluginItemDetailHead(c *ui.Context) {
 // item page through the shared settings.section view, and README.zh.md:92,104
 // makes the plugin page and Settings list the same pages).
 func (a *desktop) openPluginSettings(id string) {
+	if id == "ui-cua" {
+		a.computerUse = nil
+	}
 	p := &a.plugins
 	p.SettingsPage = id
 	a.settings.dialogOpen = true
@@ -282,6 +286,7 @@ func (a *desktop) pluginSettingsOverlay(c *ui.Context) {
 	if a.settings.dialogOpen {
 		return
 	}
+	a.computerUse = nil
 	p.SettingsPage = ""
 	a.panel = "plugins"
 }
@@ -328,22 +333,37 @@ func (a *desktop) pluginConfigurationGroup(c *ui.Context) {
 		ui.Column(c).FillWidth().Gap(2).Children(func() {
 			for _, item := range items {
 				item := item
-				// module.css:386-416: an 8px card inset, 14px between a 48px icon and
-				// the name block, radius-xl 20, radius-lg 16 on the icon frame; the
-				// name is 14/20 and the one-liner 13/18 in label-tertiary.
-				row := ui.ButtonBase(c.Key("plugin-config/"+item.ID)).Row().FillWidth().Margin(0, -8).Padding(8).Gap(14).Radius(20).AlignItems(ui.Center).Label(officialTextFrom(c, item.Owner, item.Title)).Cursor(ui.CursorPointer)
-				if row.Hovered() {
-					row.Background(c.Theme().SurfaceHover)
+				title := officialTextFrom(c, item.Owner, item.Title)
+				description := officialTextFrom(c, item.Owner, item.Description)
+				if item.ID == "ui-cua" {
+					title = settingsSectionName(c, item.ID)
+					description = localizedText(c, item.Description, "Allow the agent to operate desktop apps you approve.")
 				}
-				row.Children(func() {
-					ui.Box(c).Size(48, 48).Shrink(0).Radius(16).Border(.5, c.Theme().Border).Center().Children(func() { pluginConfigurationArtwork(c, item.ID) })
-					ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-						appText(c, officialTextFrom(c, item.Owner, item.Title)).FontSize(14).FontWeight(500).FixedLineHeight(20).SingleLine()
-						appText(c, officialTextFrom(c, item.Owner, item.Description)).FontSize(13).TextColor(c.Theme().TextMuted).FixedLineHeight(18).FillWidth().SingleLine()
+				ui.Row(c.Key("plugin-row/" + item.ID)).FillWidth().AlignItems(ui.Center).Gap(16).Children(func() {
+					// module.css:386-416: an 8px card inset, 14px between a 48px icon and
+					// the name block, radius-xl 20, radius-lg 16 on the icon frame; the
+					// name is 14/20 and the one-liner 13/18 in label-tertiary.
+					row := ui.ButtonBase(c.Key("plugin-config/"+item.ID)).Row().Grow(1).MinWidth(0).Margin(0, -8).Padding(8).Gap(14).Radius(20).AlignItems(ui.Center).Label(title).Cursor(ui.CursorPointer)
+					if row.Hovered() {
+						row.Background(c.Theme().SurfaceHover)
+					}
+					row.Children(func() {
+						ui.Box(c).Size(48, 48).Shrink(0).Radius(16).Border(.5, c.Theme().Border).Center().Children(func() { pluginConfigurationArtwork(c, item.ID) })
+						ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+							appText(c, title).FontSize(14).FontWeight(500).FixedLineHeight(20).SingleLine()
+							appText(c, description).FontSize(13).TextColor(c.Theme().TextMuted).FixedLineHeight(18).FillWidth().SingleLine()
+						})
 					})
+					if row.Clicked() {
+						a.openPluginSettings(item.ID)
+					}
+					if item.ID == "ui-cua" {
+						entry, _ := a.settingsNamespace(item.ID)
+						a.computerUseEnableSwitch(c, entry)
+					}
 				})
-				if row.Clicked() {
-					a.openPluginSettings(item.ID)
+				if item.ID == "ui-cua" && a.settings.saveFailed[item.ID] {
+					appText(c, localizedText(c, "设置未保存，请重试。", "Could not save. Try again.")).FontSize(13).TextColor(c.Theme().Danger)
 				}
 			}
 		})
@@ -358,8 +378,9 @@ var pluginConfigArtwork = func() map[string]*ui.SVG {
 	const terminal = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" fill="none"><path d="M10 11L16.606 17.606C16.6841 17.6841 16.6841 17.8107 16.606 17.8888L10 24.4948" stroke="#679EFE" stroke-width="3.5"/><path d="M20.1211 24.4946H26.8685" stroke="#679EFE" stroke-width="3.5"/></svg>`
 	const loop = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" fill="none"><path d="M18.0486 28.4901C12.0858 28.4901 7.25195 23.6562 7.25195 17.6934C13.2148 17.6934 18.0486 22.5272 18.0486 28.4901Z" fill="#A797FC"/><path d="M18.0486 6.89667C12.0858 6.89667 7.25195 11.7305 7.25195 17.6934C13.2148 17.6934 18.0486 12.8595 18.0486 6.89667Z" fill="url(#a)"/><path d="M18.0485 28.4901C24.0114 28.4901 28.8452 23.6562 28.8452 17.6934C22.8824 17.6934 18.0485 22.5272 18.0485 28.4901Z" fill="#4561EE"/><path d="M18.0485 6.89667C24.0114 6.89667 28.8452 11.7305 28.8452 17.6934C22.8824 17.6934 18.0485 12.8595 18.0485 6.89667Z" fill="#658EFF"/><defs><linearGradient id="a" x1="16.7911" y1="16.1655" x2="8.98192" y2="8.74289" gradientUnits="userSpaceOnUse"><stop stop-color="#A23AE7"/><stop offset="1" stop-color="#E2E2E2"/></linearGradient></defs></svg>`
 	const search = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" fill="none"><path d="M26.5362 26.9865L22.3813 22.8317" stroke="#658EFF" stroke-width="3"/><circle cx="15.7661" cy="16.2159" r="6.2056" stroke="url(#a)" stroke-width="4"/><defs><linearGradient id="a" x1="9" y1="10" x2="23" y2="22" gradientUnits="userSpaceOnUse"><stop stop-color="#41e1ac"/><stop offset="1" stop-color="#658eff"/></linearGradient></defs></svg>`
+	const computer = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" fill="none"><rect x="4" y="6" width="28" height="20" rx="4" fill="#679EFE"/><path d="M11 30H23" stroke="#679EFE" stroke-width="3" stroke-linecap="round"/><path d="M17 13L24 31L26 23L34 21Z" fill="#254B94" stroke="#FFFFFF" stroke-width="1.5" stroke-linejoin="round"/></svg>`
 	result := map[string]*ui.SVG{}
-	for id, source := range map[string]string{"shell": terminal, "agent-loop": loop, "web-search": search} {
+	for id, source := range map[string]string{"shell": terminal, "agent-loop": loop, "web-search": search, "ui-cua": computer} {
 		image, err := ui.ParseSVG([]byte(source))
 		if err != nil {
 			panic(err)

@@ -318,13 +318,14 @@ type Renderer struct {
 	// post, presentLater, and failed is why that failed; wake is what Ready
 	// was given meanwhile, or while refreshing tells that a frame that
 	// changed nothing waits for the display's next refresh (waitRefresh).
-	lat          latency
-	pending      bool
-	refreshing   bool
-	post         func(func())
-	presentLater func()
-	failed       error
-	wake         func()
+	lat               latency
+	pending           bool
+	refreshing        bool
+	post              func(func())
+	presentLater      func()
+	deferFirstPresent bool
+	failed            error
+	wake              func()
 	// cost is what the last frames cost (latency.go), and wakeLater runs wake on
 	// the main thread, once the screen has room for the frame Ready held back.
 	cost      frameCost
@@ -963,6 +964,10 @@ func (r *Renderer) imageView(img *scene.Image) uintptr {
 	return t.srv
 }
 
+// DeferFirstPresent keeps the window responsive while DXGI processes
+// the first present. Subsequent frames use normal display pacing.
+func (r *Renderer) DeferFirstPresent() { r.deferFirstPresent = true }
+
 // Render draws s into the window and presents it.
 func (r *Renderer) Render(s *scene.Scene) error {
 	if r.dev.replaced() {
@@ -1024,6 +1029,12 @@ func (r *Renderer) Render(s *scene.Scene) error {
 	// one it held maxHeld, when each frame waits for the composition that
 	// shows it, and the frame of a new size for DWM at most two refreshes,
 	// none of them waiting in Present long (uncapped.go).
+	if r.deferFirstPresent && r.post != nil && r.frame == 1 {
+		r.deferFirstPresent = false
+		r.lat.take()
+		r.presentAside()
+		return nil
+	}
 	sync := uintptr(1)
 	if resized || r.presentsUncapped() {
 		sync = 0

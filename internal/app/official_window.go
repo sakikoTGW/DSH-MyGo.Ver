@@ -212,6 +212,10 @@ func (w *windowChrome) ordinaryQuitCurrent(epoch uint64) bool {
 // installWindowChrome wires the main window's close and quit behavior and adds
 // the tray. It runs once, from WhenReady, before the user can reach either.
 func (a *desktop) installWindowChrome() {
+	// A first paint during NewWindow can precede assignment of a.window.
+	if a.titleButtonsTheme != "" {
+		a.window.SetWindowButtonsTheme(a.titleButtonsTheme)
+	}
 	a.window.OnClose(func(e *mygo.CloseEvent) {
 		// The acceptance harness cannot reach the tray or a native confirmation
 		// dialog, so the instrumentation build closes for real; the shipped build
@@ -226,6 +230,10 @@ func (a *desktop) installWindowChrome() {
 			return
 		}
 		e.PreventDefault()
+		if a.devRestartRequested() {
+			a.requestQuit()
+			return
+		}
 		// The draft lives in this process, unlike the official page's state, so
 		// an unwritable draft keeps the window visible instead of losing it
 		// (main.go's previous close handler).
@@ -386,12 +394,10 @@ func (a *desktop) activeTasksNow() bool {
 	return len(a.pending) > 0
 }
 
-// quitHosts lists the connected runtimes the inspection asks: the selected
-// project's client plus every runtime this launch still holds. The official
-// shell asks the application's one Host (main.ts:1266); this shell can hold one
-// Host per opened project.
-func (a *desktop) quitHosts() []quitHost {
-	hosts := make([]quitHost, 0, len(a.runtimes)+1)
+// A foreground workspace, its management role and other shared projects can
+// all reference the same process. Isolated background Hosts still own tasks.
+func (a *desktop) connectedHosts() []*dsh.Client {
+	hosts := make([]*dsh.Client, 0, len(a.runtimes)+1)
 	seen := map[*dsh.Client]bool{}
 	add := func(client *dsh.Client) {
 		if client == nil || seen[client] {
@@ -406,6 +412,15 @@ func (a *desktop) quitHosts() []quitHost {
 		if runtime != nil {
 			add(runtime.client)
 		}
+	}
+	return hosts
+}
+
+func (a *desktop) quitHosts() []quitHost {
+	clients := a.connectedHosts()
+	hosts := make([]quitHost, len(clients))
+	for i, client := range clients {
+		hosts[i] = client
 	}
 	return hosts
 }

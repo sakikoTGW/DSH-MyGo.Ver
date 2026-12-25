@@ -3104,7 +3104,8 @@ func Toolbar(c *Context, fn func()) Element {
 // 0.6 seconds, at once as anchor gets the keyboard focus from the
 // keyboard, and at once too within 0.4 seconds of another tip going, as
 // the pointer moves along a toolbar; the theme's TooltipDelay changes
-// both. It goes as the pointer leaves anchor
+// both, and anchor's own TooltipDelay one control's. It goes as the
+// pointer leaves anchor
 // or presses it, as a menu or popover of anchor opens, and with Escape,
 // until the pointer comes back or the focus does; it does not show while
 // that menu or popover shows. Over elements inside one another, the
@@ -5013,7 +5014,9 @@ func (_handle Element) DragVelocity() (float32, float32) {
 
 // DragWindow makes the element a handle that moves the window, such as the
 // title bar of a frameless window. A double click on it maximizes the
-// window, as on a title bar.
+// window, as on a title bar. On a button explicitly marked DragWindow,
+// a click still activates the button. Moving past the drag threshold
+// moves the window instead.
 func (_handle Element) DragWindow() Element {
 	_node := _handle.node()
 	if _node == nil {
@@ -8552,6 +8555,22 @@ func (_handle Element) Tooltip(s string) Element {
 	_ctx := _node.c
 	_ = _ctx
 	return wrapElement(_node.Tooltip(s))
+}
+
+// TooltipDelay sets how long the pointer rests on the element before its tip
+// shows, in place of the theme's (Theme.TooltipDelay), which every other
+// element keeps: a control may show its tip sooner than the rest of the window,
+// as the installed client's ExpandButton does at half a second. It changes the
+// tip TooltipBase and Tooltip show on the element; a negative delay shows it at
+// once, as the theme's does, and 0 keeps the theme's.
+func (_handle Element) TooltipDelay(d time.Duration) Element {
+	_node := _handle.node()
+	if _node == nil {
+		return Element{}
+	}
+	_ctx := _node.c
+	_ = _ctx
+	return wrapElement(_node.TooltipDelay(d))
 }
 
 // Top, Right, Bottom and Left place an Absolute element. On an element in

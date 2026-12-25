@@ -1020,7 +1020,7 @@ func (s *nativeSidebarRightService) openIn(state *rightbarPanelState, address st
 	}
 	tab := &rightbarTabRecord{id: state.minter.Next("tab"), kind: kind, resource: resource, navigationAddress: address, title: registration.title(address), navigationParams: options["params"], navigationRevision: 1, lifetime: nativeplugin.NewLifetimeSignal(), document: documentPreviewState{wrap: true}}
 	if target.Host == dockkit.HostFloat && replacing != nil {
-		if err := s.replaceFloatingTab(state, target, replacing, tab); err != nil {
+		if err := a.replaceFloatingRightbarTab(state, target, replacing, tab); err != nil {
 			return err
 		}
 		surface = state.dock
@@ -1064,9 +1064,7 @@ func (s *nativeSidebarRightService) closeIn(state *rightbarPanelState, id string
 	if !a.removeRightbarRecord(state, id) {
 		return errors.New("sidebarRight: tab close was refused")
 	}
-	state.projectDockSelection()
-	a.rightbarDockCommit(state)
-	s.changed()
+	a.commitRightbarTabClose(state)
 	return nil
 }
 

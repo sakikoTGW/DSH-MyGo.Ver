@@ -13,9 +13,9 @@ package sidebarfiles
 //
 // This file is the local equivalent for the patterns the walk can read itself:
 // a `.gitignore` file's comments, blank lines, `!` negations, trailing `/`
-// directory rules, leading `/` anchoring, `*`/`?`/`[...]`/`**` wildcards, and
-// the root `.git/info/exclude`. What it cannot read is stated in
-// `localWorkspaceSearch` (official_files_page.go), which is the only caller.
+// directory rules, leading `/` anchoring, `*`/`?`/`[...]`/`**` wildcards, the
+// root `.git/info/exclude`, and the higher-priority `.ignore` chain. Remaining
+// limits are stated in `localWorkspaceSearch` (official_files_page.go).
 
 import (
 	"os"
@@ -292,28 +292,139 @@ func matchRuneClass(pattern []rune, r rune) (end int, closed, matched bool) {
 	return 0, false, false
 }
 
+// IgnoreMatch records whether a path has no matching rule, an exclusion, or
+// an explicit whitelist. A whitelist can override a lower-priority source.
+type IgnoreMatch uint8
+
+const (
+	IgnoreMatchNone IgnoreMatch = iota
+	IgnoreMatchIgnored
+	IgnoreMatchWhitelisted
+)
+
+type ignoreSources uint8
+
+const (
+	ignoreGit ignoreSources = 1 << iota
+	ignoreDot
+	ignoreGlobal
+)
+
+type parentDotIgnore struct {
+	prefix string
+	file   IgnoreFile
+}
+
 // IgnoreMatcher reports which workspace paths the workspace's ignore files
 // leave out. It reads each ignore file once, so one matcher serves one walk;
 // a new walk takes a new matcher and sees edited ignore files.
 type IgnoreMatcher struct {
-	root  string
-	files map[string]IgnoreFile
+	root       string
+	sources    ignoreSources
+	files      map[string]IgnoreFile
+	gitExclude IgnoreFile
+	global     IgnoreFile
+	parentDot  []parentDotIgnore
 }
 
-// NewIgnoreMatcher returns a matcher for the workspace rooted at root.
+// NewIgnoreMatcher returns a matcher for Git ignore files below root and the
+// complete .ignore ancestor chain. The .ignore chain overrides the Git chain.
 func NewIgnoreMatcher(root string) *IgnoreMatcher {
-	return &IgnoreMatcher{root: root, files: make(map[string]IgnoreFile, 4)}
+	return newIgnoreMatcher(root, ignoreGit|ignoreDot)
 }
 
-// Ignored reports whether path, `/`-joined and relative to the workspace root,
-// is left out by the workspace's ignore files.
-//
-// The rules of the root's `.git/info/exclude` apply first, then each
-// `.gitignore` from the root down to the path's own directory, so a deeper
-// file overrides a shallower one and, inside one file, the last matching rule
-// decides (gitignore(5), "PATTERN FORMAT"). An ignored directory takes its
-// subtree with it, as it does for ripgrep: a `!` rule below it re-includes
-// nothing, because the walk never enters it.
+// NewGitIgnoreMatcher returns a matcher for .gitignore files and the root's
+// .git/info/exclude (the common directory's exclude for linked worktrees),
+// without .ignore files.
+func NewGitIgnoreMatcher(root string) *IgnoreMatcher {
+	return newIgnoreMatcher(root, ignoreGit)
+}
+
+// NewDotIgnoreMatcher returns a matcher for .ignore files above and below root,
+// independently of Git repository boundaries. root itself is not pruned.
+func NewDotIgnoreMatcher(root string) *IgnoreMatcher {
+	return newIgnoreMatcher(root, ignoreDot)
+}
+
+func newIgnoreMatcher(root string, sources ignoreSources) *IgnoreMatcher {
+	m := &IgnoreMatcher{root: root, sources: sources, files: make(map[string]IgnoreFile, 4)}
+	if sources&ignoreGit != 0 {
+		m.gitExclude = m.readGitExclude()
+	}
+	if sources&ignoreDot != 0 {
+		m.parentDot = m.readParentDotIgnores()
+	}
+	return m
+}
+
+func (m *IgnoreMatcher) readParentDotIgnores() []parentDotIgnore {
+	root, err := filepath.Abs(m.root)
+	if err != nil {
+		return nil
+	}
+	var parents []parentDotIgnore
+	for dir := filepath.Dir(root); dir != root; {
+		if data, err := os.ReadFile(filepath.Join(dir, ".ignore")); err == nil {
+			if prefix, err := filepath.Rel(dir, root); err == nil {
+				parents = append(parents, parentDotIgnore{prefix: filepath.ToSlash(prefix), file: ParseIgnoreFile("", data)})
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return parents
+}
+
+// readGitExclude resolves the repository-wide exclude once for this walk.
+// Pinned rg 15 reads a gitfile's commondir/info/exclude; it does not fall back
+// to the gitdir's private info/exclude when commondir is absent or unreadable.
+// The rules remain based at the worktree root, not their physical directory
+// (.research/evidence/parity55/files/commondir-oracle.json).
+func (m *IgnoreMatcher) readGitExclude() IgnoreFile {
+	gitDir := filepath.Join(m.root, ".git")
+	marker, err := os.Stat(gitDir)
+	if err != nil {
+		return IgnoreFile{}
+	}
+	if marker.Mode().IsRegular() {
+		data, err := os.ReadFile(gitDir)
+		if err != nil {
+			return IgnoreFile{}
+		}
+		target, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir: ")
+		if !ok || target == "" {
+			return IgnoreFile{}
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(m.root, target)
+		}
+		common, err := os.ReadFile(filepath.Join(target, "commondir"))
+		if err != nil {
+			return IgnoreFile{}
+		}
+		gitDir = strings.TrimSpace(string(common))
+		if gitDir == "" {
+			return IgnoreFile{}
+		}
+		if !filepath.IsAbs(gitDir) {
+			gitDir = filepath.Join(target, gitDir)
+		}
+	} else if !marker.IsDir() {
+		return IgnoreFile{}
+	}
+	data, err := os.ReadFile(filepath.Join(gitDir, "info", "exclude"))
+	if err != nil {
+		return IgnoreFile{}
+	}
+	return ParseIgnoreFile("", data)
+}
+
+// Ignored reports whether path, `/`-joined and relative to root, is excluded.
+// Each ancestor's sources are combined before deciding whether its subtree is
+// pruned. A rule below an excluded ancestor cannot restore the path.
 func (m *IgnoreMatcher) Ignored(path string, isDir bool) bool {
 	path = strings.TrimPrefix(strings.TrimPrefix(path, "./"), "/")
 	if path == "" || path == "." {
@@ -321,42 +432,76 @@ func (m *IgnoreMatcher) Ignored(path string, isDir bool) bool {
 	}
 	segments := strings.Split(path, "/")
 	for i := 1; i < len(segments); i++ {
-		if m.ignoredSelf(strings.Join(segments[:i], "/"), true) {
+		if m.Match(strings.Join(segments[:i], "/"), true) == IgnoreMatchIgnored {
 			return true
 		}
 	}
-	return m.ignoredSelf(path, isDir)
+	return m.Match(path, isDir) == IgnoreMatchIgnored
 }
 
-// ignoredSelf applies the ignore files of path's directories to the path
-// itself, deepest last.
-func (m *IgnoreMatcher) ignoredSelf(path string, isDir bool) bool {
-	ignored := false
-	for _, file := range m.filesFor(path) {
+// Match returns the last matching decision for path, `/`-joined and relative
+// to root. It does not prune ancestors: callers combining separate source
+// matchers must combine their decisions before checking ancestor exclusions.
+func (m *IgnoreMatcher) Match(path string, isDir bool) IgnoreMatch {
+	path = strings.TrimPrefix(strings.TrimPrefix(path, "./"), "/")
+	if path == "" || path == "." {
+		return IgnoreMatchNone
+	}
+	match := IgnoreMatchNone
+	apply := func(file IgnoreFile, relative string) {
 		for _, rule := range file.Rules {
-			if rule.matches(file.Base, path, isDir) {
-				ignored = !rule.Negate
+			if rule.matches(file.Base, relative, isDir) {
+				match = IgnoreMatchIgnored
+				if rule.Negate {
+					match = IgnoreMatchWhitelisted
+				}
 			}
 		}
 	}
-	return ignored
+	for _, file := range m.filesFor(path, ignoreGlobal|ignoreGit) {
+		apply(file, path)
+	}
+	for i := len(m.parentDot) - 1; i >= 0; i-- {
+		parent := m.parentDot[i]
+		apply(parent.file, parent.prefix+"/"+path)
+	}
+	for _, file := range m.filesFor(path, ignoreDot) {
+		apply(file, path)
+	}
+	return match
 }
 
-// filesFor returns the ignore files that govern path, outmost first: the root's
-// `.git/info/exclude`, the root's `.gitignore`, then each directory's
-// `.gitignore` from the root down to path's parent.
-func (m *IgnoreMatcher) filesFor(path string) []IgnoreFile {
+// filesFor returns the selected source files in shallowest-to-deepest order.
+func (m *IgnoreMatcher) filesFor(path string, sources ignoreSources) []IgnoreFile {
+	sources &= m.sources
+	if sources == 0 {
+		return nil
+	}
 	files := make([]IgnoreFile, 0, 4)
-	files = append(files, m.read("", ".git/info/exclude"), m.read("", ".gitignore"))
 	segments := strings.Split(path, "/")
-	base := ""
-	for _, segment := range segments[:len(segments)-1] {
-		if base == "" {
-			base = segment
-		} else {
-			base += "/" + segment
+	if sources&ignoreGlobal != 0 {
+		files = append(files, m.global)
+	}
+	if sources&ignoreGit != 0 {
+		files = append(files, m.gitExclude)
+	}
+	for _, source := range []struct {
+		kind ignoreSources
+		name string
+	}{{ignoreGit, ".gitignore"}, {ignoreDot, ".ignore"}} {
+		if sources&source.kind == 0 {
+			continue
 		}
-		files = append(files, m.read(base, ".gitignore"))
+		files = append(files, m.read("", source.name))
+		base := ""
+		for _, segment := range segments[:len(segments)-1] {
+			if base == "" {
+				base = segment
+			} else {
+				base += "/" + segment
+			}
+			files = append(files, m.read(base, source.name))
+		}
 	}
 	return files
 }

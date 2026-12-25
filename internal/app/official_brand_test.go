@@ -8,6 +8,11 @@ import (
 )
 
 func TestBrandBadgePixels(t *testing.T) {
+	// Exercise the first load even if another test already rendered the shell.
+	previous := brandVariants
+	brandVariants = map[string][2]*ui.SVG{}
+	t.Cleanup(func() { brandVariants = previous })
+
 	for _, tc := range []struct {
 		name      string
 		dark      bool
@@ -23,26 +28,32 @@ func TestBrandBadgePixels(t *testing.T) {
 				} else {
 					c.SetTheme(ui.LightTheme())
 				}
-				ui.Row(c).Children(func() { brandWordmarkDraw(c, 24).Label("brand") })
-			}, 220, 40)
+				ui.Row(c).Children(func() {
+					brandWordmarkDraw(c, 24).Label("brand")
+					brandWordmarkNameDraw(c, 24).Label("sidebar")
+				})
+			}, 360, 40)
 			view.Frame()
-			bounds, ok := view.Find("brand")
-			if !ok {
-				t.Fatal("wordmark is missing")
-			}
 			pixels := view.Image()
-			ink := 0
-			// The badge occupies x=129..181 in the source viewBox. A blank
-			// rounded rectangle has no pixels of the theme-specific badge text.
-			for y := int(bounds.Y) + 5; y < int(bounds.Y)+20; y++ {
-				for x := int(bounds.X) + 129; x < int(bounds.X)+182; x++ {
-					if pixels.RGBAAt(x, y) == tc.badgeText {
-						ink++
+			for _, label := range []string{"brand", "sidebar"} {
+				bounds, ok := view.Find(label)
+				if !ok {
+					t.Fatalf("%s wordmark is missing", label)
+				}
+				// Both viewBoxes end at x=182. Sample only the badge interior
+				// so the light canvas outside it cannot count as white letters.
+				right := int(bounds.X + bounds.W)
+				ink := 0
+				for y := int(bounds.Y) + 7; y < int(bounds.Y)+18; y++ {
+					for x := right - 50; x < right-3; x++ {
+						if pixels.RGBAAt(x, y) == tc.badgeText {
+							ink++
+						}
 					}
 				}
-			}
-			if ink == 0 {
-				t.Fatalf("HARNESS badge text is missing in %s theme", tc.name)
+				if ink == 0 {
+					t.Errorf("%s HARNESS badge text is missing in %s theme", label, tc.name)
+				}
 			}
 		})
 	}

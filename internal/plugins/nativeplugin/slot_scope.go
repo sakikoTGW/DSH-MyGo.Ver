@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"dsh-mygo/internal/plugins/slotsapi"
+	"dsh-mygo/internal/plugins/shared/slotsapi"
 )
 
 // slot_scope.go enforces the declared data scope of a slot at its render site,

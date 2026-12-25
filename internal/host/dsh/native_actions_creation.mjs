@@ -264,7 +264,9 @@ export async function installNativeCreationRecommendations(root, actionCards, { 
   const skills = root.get?.("skills");
   if (typeof skills?.registerProvider === "function") {
     const candidate = { name: "personalized-pages", description: "Plan an optional page, tab, panel or tool in this app before reading source. Use when the user asks for an interface or an ongoing live view; not for requested files, code or ordinary answers.",
-      provider: "dsh-personalized-pages", source: "bundled", rank: 600, locator: null, invocation: { modelInvocable: true, userInvocable: false } };
+      // The optional official provider can be enabled or unloaded after boot.
+      // Keep this fallback separately owned and behind the official bundled rank.
+      provider: "dsh-mygo-personalized-pages", source: "bundled", rank: 601, locator: null, invocation: { modelInvocable: true, userInvocable: false } };
     disposers.push(skills.registerProvider(() => ({
       name: candidate.provider, list: async () => [candidate],
       async get(_candidate, options) {

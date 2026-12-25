@@ -203,6 +203,29 @@ func creationCardPlacement(details creationCardDetails, data *creationCardData, 
 	return
 }
 
+// creationNoticeDismissed is the shared info-store.ts acknowledgement. Detached
+// renderers read the main desktop's preference, not their copied settings.
+func (a *desktop) creationNoticeDismissed() bool {
+	owner := a.rightbarWindowRoot()
+	owner.loadClientPreferences()
+	return owner.settings.creationInfoDismissed
+}
+
+// dismissCreationNotice matches Card.tsx:94,111: acknowledge before dispatching
+// an action. A failed disk write leaves the shared in-memory value available.
+func (a *desktop) dismissCreationNotice() {
+	owner := a.rightbarWindowRoot()
+	owner.loadClientPreferences()
+	if owner.settings.creationInfoDismissed {
+		return
+	}
+	owner.settings.creationInfoDismissed = true
+	if owner.stateDir != "" {
+		_ = owner.saveClientPreferences()
+	}
+	owner.invalidateRightbarNativeWindows()
+}
+
 // creationCardBody is PageCardBody (Card.tsx:69-160).
 func creationCardBody(a *desktop, c *ui.Context, card actionCard, frame actionCardFrame) {
 	details, ok := creationCardDetailsOf(card)
@@ -221,8 +244,10 @@ func creationCardBody(a *desktop, c *ui.Context, card actionCard, frame actionCa
 	if !draft.CustomEdited {
 		draft.Custom = custom
 	}
-	busy := draft.Busy || draft.HostView != nil && (draft.HostView.Loading || draft.HostView.Problem != "")
-	infoOpen := offer && !draft.InfoClosed
+	// Card.tsx:84, :103, :154-156 gates lifecycle controls only while act is
+	// pending. Offers still require an admitted Host projection.
+	busy := draft.Busy || offer && draft.HostView != nil && (draft.HostView.Loading || draft.HostView.Problem != "")
+	infoOpen := offer && !a.creationNoticeDismissed()
 	if draft.InfoSet {
 		infoOpen = !draft.InfoClosed
 	}
@@ -230,6 +255,7 @@ func creationCardBody(a *desktop, c *ui.Context, card actionCard, frame actionCa
 	run := func(verb string) {
 		var payload map[string]any
 		if verb == "create" || verb == "dismiss" {
+			a.dismissCreationNotice()
 			draft.InfoClosed, draft.InfoSet = true, true
 			payload = map[string]any{"slot": slot}
 			if location == "custom" {
@@ -249,6 +275,9 @@ func creationCardBody(a *desktop, c *ui.Context, card actionCard, frame actionCa
 			}
 			info.Children(func() { glyph(c, "warning-triangle-outline-regular", 14).TextColor(labelSecondary) })
 			if info.Clicked() {
+				if infoOpen {
+					a.dismissCreationNotice()
+				}
 				draft.InfoClosed, draft.InfoSet = infoOpen, true
 				infoOpen = !infoOpen
 			}
@@ -408,7 +437,7 @@ func creationCardSlotHint(slot string) string {
 // trimActionCardSpace trims like the official `customLocation.trim()` guard
 // (Card.tsx:95, :147).
 func trimActionCardSpace(value string) string {
-	return strings.TrimSpace(strings.Trim(value, "\uFEFF"))
+	return strings.TrimFunc(value, composerWhitespace)
 }
 
 func init() {

@@ -3,13 +3,13 @@ package nativeplugin
 import (
 	"sync"
 
-	"dsh-mygo/internal/plugins/nativeplugin/primitives"
+	"dsh-mygo/internal/plugins/shared/primitives"
 	"github.com/egoist/mygo/ui"
 )
 
 // primitives_bind.go is the one-way bridge to the native implementations of the
 // official ui-primitives components: this package imports
-// internal/nativeplugin/primitives, never the other way round.
+// internal/plugins/shared/primitives, never the other way round.
 //
 // The primitives package names its surface with its own Binding interface, which
 // *PrimitiveBinding satisfies structurally, so neither package imports the

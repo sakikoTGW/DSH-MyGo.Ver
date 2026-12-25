@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -103,11 +104,22 @@ func remotePumpUntil(t *testing.T, host *gojaHost, predicate string) {
 func installedRemoteStreamConsumer(t *testing.T, root string) string {
 	t.Helper()
 	read := func(name string) string {
-		raw, err := os.ReadFile(filepath.Join(root, "node_modules/@deepseek-ai", name))
-		if err != nil {
-			t.Fatal(err)
+		// Resolve the copy used by the kernel in both npm global (nested)
+		// and local (hoisted) installations.
+		for _, directory := range []string{
+			filepath.Join(root, "node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai"),
+			filepath.Join(root, "node_modules/@deepseek-ai"),
+		} {
+			raw, err := os.ReadFile(filepath.Join(directory, name))
+			if err == nil {
+				return string(raw)
+			}
+			if !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
 		}
-		return string(raw)
+		t.Fatalf("installed SDK source not found: %s", name)
+		return ""
 	}
 	span := func(source, start, end string) string {
 		a := strings.Index(source, start)
@@ -122,10 +134,25 @@ func installedRemoteStreamConsumer(t *testing.T, root string) string {
 	}
 	gateway := read("dsh-api-gateway/lib/client.node.js")
 	remoteError := strings.ReplaceAll(read("dsh-typert-protocol/lib/types/remote-error.js"), "export ", "")
+	// 0.3's RemoteError inherits the installed HarnessError. The fixture runs
+	// as a script, so inline that module's definitions just like RemoteError.
+	const harnessImport = `import { HarnessError } from '@deepseek-ai/dsh-error';`
+	if strings.Contains(remoteError, harnessImport) {
+		base, _, ok := strings.Cut(read("dsh-error/lib/index.js"), "export {")
+		if !ok {
+			t.Fatal("installed HarnessError export not found")
+		}
+		remoteError = strings.Replace(remoteError, harnessImport, base, 1)
+	}
 	source := remoteError + "\n" + span(gateway, "var RemoteStreamCarrierError =", "//#endregion") + "\n" + span(gateway, "//#region lib/types/client/remote-stream.js", "//#endregion")
 	jobs := read("dsh-api-job-controller/lib/client.js")
-	opener := span(jobs, "open: (signal) => this.remote.job.list", "\n")
-	opener = strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(opener), "open: "), ",")
+	// Published rc5 clients may be compacted onto one line. Extract the exact
+	// installed arrow expression independently of whitespace or sibling options.
+	openerMatch := regexp.MustCompile(`\bopen\s*:\s*((?:\(\s*signal\s*\)|signal)\s*=>\s*this\.remote\.job\.list\(\s*\{\s*sessionId\s*\}\s*,\s*signal\s*\))`).FindStringSubmatch(jobs)
+	if len(openerMatch) != 2 {
+		t.Fatal("installed job/list opener expression not found")
+	}
+	opener := openerMatch[1]
 	source += "\nfunction openInstalledJobList(remote, sessionId, signal) { return (function() {return (" + opener + ")}).call({remote})(signal); }\n"
 	// Lower async-iterator syntax with the already installed native compiler.
 	// The SDK statements and control flow are unchanged.

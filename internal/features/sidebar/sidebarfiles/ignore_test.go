@@ -210,19 +210,30 @@ func TestIgnoreMatcherReadsTheWorkspaceFiles(t *testing.T) {
 	}
 }
 
-// TestIgnoreMatcherReadsEachFileOnce counts the reads, so a walk over thousands
-// of entries does not re-read an ignore file it already parsed.
+// One search keeps the rules it has read; a new search sees edited ignore files.
 func TestIgnoreMatcherReadsEachFileOnce(t *testing.T) {
 	root := t.TempDir()
 	writeIgnoreFile(t, root, ".gitignore", "*.log\n")
 	writeIgnoreFile(t, root, "sub/.gitignore", "secret.txt\n")
 	matcher := NewIgnoreMatcher(root)
-	for i := 0; i < 50; i++ {
-		matcher.Ignored("sub/a.log", false)
-		matcher.Ignored("sub/b.txt", false)
+	paths := []string{"a.log", "sub/secret.txt"}
+	for _, path := range paths {
+		if !matcher.Ignored(path, false) {
+			t.Fatalf("initial matcher did not read the rule for %q", path)
+		}
 	}
-	if len(matcher.files) != 3 {
-		t.Fatalf("cached files = %d, want the root pair and sub's file", len(matcher.files))
+	writeIgnoreFile(t, root, ".gitignore", "!*.log\n")
+	writeIgnoreFile(t, root, "sub/.gitignore", "!secret.txt\n")
+	for _, path := range paths {
+		if !matcher.Ignored(path, false) {
+			t.Errorf("same matcher did not retain the previously read rule for %q", path)
+		}
+	}
+	fresh := NewIgnoreMatcher(root)
+	for _, path := range paths {
+		if fresh.Ignored(path, false) {
+			t.Errorf("new matcher did not read the edited rule for %q", path)
+		}
 	}
 }
 

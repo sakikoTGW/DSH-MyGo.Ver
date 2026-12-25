@@ -1,6 +1,7 @@
 package markdown
 
 import (
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/internal/l10n"
@@ -39,14 +40,20 @@ func (b *CodeBlockView) SourceLine() int {
 // codeState is what a view keeps of a code block: the tokens of its lines
 // and the spans of its chunks of lines, to highlight only what changed.
 type codeState struct {
-	lang     string
-	tok      editor.Tokenizer
-	lines    []string
-	ends     []uint64
-	toks     [][]editor.Token
-	chunks   []codeChunk
-	copiedAt time.Time
-	seen     bool
+	lang        string
+	tok         editor.Tokenizer
+	lines       []string
+	ends        []uint64
+	toks        [][]editor.Token
+	chunks      []codeChunk
+	copiedAt    time.Time
+	seen        bool
+	custom      bool
+	language    *editor.Language
+	highlighter editor.Highlighter
+	buffer      *editor.Buffer
+	pending     bool
+	dirty       atomic.Bool
 }
 
 // codeChunk is chunkLines lines of a code block, laid out as one text, so
@@ -66,10 +73,18 @@ func (st *viewState) codeState(i int) *codeState {
 	}
 	cs := st.codes[b.Start]
 	lang := b.Language()
-	if cs == nil || cs.lang != lang {
-		cs = &codeState{lang: lang}
-		if l := editor.LanguageNamed(lang); l != nil && lang != "" {
-			cs.tok = l.Tokenizer
+	custom := st.o.LanguageNamed != nil
+	var language *editor.Language
+	if custom {
+		language = st.o.LanguageNamed(lang)
+	}
+	if cs == nil || cs.lang != lang || cs.custom != custom || custom && cs.language != language {
+		cs = &codeState{lang: lang, custom: custom, language: language}
+		if !custom && lang != "" {
+			language = editor.LanguageNamed(lang)
+		}
+		if language != nil {
+			cs.tok = language.Tokenizer
 		}
 		st.codes[b.Start] = cs
 	}
@@ -156,7 +171,7 @@ func (b *CodeBlockView) Body(c *ui.Context) ui.Element {
 	st := b.st
 	th := &st.th
 	cs := st.codeState(b.Index)
-	st.highlight(cs, b.Index)
+	st.highlight(c, cs, b.Index)
 	pad := th.em(th.CodeBlockPadding)
 	var outer ui.Element
 	if st.o.WrapCode {
@@ -187,10 +202,11 @@ func (b *CodeBlockView) Body(c *ui.Context) ui.Element {
 
 // highlight tokenizes the lines of code block i that changed, and makes
 // the spans of the chunks they are in anew.
-func (st *viewState) highlight(cs *codeState, i int) {
+func (st *viewState) highlight(c *ui.Context, cs *codeState, i int) {
 	d := st.doc
 	n := d.LineCount(i)
-	// The first line that differs from those tokenized.
+	// The first line that differs from those tokenized. Reuse this check
+	// for the highlighter, so an unchanged frame need not join the source.
 	k0 := 0
 	for k0 < n && k0 < len(cs.lines) {
 		line, _ := d.Line(i, k0)
@@ -198,6 +214,38 @@ func (st *viewState) highlight(cs *codeState, i int) {
 			break
 		}
 		k0++
+	}
+	refresh := false
+	if cs.custom && cs.language != nil && cs.language.Highlighter != nil {
+		if cs.buffer == nil {
+			cs.buffer = editor.NewBuffer(d.Lines(i))
+			services := c.Services()
+			cs.highlighter = cs.language.Highlighter(cs.buffer.Snapshot(), func() {
+				cs.dirty.Store(true)
+				services.Invalidate()
+			})
+			refresh = true
+		} else if k0 != n || len(cs.lines) != n {
+			old := cs.buffer.Snapshot()
+			cs.buffer.Set(d.Lines(i))
+			next := cs.buffer.Snapshot()
+			if cs.highlighter != nil {
+				cs.highlighter.Edit(old, next, []editor.Change{{OldEnd: old.Len(), NewEnd: next.Len()}})
+			}
+			refresh = true
+		}
+		if cs.highlighter != nil {
+			dirty := cs.dirty.Swap(false)
+			refresh = refresh || cs.pending || dirty
+			cs.pending = !cs.highlighter.Highlight(n-1, 2*time.Millisecond)
+			if cs.pending {
+				refresh = true
+				c.AnimationFrame()
+			}
+		}
+	}
+	if refresh {
+		k0 = 0
 	}
 	if k0 == n && len(cs.lines) == n && len(cs.chunks) == (n+chunkLines-1)/chunkLines {
 		return
@@ -210,7 +258,14 @@ func (st *viewState) highlight(cs *codeState, i int) {
 	for k := k0; k < n; k++ {
 		line, _ := d.Line(i, k)
 		var toks []editor.Token
-		if cs.tok != nil {
+		if cs.highlighter != nil {
+			var final bool
+			toks, final = cs.highlighter.Tokens(k, line, nil)
+			if !final {
+				cs.pending = true
+				c.AnimationFrame()
+			}
+		} else if cs.tok != nil {
 			toks, state = cs.tok.Tokenize(line, state, nil)
 		}
 		cs.lines = append(cs.lines, line)

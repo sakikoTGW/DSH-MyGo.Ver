@@ -52,8 +52,10 @@ func (state *hostApplicationSettingsUIState) persist(config HostApplicationConfi
 
 // This editor owns only configuration persistence. Runtime application remains
 // separate, so the UI never presents the saved port as an active service URL.
+// Rows use the official settings row metrics (16px vertical padding, 14px title,
+// 12px description, control on the right).
 func (a *desktop) hostApplicationSettingsView(c *ui.Context) {
-	form := ui.Column(c.Key("host-application-settings")).FillWidth().Gap(12)
+	form := ui.Column(c.Key("host-application-settings")).FillWidth().Gap(0)
 	state := ui.Local(form, "configuration", func() hostApplicationSettingsUIState {
 		var initial hostApplicationSettingsUIState
 		initial.reload(a.stateDir)
@@ -65,8 +67,9 @@ func (a *desktop) hostApplicationSettingsView(c *ui.Context) {
 	text := func(zh, en string) string { return hostApplicationUIText(c, zh, en) }
 	form.Children(func() {
 		if state.loaded {
-			hostApplicationInputRow(c.Key("port"), text("服务端口", "Port"), &state.port,
-				text("保存服务端口", "Save port"), "3080", state.edited, func() {
+			hostApplicationInputRow(c.Key("port"), text("服务端口", "Port"),
+				text("仅保存为配置；当前 stdio bridge 未提供 HTTP listener。", "Configuration only: the current stdio bridge has no HTTP listener."),
+				&state.port, text("保存服务端口", "Save port"), "3080", state.edited, func() {
 					state.edited()
 					value, err := strconv.Atoi(strings.TrimSpace(state.port))
 					if err != nil {
@@ -79,9 +82,9 @@ func (a *desktop) hostApplicationSettingsView(c *ui.Context) {
 						state.port = strconv.Itoa(state.config.Port)
 					}
 				})
-			small(c, text("端口仅保存为配置；当前 stdio bridge 未提供 HTTP listener。", "Configuration only: the current stdio bridge has no HTTP listener.")).FontSize(12).FillWidth()
-			hostApplicationInputRow(c.Key("proxy"), text("代理地址", "Proxy URL"), &state.proxy,
-				text("保存代理地址", "Save proxy URL"), "http://127.0.0.1:7897", state.edited, func() {
+			hostApplicationInputRow(c.Key("proxy"), text("代理地址", "Proxy URL"),
+				text("仅接受 HTTP/HTTPS。新建 DSH 核心时生效；已运行的核心需要重启。", "HTTP/HTTPS only. Applies to newly started DSH runtimes; restart running runtimes to use it."),
+				&state.proxy, text("保存代理地址", "Save proxy URL"), "http://127.0.0.1:7897", state.edited, func() {
 					state.edited()
 					next := state.config
 					next.ProxyURL = state.proxy
@@ -89,9 +92,9 @@ func (a *desktop) hostApplicationSettingsView(c *ui.Context) {
 						state.proxy = state.config.ProxyURL
 					}
 				})
-			small(c, text("仅接受 HTTP/HTTPS。新建 DSH 核心时生效；已运行的核心需要重启。", "HTTP/HTTPS only. Applies to newly started DSH runtimes; restart running runtimes to use it.")).FontSize(12).FillWidth()
-			hostApplicationInputRow(c.Key("heap"), text("服务内存上限", "Service memory limit"), &state.heap,
-				text("保存服务内存上限", "Save service memory limit"), text("自动", "Auto"), state.edited, func() {
+			hostApplicationInputRow(c.Key("heap"), text("服务内存上限", "Service memory limit"),
+				text("单位 MB；留空或 0 为自动。新建 DSH 核心时作为 Node.js 堆上限生效；已运行核心需重启。", "MB; blank or 0 means Auto. Sets Node.js heap size for new DSH runtimes; restart running runtimes to apply."),
+				&state.heap, text("保存服务内存上限", "Save service memory limit"), text("自动", "Auto"), state.edited, func() {
 					state.edited()
 					value := 0
 					if raw := strings.TrimSpace(state.heap); raw != "" {
@@ -111,22 +114,22 @@ func (a *desktop) hostApplicationSettingsView(c *ui.Context) {
 						}
 					}
 				})
-			small(c, text("单位 MB；留空或 0 为自动。新建 DSH 核心时作为 Node.js 堆上限生效；已运行核心需重启。", "MB; blank or 0 means Auto. Sets Node.js heap size for new DSH runtimes; restart running runtimes to apply.")).FontSize(12).FillWidth()
 			previousCLI := state.config.CLIEnabled
-			if ui.Checkbox(c.Key("cli"), &state.config.CLIEnabled, text("启用 dsh 命令", "Enable dsh command")).Changed() {
-				state.edited()
-				if !state.persist(state.config) {
-					state.config.CLIEnabled = previousCLI
-				}
-			}
+			hostApplicationSwitchRow(c.Key("cli"), text("启用 dsh 命令", "Enable dsh command"),
+				text("仅保存本机偏好。", "Saves a local preference only."), &state.config.CLIEnabled, func() {
+					state.edited()
+					if !state.persist(state.config) {
+						state.config.CLIEnabled = previousCLI
+					}
+				})
 			previousUpdate := state.config.AutoUpdate
-			if ui.Checkbox(c.Key("auto-update"), &state.config.AutoUpdate, text("自动更新", "Automatic updates")).Changed() {
-				state.edited()
-				if !state.persist(state.config) {
-					state.config.AutoUpdate = previousUpdate
-				}
-			}
-			small(c, text("命令行与自动更新开关仅保存本机偏好。", "The command-line and update switches save local preferences only.")).FontSize(12).FillWidth()
+			hostApplicationSwitchRow(c.Key("auto-update"), text("自动更新", "Automatic updates"),
+				text("仅保存本机偏好。", "Saves a local preference only."), &state.config.AutoUpdate, func() {
+					state.edited()
+					if !state.persist(state.config) {
+						state.config.AutoUpdate = previousUpdate
+					}
+				})
 		}
 		if state.error != "" {
 			appText(c, state.error).FontSize(12).TextColor(c.Theme().Danger).FillWidth().Selectable()
@@ -134,20 +137,34 @@ func (a *desktop) hostApplicationSettingsView(c *ui.Context) {
 		if state.saved {
 			appText(c, text("已保存", "Saved")).FontSize(12).TextColor(c.Theme().TextMuted).FillWidth()
 		}
-		if ui.Button(c, text("重新加载配置", "Reload configuration")).Height(32).Clicked() {
-			state.reload(a.stateDir)
-		}
+		hostSettingRow(c, text("配置", "Configuration"), "", func() {
+			if ui.Button(c, text("重新加载配置", "Reload configuration")).Height(32).Clicked() {
+				state.reload(a.stateDir)
+			}
+		})
 	})
 }
 
-func hostApplicationInputRow(c *ui.Context, label string, value *string, saveLabel, placeholder string, edited, save func()) {
-	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-		appText(c, label).FontSize(12).Width(128).Shrink(1)
-		if ui.TextInput(c, value).Label(label).Placeholder(placeholder).Height(34).Grow(1).MinWidth(0).MaxLength(2048).Changed() {
-			edited()
-		}
-		if ui.Button(c, hostApplicationUIText(c, "保存", "Save")).Label(saveLabel).Height(34).Shrink(0).Clicked() {
-			save()
+// hostApplicationInputRow is one settings row whose control is a text field and
+// its save button.
+func hostApplicationInputRow(c *ui.Context, label, description string, value *string, saveLabel, placeholder string, edited, save func()) {
+	hostSettingRow(c, label, description, func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			if ui.TextInput(c, value).Label(label).Placeholder(placeholder).Height(34).Width(180).MaxLength(2048).Changed() {
+				edited()
+			}
+			if ui.Button(c, hostApplicationUIText(c, "保存", "Save")).Label(saveLabel).Height(34).Clicked() {
+				save()
+			}
+		})
+	})
+}
+
+// hostApplicationSwitchRow is one settings row whose control is a switch.
+func hostApplicationSwitchRow(c *ui.Context, label, description string, value *bool, changed func()) {
+	hostSettingRow(c, label, description, func() {
+		if ui.Switch(c, value).Label(label).Changed() {
+			changed()
 		}
 	})
 }

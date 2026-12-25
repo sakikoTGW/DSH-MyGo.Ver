@@ -29,6 +29,9 @@ type nativeSessionScope struct {
 	id                      string
 	catalog                 *nativeSessionCatalog
 	backend                 nativeSessionsBackend
+	backendGeneration       uint64
+	backendCtx              context.Context
+	backendCancel           context.CancelFunc
 	ctx                     context.Context
 	cancel                  context.CancelFunc
 	stopParent              func() bool
@@ -37,6 +40,7 @@ type nativeSessionScope struct {
 	mu                      sync.Mutex
 	conn                    nativeSessionConnection
 	connected               bool
+	activated               bool
 	disposed                bool
 	openErr                 error
 	state                   map[string]any
@@ -62,9 +66,10 @@ type nativeSessionScope struct {
 func nativeColdSessionSnapshot(id string) map[string]any {
 	return map[string]any{"sessionId": id, "pendingSubmissions": []any{}, "running": false, "subagent": nil, "removed": false, "openState": "cold", "openError": nil, "hasMore": false, "historyWasPartial": false, "loadingOlder": false, "historyLoadStatus": "idle", "promptError": nil, "blank": true, "lastAgentError": nil, "promptAttempted": false, "awaitingFirstTurn": false}
 }
-func newNativeSessionScope(ctx context.Context, c *nativeSessionCatalog, id string, backend nativeSessionsBackend) *nativeSessionScope {
+func newNativeSessionScope(ctx context.Context, c *nativeSessionCatalog, id string, backend nativeSessionsBackend, generation uint64) *nativeSessionScope {
 	ctx, cancel := context.WithCancel(ctx)
-	s := &nativeSessionScope{id: id, catalog: c, backend: backend, ctx: ctx, cancel: cancel, state: nativeColdSessionSnapshot(id), events: sessionstate.NewWindow(), projections: sessionstate.NewProjections()}
+	backendCtx, backendCancel := context.WithCancel(ctx)
+	s := &nativeSessionScope{id: id, catalog: c, backend: backend, backendGeneration: generation, backendCtx: backendCtx, backendCancel: backendCancel, ctx: ctx, cancel: cancel, state: nativeColdSessionSnapshot(id), events: sessionstate.NewWindow(), projections: sessionstate.NewProjections()}
 	s.connectionWake = make(chan struct{}, 1)
 	s.readySignal = make(chan struct{})
 	s.stateSource = sessionstate.NewMapSource(s.state)
@@ -78,9 +83,84 @@ func newNativeSessionScope(ctx context.Context, c *nativeSessionCatalog, id stri
 	})
 	s.stopParent = context.AfterFunc(c.ctx, cancel)
 	s.stopEvents = s.events.Subscribe(func(map[string]any) { s.publish() })
-	go s.reconcileConnections()
 	return s
 }
+
+// rebindBackend advances this scope without waiting for connectionMu or SDK I/O.
+// The worker owns reconnecting; this method only invalidates old work and publishes
+// the new desired state.
+func (s *nativeSessionScope) rebindBackend(backend nativeSessionsBackend, generation uint64) {
+	s.mu.Lock()
+	if s.disposed || generation <= s.backendGeneration {
+		s.mu.Unlock()
+		return
+	}
+	if !s.activated {
+		// Materialization holds Registry.mu; even beginFeed's drain may reenter it.
+		s.backend = backend
+		s.backendGeneration = generation
+		oldBackendCancel := s.backendCancel
+		s.backendCtx, s.backendCancel = context.WithCancel(s.ctx)
+		s.mu.Unlock()
+		if oldBackendCancel != nil {
+			oldBackendCancel()
+		}
+		return
+	}
+	s.mu.Unlock()
+
+	end := s.beginFeed()
+	s.mu.Lock()
+	if s.disposed || generation <= s.backendGeneration {
+		s.mu.Unlock()
+		end()
+		return
+	}
+	s.backend = backend
+	s.backendGeneration = generation
+	backendCtx, backendCancel := context.WithCancel(s.ctx)
+	oldBackendCancel := s.backendCancel
+	s.backendCtx = backendCtx
+	s.backendCancel = backendCancel
+	s.connectionVersion++
+	connectionCancel := s.connectionCancel
+	s.connectionCancel = nil
+	conn := s.conn
+	s.conn = nil
+	s.connected = false
+	s.connectionActiveVersion = 0
+	s.openErr = nil
+	s.invalidateHistoryLocked()
+	s.state["openError"] = nil
+	s.state["promptError"] = nil
+	s.state["awaitingFirstTurn"] = false
+	if s.connectionDesired {
+		s.state["openState"] = "loading"
+	} else {
+		s.state["openState"] = "cold"
+	}
+	s.mu.Unlock()
+	if conn != nil {
+		s.events.Clear()
+		s.assistant.Reset()
+	}
+	s.publish()
+	end()
+	if oldBackendCancel != nil {
+		oldBackendCancel()
+	}
+	if connectionCancel != nil {
+		connectionCancel()
+	}
+	if conn != nil {
+		go func() { _ = conn.Close() }()
+	}
+	select {
+	case s.connectionWake <- struct{}{}:
+	default:
+	}
+}
+
 func (s *nativeSessionScope) Snapshot() map[string]any { return s.stateSource.Snapshot() }
 func (s *nativeSessionScope) publish() {
 	s.mu.Lock()
@@ -130,11 +210,14 @@ func (s *nativeSessionScope) setConnectedContext(ctx context.Context, connected 
 		end()
 		return nil
 	}
+	generation := s.backendGeneration
+	backend := s.backend
 	s.invalidateHistoryLocked()
 	if !connected {
 		conn := s.conn
 		s.conn = nil
 		s.connected = false
+		s.connectionActiveVersion = 0
 		s.openErr = nil
 		s.state["openState"] = "cold"
 		s.state["openError"] = nil
@@ -154,20 +237,25 @@ func (s *nativeSessionScope) setConnectedContext(ctx context.Context, connected 
 	s.mu.Unlock()
 	s.publish()
 	end()
+
 	var conn nativeSessionConnection
 	var err error
-	if s.backend == nil {
+	if backend == nil {
 		err = errors.New("sessions: no runtime connected")
 	} else {
-		conn, err = s.backend.Connect(ctx, s.id)
+		conn, err = backend.Connect(ctx, s.id)
+	}
+	var snapshot []byte
+	if err == nil && conn != nil {
+		snapshot = append([]byte(nil), conn.CurrentSnapshot()...)
 	}
 	end = s.beginFeed()
 	s.mu.Lock()
-	if s.disposed || s.ctx.Err() != nil || (version > 0 && s.connectionVersion != version) {
+	if s.disposed || s.ctx.Err() != nil || s.backendGeneration != generation || (version > 0 && s.connectionVersion != version) {
 		s.mu.Unlock()
 		end()
 		if conn != nil {
-			_ = conn.Close()
+			go func() { _ = conn.Close() }()
 		}
 		return context.Canceled
 	}
@@ -180,16 +268,38 @@ func (s *nativeSessionScope) setConnectedContext(ctx context.Context, connected 
 		end()
 		return err
 	}
+	if conn == nil {
+		err = errors.New("sessions: backend returned no connection")
+		s.openErr = err
+		s.state["openState"] = "error"
+		s.state["openError"] = nativeSessionFailure(err)
+		s.mu.Unlock()
+		s.publish()
+		end()
+		return err
+	}
 	s.conn = conn
 	s.connected = true
 	s.connectionActiveVersion = version
 	s.mu.Unlock()
-	s.applyFrameLocked(conn.CurrentSnapshot())
-	s.mu.Lock()
-	s.state["openState"] = "open"
-	s.mu.Unlock()
-	s.publish()
 	end()
+
+	s.applyFrameFrom(conn, snapshot)
+	end = s.beginFeed()
+	s.mu.Lock()
+	current := !s.disposed && s.backendGeneration == generation && s.conn == conn && s.connected && s.connectionActiveVersion == s.connectionVersion && s.ctx.Err() == nil
+	if current {
+		s.state["openState"] = "open"
+		s.openErr = nil
+	}
+	s.mu.Unlock()
+	if current {
+		s.publish()
+	}
+	end()
+	if !current {
+		return context.Canceled
+	}
 	go s.follow(conn)
 	return nil
 }
@@ -230,6 +340,8 @@ func (s *nativeSessionScope) RetentionChanged(info sessionlayer.Info) {
 		endIntent()
 		return
 	}
+	start := !s.activated
+	s.activated = true
 	desired := info.ConnectionCount > 0
 	retry := desired && info.ConnectionCount > previous.ConnectionCount && s.openErr != nil
 	transition := desired != s.connectionDesired || retry
@@ -252,6 +364,17 @@ func (s *nativeSessionScope) RetentionChanged(info sessionlayer.Info) {
 		s.publish()
 	}
 	endIntent()
+	if start {
+		// Registry serializes this generation's lifecycle outside its mutex.
+		s.catalog.mu.Lock()
+		current := s.catalog.scopes[s.id] == s
+		opened := s.catalog.scopeOpened
+		s.catalog.mu.Unlock()
+		if current && opened != nil {
+			opened(s)
+		}
+		go s.reconcileConnections()
+	}
 	if transition {
 		select {
 		case s.connectionWake <- struct{}{}:
@@ -313,6 +436,13 @@ func (s *nativeSessionScope) reconcileConnections() {
 }
 func (s *nativeSessionScope) Dispose() {
 	s.cancel()
+	s.mu.Lock()
+	backendCancel := s.backendCancel
+	s.backendCancel = nil
+	s.mu.Unlock()
+	if backendCancel != nil {
+		backendCancel()
+	}
 	if s.stopParent != nil {
 		s.stopParent()
 	}
@@ -672,8 +802,26 @@ func (s *nativeSessionScope) Call(ctx context.Context, method string, args []any
 		}
 		return nil, s.loadThrough(ctx, nativeSessionNumber(args[0]))
 	}
-	if s.backend == nil {
+	s.mu.Lock()
+	backend := s.backend
+	generation := s.backendGeneration
+	backendCtx := s.backendCtx
+	disposed := s.disposed
+	s.mu.Unlock()
+	if disposed {
+		return nil, context.Canceled
+	}
+	if backend == nil {
 		return nil, errors.New("sessions: no runtime connected")
+	}
+	callCtx, cancelCall := context.WithCancel(ctx)
+	stopBackend := context.AfterFunc(backendCtx, cancelCall)
+	defer func() {
+		stopBackend()
+		cancelCall()
+	}()
+	if err := callCtx.Err(); err != nil {
+		return nil, err
 	}
 	requestID := ""
 	backendArgs := args
@@ -687,7 +835,13 @@ func (s *nativeSessionScope) Call(ctx context.Context, method string, args []any
 				backendArgs = append(backendArgs, requestID)
 			}
 		}
+		end := s.beginFeed()
 		s.mu.Lock()
+		if s.disposed || s.backendGeneration != generation {
+			s.mu.Unlock()
+			end()
+			return nil, context.Canceled
+		}
 		s.state["promptError"] = nil
 		s.state["lastAgentError"] = nil
 		if s.state["blank"] == true {
@@ -695,50 +849,73 @@ func (s *nativeSessionScope) Call(ctx context.Context, method string, args []any
 		}
 		s.mu.Unlock()
 		s.publish()
+		end()
 	}
-	value, err := s.backend.Call(ctx, s.id, method, backendArgs)
-	if err != nil {
-		if method == "prompt" {
-			s.submissions.Fail(requestID)
-		}
+	value, callErr := backend.Call(callCtx, s.id, method, backendArgs)
+	end := s.beginFeed()
+	s.mu.Lock()
+	if s.disposed || s.backendGeneration != generation {
+		s.mu.Unlock()
+		end()
+		return nil, context.Canceled
+	}
+	if err := callCtx.Err(); err != nil {
+		callErr = err
+	}
+	if s.disposed || s.backendGeneration != generation {
+		s.mu.Unlock()
+		end()
+		return nil, context.Canceled
+	}
+	if callErr != nil {
 		if method == "prompt" || method == "cancel" {
 			op := "send"
 			if method == "cancel" {
 				op = "stop"
 			}
-			s.mu.Lock()
-			s.state["promptError"] = map[string]any{"op": op, "error": nativeSessionFailure(err)}
+			s.state["promptError"] = map[string]any{"op": op, "error": nativeSessionFailure(callErr)}
 			if method == "prompt" {
 				s.state["awaitingFirstTurn"] = false
 			}
-			s.mu.Unlock()
+		}
+		s.mu.Unlock()
+		if method == "prompt" {
+			s.submissions.Fail(requestID)
+		}
+		if method == "prompt" || method == "cancel" {
 			s.publish()
 		}
-		return map[string]any{"ok": false, "error": nativeSessionFailure(err)}, nil
+		end()
+		return map[string]any{"ok": false, "error": nativeSessionFailure(callErr)}, nil
 	}
 	switch method {
 	case "prompt":
-		s.mu.Lock()
 		s.state["promptAttempted"] = true
 		s.state["blank"] = false
 		s.mu.Unlock()
 		s.submissions.Accept(requestID)
 		s.publish()
 	case "rename":
+		s.mu.Unlock()
 		if result, ok := value.(map[string]any); ok {
 			s.projections.Apply("title", result["title"], nativeSessionNumber(result["seq"]))
 			s.catalog.notifyCatalog()
 		}
 	case "readAttachment":
+		s.mu.Unlock()
 		if result, ok := value.(map[string]any); ok {
 			if encoded, ok := result["data"].(string); ok {
 				data, decodeErr := base64.StdEncoding.DecodeString(encoded)
 				if decodeErr != nil {
+					end()
 					return nil, fmt.Errorf("decode attachment: %w", decodeErr)
 				}
 				result["data"] = data
 			}
 		}
+	default:
+		s.mu.Unlock()
 	}
+	end()
 	return map[string]any{"ok": true, "value": value}, nil
 }

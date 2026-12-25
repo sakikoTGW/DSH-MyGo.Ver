@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"dsh-mygo/internal/plugins/slotsapi"
+	"dsh-mygo/internal/plugins/shared/slotsapi"
 	"dsh-mygo/internal/ui/commandui"
 	"dsh-mygo/internal/ui/contextmenus"
 	"github.com/egoist/mygo/ui"
@@ -60,6 +60,9 @@ type HostServices struct {
 	ConsumeCommandToken func(sessionID string, segment map[string]any) bool
 	// FocusCommandComposer returns keyboard focus to that session's composer.
 	FocusCommandComposer func(sessionID string)
+	// CommandRegistrations shares commandUi names across one client's plugins.
+	// Nil gives a standalone runtime its own owner, or a LoadAll batch one owner.
+	CommandRegistrations *CommandRegistrations
 	// NotifyContextMenu displays the menu action's completion feedback.
 	NotifyContextMenu func(text string, success bool)
 	// Sessions is the shell-side session catalog and retention owner.
@@ -268,6 +271,11 @@ type Runtime struct {
 	slotOwners *slotOwnerRegistry
 	// commands is the client command face (command_wiring.go).
 	commands *commandui.Registry
+	// commandRegistrations tracks only this runtime's live name reservations.
+	commandRegistrations map[*commandRegistration]struct{}
+	// commandCatalog reads the shell-owned live catalog and its Session together.
+	// Once bound, an empty live catalog never falls back to Options.Commands.
+	commandCatalog func() ([]commandui.HostCommand, commandui.Session)
 	// staticCommandCopy counts the document `commands[]` entries whose copy was
 	// fixed at compile time; CommandNote reports the limitation while it is
 	// non-zero (command_wiring.go).
@@ -438,6 +446,9 @@ func newRuntime(ir *IR, source []byte, options Options, document []byte) (*Runti
 	if options.MaxNodes <= 0 {
 		options.MaxNodes = 20000
 	}
+	if options.Host.CommandRegistrations == nil {
+		options.Host.CommandRegistrations = &CommandRegistrations{}
+	}
 	runtime := &Runtime{
 		ir:              ir,
 		options:         options,
@@ -488,6 +499,7 @@ func (r *Runtime) startSeats(ir *IR, options Options) {
 	// waits are cancelled and whatever they installed is removed before the new
 	// document's declarations exist (slot_inject.go).
 	r.disposeSlotInjections()
+	r.disposeCommandRegistrations()
 	r.mu.Lock()
 	r.locale = newLocaleTables(options.Host.Locale)
 	r.localeNotes = nil
@@ -595,6 +607,7 @@ func (r *Runtime) Close() error {
 	}
 	components = sortedStrings(components)
 	r.mu.Unlock()
+	defer r.disposeCommandRegistrations()
 	for _, component := range components {
 		for _, key := range r.effectKeys(component) {
 			keys = append(keys, key)
@@ -654,6 +667,7 @@ func (r *Runtime) reload(ir *IR, source []byte, document []byte) error {
 	if old != nil {
 		_ = old.Close()
 	}
+	r.disposeCommandRegistrations()
 	newLogic := r.options.NewLogic
 	if newLogic == nil {
 		newLogic = func() LogicHost {

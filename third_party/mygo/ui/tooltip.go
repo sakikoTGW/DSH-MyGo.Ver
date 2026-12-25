@@ -39,7 +39,8 @@ type tooltips struct {
 // 0.6 seconds, at once as anchor gets the keyboard focus from the
 // keyboard, and at once too within 0.4 seconds of another tip going, as
 // the pointer moves along a toolbar; the theme's TooltipDelay changes
-// both. It goes as the pointer leaves anchor
+// both, and anchor's own TooltipDelay one control's. It goes as the
+// pointer leaves anchor
 // or presses it, as a menu or popover of anchor opens, and with Escape,
 // until the pointer comes back or the focus does; it does not show while
 // that menu or popover shows. Over elements inside one another, the
@@ -68,9 +69,10 @@ func coreTooltipBase(c *context, anchor *node, fn func(tip *node)) *node {
 func tooltipBase(c *context, anchor *node, fn func(tip *node)) (*node, bool) {
 	anchor.flags |= flagHover
 	anchor.tip = true
-	// The theme the anchor builds with sets how long the pointer rests on
-	// it, which showTooltip reads from its state.
-	anchor.st.tipDelay, anchor.st.tipWarm = c.theme.tooltipDelay()
+	// The delay the anchor builds with, its own (TooltipDelay) or the
+	// theme's, sets how long the pointer rests on it, which showTooltip
+	// reads from its state.
+	anchor.st.tipDelay, anchor.st.tipWarm = anchor.tooltipDelay(c.theme)
 	rt := c.rt
 	// A press or a click on the anchor, by the pointer, the keys or
 	// assistive technology, hides its tip, as Base UI's closeOnClick: a
@@ -110,6 +112,30 @@ func (rt *engine) hideTip(s *state) {
 	if s.tip {
 		rt.tips.dismissed = s.id
 	}
+}
+
+// TooltipDelay sets how long the pointer rests on the element before its tip
+// shows, in place of the theme's (Theme.TooltipDelay), which every other
+// element keeps: a control may show its tip sooner than the rest of the window,
+// as the installed client's ExpandButton does at half a second. It changes the
+// tip TooltipBase and Tooltip show on the element; a negative delay shows it at
+// once, as the theme's does, and 0 keeps the theme's.
+func (e *node) TooltipDelay(d time.Duration) *node {
+	e.tipDelay = d
+	return e
+}
+
+// tooltipDelay returns how long the pointer rests on the element before its tip
+// shows, and how soon after another goes it shows at once: the element's own
+// (TooltipDelay) where it set one, or the theme's otherwise.
+func (e *node) tooltipDelay(t *Theme) (delay, warm time.Duration) {
+	if e.tipDelay == 0 {
+		return t.tooltipDelay()
+	}
+	if e.tipDelay < 0 {
+		return 0, 0
+	}
+	return e.tipDelay, e.tipDelay * 2 / 3
 }
 
 // Tooltip shows s by the element when the pointer rests on it, or the

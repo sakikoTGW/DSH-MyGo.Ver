@@ -240,8 +240,8 @@ async function main() {
   // Ctrl+W closes the active Plugins tab; quit through the application's menu.
   if (mode === 'welcome') run('key', 'Ctrl+W', '--settle', '--timeout', '3s')
   else {
-    await click('应用', 'button')
-    try { await click('退出', 'button') }
+    await click('应用')
+    try { await click('退出') }
     catch (error) { if (!String(error.message).includes('no_window:') && !String(error.message).includes('cannot reach the app')) throw error }
   }
   await new Promise((resolve, reject) => {

@@ -1,0 +1,28 @@
+{
+  "version": 0,
+  "plugin": {
+    "name": "mygo.workspace-isolation",
+    "entry": "logic.js",
+    "root": "r0"
+  },
+  "nodes": {
+    "r0": { "kind": "element", "tag": "div" }
+  },
+  "components": {
+    "c0": { "render": "r0", "hooks": [] }
+  },
+  "slots": [
+    {
+      "name": "plugins.features",
+      "component": "c0",
+      "title": "每个工作区独立数据目录",
+      "titleEn": "Separate data directory per workspace",
+      "description": "为每个工作区单独保存 DSH 会话、设置和登录凭据。",
+      "descriptionEn": "Give each workspace its own DSH data directory so sessions, settings and credentials stay separate.",
+      "disabled": false,
+      "tooltip": "重启应用后生效",
+      "tooltipEn": "Takes effect after restarting the app",
+      "order": 0
+    }
+  ]
+}

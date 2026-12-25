@@ -11,6 +11,7 @@ type teamState struct {
 	open     bool
 	expanded map[string]bool
 	parents  map[string]string
+	modes    map[string]string
 	leadID   string
 	lead     *sessionTeam
 	error    string

@@ -1,7 +1,7 @@
 package app
 
 import (
-	"dsh-mygo/internal/plugins/kernel/slots"
+	"dsh-mygo/internal/plugins/shared/slots"
 	mygoui "dsh-mygo/packages/mygo-ui"
 	"github.com/egoist/mygo"
 )
@@ -32,7 +32,10 @@ func (a *desktop) HostCommandContext() slots.CommandContext {
 		state.Projects = append(state.Projects, slots.CommandTarget{ID: project.Path, Title: project.Name})
 	}
 	for _, session := range a.sessions {
-		state.Sessions = append(state.Sessions, slots.CommandTarget{ID: session.ID, Title: sessionTitle(session.Title)})
+		if session.ID == "" || session.Origin == subagentOrigin || a.archivedSessions[session.ID] {
+			continue
+		}
+		state.Sessions = append(state.Sessions, slots.CommandTarget{ID: session.ID, Title: a.sessionDisplayTitle(session.ID, session.Title)})
 	}
 	return state
 }
@@ -53,12 +56,14 @@ func (a *desktop) HostRunCommand(id, target string) {
 		}
 	case mygoui.CommandFocusComposer:
 		if a.sessionID != "" {
+			a.showConversationPage()
 			a.focusInput = true
 		}
 	case mygoui.CommandShowConversation:
-		a.activeTab, a.panel = "", ""
+		a.showConversationPage()
 	case mygoui.CommandShowTrajectory:
-		a.activeTab, a.panel = "trajectory", ""
+		a.showConversationPage()
+		a.showTrajectoryOrSettings("")
 	case mygoui.CommandOpenSettings:
 		a.openSettings(target)
 	case mygoui.CommandToggleSidebar:
@@ -86,6 +91,6 @@ func (a *desktop) HostRunCommand(id, target string) {
 	case mygoui.CommandSelectWorkspace:
 		a.selectProject(target)
 	case mygoui.CommandSelectSession:
-		a.openSession(target)
+		a.navigateSessionTarget(a.project.Path, target, nil)
 	}
 }

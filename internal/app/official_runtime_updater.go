@@ -38,10 +38,22 @@ func (a *desktop) npmCommand() string {
 }
 
 // installRuntimeUpdate installs the checked version and records it as the
-// runtime launched after the next restart.
+// runtime launched after the next restart. A release build never takes this
+// path: its runtime is replaced only with the whole bundle.
 func (a *desktop) installRuntimeUpdate() {
 	version := a.settings.updateLatest
-	if version == "" || a.settings.updateStatus == "installing" {
+	if version == "" || a.settings.updateStatus == "installing" || a.appUpdateURL() != "" {
+		return
+	}
+	current := a.runtimeVersion()
+	if validatePublishedRuntimeVersion(version) != nil || validatePublishedRuntimeVersion(current) != nil {
+		a.settings.updateStatus = "failed"
+		a.settings.updateLatest = ""
+		a.settings.updateError = "安装更新失败：版本号无效"
+		return
+	}
+	if compareAppVersions(version, current) <= 0 {
+		a.settings.updateStatus, a.settings.updateLatest, a.settings.updateError = "latest", "", ""
 		return
 	}
 	target := a.runtimeInstallDir(version)
@@ -126,18 +138,7 @@ func (a *desktop) restartWithPendingRuntime() {
 	if target == "" || a.cliManagementQuitting() {
 		return
 	}
-	args := make([]string, 0, len(os.Args))
-	for i := 1; i < len(os.Args); i++ {
-		if os.Args[i] == "-runtime" || os.Args[i] == "--runtime" {
-			i++ // drop the flag and its value
-			continue
-		}
-		if strings.HasPrefix(os.Args[i], "-runtime=") || strings.HasPrefix(os.Args[i], "--runtime=") {
-			continue
-		}
-		args = append(args, os.Args[i])
-	}
-	args = append(args, "-runtime", target)
+	args := runtimeRelaunchArgs(os.Args[1:], target, "")
 	a.requestQuitWithAction(func() { mygo.App.Relaunch(args...) })
 }
 

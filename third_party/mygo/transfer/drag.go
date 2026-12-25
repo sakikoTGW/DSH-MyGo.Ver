@@ -83,6 +83,9 @@ func (o Offer) Preferred(formats ...Format) (Format, bool) {
 type DropOptions struct {
 	Formats    []Format
 	Operations Operation
+	// FirstMatchOnly requests only the first supported format in Formats
+	// order. The default requests all matching representations.
+	FirstMatchOnly bool
 }
 
 // Drop is a completed transfer. Its data is independent of the native

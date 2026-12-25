@@ -14,6 +14,19 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// notifyCompose reports the editor's composition to the app that asked for it
+// through EditorOptions.OnCompose.
+func (v *view) notifyCompose() {
+	if v.opts.OnCompose == nil {
+		return
+	}
+	preedit := ""
+	if v.composing {
+		preedit = v.compose
+	}
+	v.opts.OnCompose(preedit)
+}
+
 // EditorOptions configure an Editor.
 type EditorOptions struct {
 	// Label names the editor to assistive technology; "Rich text" when
@@ -52,6 +65,10 @@ type EditorOptions struct {
 	// takes the arrows, Enter and Escape: true takes the key, and the
 	// editor does nothing with it.
 	OnKey func(key ui.Key, mods ui.Modifiers) bool
+	// OnCompose is called while an input method composes text in the editor,
+	// with the preedit shown at the caret and "" when the composition ends, so
+	// an app can hide what it draws over the empty editor meanwhile.
+	OnCompose func(preedit string)
 	// OnCommand is asked about an edit command of the menus ("paste",
 	// "copy", "cut", "selectAll", "undo"...) before the editor does it,
 	// as OnKey is about a key: a Mac's menu bar takes ⌘V and sends

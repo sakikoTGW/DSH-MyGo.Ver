@@ -118,7 +118,7 @@ func (a *desktop) generalPreferenceBool(entry settingsNamespaceView, key string,
 	var effective map[string]any
 	_ = json.Unmarshal(entry.Value, &effective)
 	value, ok := effective[key].(bool)
-	if draft := a.settings.drafts[entry.NS]; draft != nil {
+	if draft := a.settings.drafts[entry.NS]; draft != nil && !a.settings.saveFailed[entry.NS] {
 		if staged, exists := draft[key].(bool); exists {
 			value, ok = staged, true
 		}
@@ -129,20 +129,22 @@ func (a *desktop) generalPreferenceBool(entry settingsNamespaceView, key string,
 	return value
 }
 
-// settingsBoolRowAlways renders a switch row even while the Host does not serve
-// its namespace: the official desktop page still shows 个性化推荐, so the row
-// keeps its place. The switch keeps its normal enabled look; without a served
-// namespace it only cannot persist a change.
+// An absent namespace has neither a persisted value nor a mutation target.
+func (a *desktop) generalSwitchDisabled(ns string) bool {
+	return !a.settings.writable || !a.settingsNamespaceServed(ns) || a.settings.stale[ns] || a.settings.saving[ns]
+}
+
 func (a *desktop) settingsBoolRowAlways(c *ui.Context, key, ns, setting, title, description string, fallback bool) {
 	entry, ok := a.settingsNamespace(ns)
-	enabled := fallback
-	if ok {
-		enabled = a.generalPreferenceBool(entry, setting, fallback)
+	enabled := ok && a.generalPreferenceBool(entry, setting, fallback)
+	description = officialText(c, description)
+	if !ok {
+		description = localizedText(c, "当前运行时没有提供此设置。", "This setting is unavailable in the current runtime.")
 	}
-	settingsDesktopRow(c, key, officialText(c, title), officialText(c, description), func() {
+	settingsDesktopRow(c, key, officialText(c, title), description, func() {
 		next := enabled
-		toggle := ui.Switch(c, &next).Label(title)
-		if toggle.Changed() && ok {
+		toggle := ui.Switch(c, &next).Label(officialText(c, title)).Disabled(a.generalSwitchDisabled(ns))
+		if toggle.Changed() && !a.generalSwitchDisabled(ns) {
 			a.stageSetting(ns, setting, next)
 			a.commitSettingsNamespace(entry)
 		}
@@ -153,19 +155,9 @@ func (a *desktop) settingsBoolRowAlways(c *ui.Context, key, ns, setting, title, 
 // hides itself when the Host does not serve that namespace, matching the
 // official conditional slot rows.
 func (a *desktop) settingsBoolRow(c *ui.Context, key, ns, setting, title, description string, fallback bool) {
-	entry, ok := a.settingsNamespace(ns)
-	if !ok {
-		return
+	if a.settingsNamespaceServed(ns) {
+		a.settingsBoolRowAlways(c, key, ns, setting, title, description, fallback)
 	}
-	enabled := a.generalPreferenceBool(entry, setting, fallback)
-	settingsDesktopRow(c, key, officialText(c, title), officialText(c, description), func() {
-		next := enabled
-		toggle := ui.Switch(c, &next).Label(title).Disabled(!a.settings.writable || a.settings.saving[ns])
-		if toggle.Changed() {
-			a.stageSetting(ns, setting, next)
-			a.commitSettingsNamespace(entry)
-		}
-	})
 }
 
 // settingsCodeViewRow is the official DeveloperToolsRow (order 15): a 16/0 row
@@ -174,12 +166,12 @@ func (a *desktop) settingsBoolRow(c *ui.Context, key, ns, setting, title, descri
 // ui-settings.enabled (zh copy: ui-settings-general/locales.ts:55-57).
 func (a *desktop) settingsCodeViewRow(c *ui.Context) {
 	entry, ok := a.settingsNamespace("ui-settings")
-	enabled := true
-	if ok {
-		enabled = a.generalPreferenceBool(entry, "enabled", true)
-	}
+	enabled := ok && a.generalPreferenceBool(entry, "enabled", true)
 	title := officialText(c, "显示代码工作视图")
 	description := officialText(c, "开启后，显示轨迹、本轮代码差异，可选择完整的 Agent 预设切换")
+	if !ok {
+		description = localizedText(c, "当前运行时没有提供此设置。", "This setting is unavailable in the current runtime.")
+	}
 	ui.Row(c.Key("general-code-view")).FillWidth().Padding(16, 0).Gap(24).AlignItems(ui.Center).
 		BorderWidth(0, 0, .5, 0).BorderColor(c.Theme().Border).Children(func() {
 		ui.Column(c).Grow(1).MinWidth(0).Children(func() {
@@ -189,8 +181,15 @@ func (a *desktop) settingsCodeViewRow(c *ui.Context) {
 			})
 		})
 		next := enabled
-		toggle := ui.Switch(c, &next).Label(title).Disabled(!a.settings.writable || a.settings.saving["ui-settings"])
-		if toggle.Changed() && ok {
+		toggle := ui.Switch(c, &next).Label(title).Disabled(a.generalSwitchDisabled("ui-settings"))
+		if a.settings.revealCodeView {
+			a.settings.revealCodeView = false
+			toggle.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollCenter})
+			if !a.generalSwitchDisabled("ui-settings") {
+				toggle.Focus()
+			}
+		}
+		if toggle.Changed() && !a.generalSwitchDisabled("ui-settings") {
 			a.stageSetting("ui-settings", "enabled", next)
 			a.commitSettingsNamespace(entry)
 		}

@@ -13,6 +13,7 @@
  *    `ctx.t`, `ctx.item`, `ctx.index`); anything else fails with `file:line`.
  */
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { transformSync as transpileNativeApply } from '@swc/core';
 import type { ModuleInfo, TopLevel } from './parse.ts';
@@ -228,6 +229,9 @@ interface ComponentEnv {
   /** Render-time ref writes from this component and its inlined hooks, in source order. */
   renderEffects?: string[];
   itemNames: { item: string; index: string } | null;
+  /** Registration-time expressions run inside the replayed apply closure, so a
+   * name this module does not declare is a closure local there, not an error. */
+  closureReads?: boolean;
   /** Destructured list-item names -> ctx.item access expressions. */
   itemBindings?: Map<string, string>;
   /** Refs bound through a handle `ref={id}` (no `.current`; runtime exposes ctx.ref). */
@@ -363,6 +367,7 @@ export class PackageCompiler {
     icon?: string;
     order?: number;
     key?: string;
+    keyExpr?: string;
     priority?: number;
     select?: string;
     children?: Record<string, IrSlotChildSpec>;
@@ -412,6 +417,15 @@ export class PackageCompiler {
   private readonly declaredStoreCalls = new Map<string, string>();
   /** Action logic bodies (`aN`), emitted as `__np.aN(ctx)` with ctx.props.draft/params. */
   private readonly actionFns = new Map<string, string>();
+  /** Recursive helpers, emitted once as named logic functions (id by module#span). */
+  /** Inline-style custom properties dropped from the IR (recorded in coverage). */
+  private readonly skippedStyleDeclarations: { property: string; file: string; line: number }[] = [];
+  /** Store reads in components whose own registration declares no seat (checked at the end). */
+  private readonly unseatedStoreCalls: { component: string; file: string; line: number; what: string }[] = [];
+  private readonly seatedComponents = new Set<string>();
+  private readonly recursiveFunctions = new Map<string, string>();
+  private readonly recursiveFunctionCode: string[] = [];
+  private recursiveCounter = 0;
   private actionCounter = 0;
   /** Cordis services the package declares (`export const inject = [...]`). */
   private readonly pluginInject: string[] = [];
@@ -608,6 +622,14 @@ export class PackageCompiler {
    * imports from sibling workspace packages; a package dependency is inlined
    * only when the referenced function body is lowerable.
    */
+  /** The primitives package's root or a subpath entry of it
+   * (`@deepseek-ai/dsh-client-ui-primitives/client`): the official packages
+   * import the client entry, the primitive set is the same either way. */
+  private isPrimitivesSpecifier(specifier: string): boolean {
+    return specifier === '@deepseek-ai/dsh-client-ui-primitives'
+      || specifier.startsWith('@deepseek-ai/dsh-client-ui-primitives/');
+  }
+
   private resolveWorkspaceSpecifier(specifier: string): string | undefined {
     if (!specifier.startsWith('@')) return undefined;
     const segments = specifier.split('/');
@@ -758,14 +780,31 @@ export class PackageCompiler {
     return chosen;
   }
 
-  /** Resolve a value import (relative or workspace package) to its module. */  private resolveValueModule(module: ModuleInfo, binding: { record: { specifier: string } }): ModuleInfo | undefined {
+  /** Published DSH utilities export their TS sources alongside the JS bundle.
+   * Resolve from the importer so nested installs use the correct version.
+   * Only parse the source; never execute a package to discover its exports. */
+  private installedUtilitySource(module: ModuleInfo, specifier: string): string | undefined {
+    if (!/^@deepseek-ai\/dsh-util-[a-z0-9-]+$/.test(specifier)) return undefined;
+    try {
+      return createRequire(module.file).resolve(`${specifier}/src/index.ts`);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'MODULE_NOT_FOUND' || code === 'ERR_PACKAGE_PATH_NOT_EXPORTED') return undefined;
+      throw error;
+    }
+  }
+
+  /** Resolve a value import to its source for normal, strict helper lowering. */
+  private resolveValueModule(module: ModuleInfo, binding: { record: { specifier: string } }): ModuleInfo | undefined {
     const specifier = binding.record.specifier;
     if (specifier.startsWith('.')) return this.loadModule(this.resolveSpecifier(module, specifier));
-    const target = this.resolveWorkspaceSpecifier(specifier);
+    const workspace = this.resolveWorkspaceSpecifier(specifier);
+    const target = workspace ?? this.installedUtilitySource(module, specifier);
     if (target !== undefined) {
       if (!this.notedWorkspaceHelpers.has(specifier)) {
         this.notedWorkspaceHelpers.add(specifier);
-        this.notes.push(`${this.rel(module.file)}: value import '${specifier}' resolved to workspace source (helper inlined)`);
+        const source = workspace === undefined ? 'installed' : 'workspace';
+        this.notes.push(`${this.rel(module.file)}: value import '${specifier}' resolved to ${source} source (helper inlined)`);
       }
       return this.loadModule(target);
     }
@@ -831,7 +870,11 @@ export class PackageCompiler {
     const { module, applyEntry } = this.applyDeclaration();
     this.readPluginInject(module);
     const found = this.scanFunction(module, applyEntry, new Set<string>());
-    if (found === 0) {
+    let nativeRegistration = false;
+    walk(applyEntry, node => {
+      if (node.type === 'CallExpression' && this.calleeText(unwrapTs(node.callee as Node)) === 'ctx.inputTriggers.registerSource') nativeRegistration = true;
+    });
+    if (found === 0 && this.actionCardBodies.size === 0 && !nativeRegistration) {
       throw new CompileError(
         `${path.relative(process.cwd(), this.entryFile)}: no ctx.slots.register({name}, Component) call found -> the transpiler cannot find a render surface`,
       );
@@ -855,30 +898,87 @@ export class PackageCompiler {
   private readonly declaredOwnerCallbacks = new Set<string>();
   private readonly nativeApplyClosures: Node[] = [];
   private readonly nativeApplyReplays: { module: ModuleInfo; node: Node }[] = [];
+  private readonly actionCardBodies = new Map<string, { module: ModuleInfo; call: Node; body: Node; component: string }>();
+  private compilingActionCard = false;
+  private readonly actionCardComponents = new Set<string>();
+
+  private isActionCardRegister(callee: Node): boolean {
+    if (callee.type !== 'MemberExpression' || propertyName(callee) !== 'register') return false;
+    const face = unwrapTs(callee.object as Node);
+    return face.type === 'MemberExpression' && propertyName(face) === 'actionCards';
+  }
+
   private nativeApplyBoundCall(path: string): boolean {
-    return ['ctx.sidebarRightTabs.register', 'ctx.slots.provideRoot', 'ctx.resources.register', 'ctx.resources.source', 'ctx.resources.pin', 'ctx.resources.dispose'].includes(path)
+    return ['ctx.inputTriggers.registerSource', 'ctx.sidebarRightTabs.register', 'ctx.slots.provideRoot', 'ctx.resources.register', 'ctx.resources.source', 'ctx.resources.pin', 'ctx.resources.dispose'].includes(path)
+      || path.endsWith('.actionCards.register')
       || (this.options.applyEffects !== 'report' && ['ctx.uiSession.registerPendingInteraction', 'ctx.remote.$on'].includes(path));
   }
   private nativeApplyBoundNode(node: Node): boolean {
-    const path = this.calleeText(unwrapTs(node.callee as Node));
-    if (this.nativeApplyBoundCall(path)) return true;
+    const callee = unwrapTs(node.callee as Node);
+    const path = this.calleeText(callee);
+    if (this.isActionCardRegister(callee) || this.nativeApplyBoundCall(path)) return true;
     if (this.options.applyEffects === 'report' || path !== 'ctx.inject') return false;
     const services = callArguments(node)[0];
     if (services?.type !== 'ArrayExpression') return false;
     const names = arrayElements(services);
-    return names.length > 0 && names.every(name => name?.type === 'StringLiteral' && name.value === 'shortcuts');
+    return names.length > 0 && names.every(name => name?.type === 'StringLiteral' && ['shortcuts', 'actionCards', 'inputTriggers'].includes(String(name.value)));
   }
   private rememberNativeApply(module: ModuleInfo, node: Node): void {
     if (!this.nativeApplyReplays.some(item => item.module.file === module.file && item.node.span.start === node.span.start)) this.nativeApplyReplays.push({ module, node });
   }
+  private recordActionCard(module: ModuleInfo, call: Node): void {
+    const key = `${module.file}#${call.span.start}`;
+    if (this.actionCardBodies.has(key)) return;
+    const descriptor = callArguments(call)[0];
+    if (descriptor === undefined || unwrapTs(descriptor).type !== 'ObjectExpression') {
+      throw module.source.error('actionCards.register requires an object descriptor with a compiled Body component', call.span.start);
+    }
+    const entries = this.objectOptionEntries(unwrapTs(descriptor));
+    const body = entries?.find(entry => entry.name === 'Body')?.value;
+    if (body === undefined) throw module.source.error('actionCards.register descriptor requires Body', descriptor.span.start);
+    const previous = this.compilingActionCard;
+    this.compilingActionCard = true;
+    let component: string;
+    try { component = this.referencedComponentId(module, body, body.span.start); }
+    finally { this.compilingActionCard = previous; }
+    this.actionCardComponents.add(component);
+    this.actionCardBodies.set(key, { module, call, body, component });
+  }
+
+  private actionCardBodySource(module: ModuleInfo, node: Node): string {
+    const replacements: { start: number; end: number; code: string }[] = [];
+    for (const body of this.actionCardBodies.values()) {
+      if (body.module.file !== module.file || body.body.span.start < node.span.start || body.body.span.end > node.span.end) continue;
+      const descriptor = callArguments(body.call)[0]!;
+      const shorthand = ((unwrapTs(descriptor).properties as Node[] | undefined) ?? []).some(property => property.type === 'Identifier' && property.span.start === body.body.span.start);
+      replacements.push({ start: body.body.span.start, end: body.body.span.end, code: (shorthand ? `${body.body.value}: ` : '') + JSON.stringify(body.component) });
+    }
+    let cursor = node.span.start;
+    let source = '';
+    for (const replacement of replacements.sort((a, b) => a.start - b.start)) {
+      source += module.source.slice(cursor, replacement.start) + replacement.code;
+      cursor = replacement.end;
+    }
+    return source + module.source.slice(cursor, node.span.end);
+  }
+
+  private nativeApplyWalk(module: ModuleInfo, node: Node, visit: (node: Node) => void): void {
+    // Body functions become IR; their React imports are not apply dependencies.
+    const bodies = [...this.actionCardBodies.values()].filter(body => body.module.file === module.file);
+    walk(node, value => {
+      if (bodies.some(body => value.span.start >= body.body.span.start && value.span.end <= body.body.span.end)) return;
+      visit(value);
+    });
+  }
+
   private nativeApplyExpression(module: ModuleInfo, node: Node): string {
-    let code = module.source.slice(node.span.start, node.span.end);
+    let code = this.actionCardBodySource(module, node);
     if (node.type === 'MethodProperty') code = 'function' + code.slice(code.indexOf('('));
     const compiled = transpileNativeApply('var __nativeValue = (' + code + ');', { jsc: { parser: { syntax: 'typescript', tsx: true }, target: 'es5' }, isModule: false }).code;
     return '(function(){' + compiled + 'return __nativeValue;})()';
   }
   private nativeApplyStatement(module: ModuleInfo, node: Node): string {
-    return transpileNativeApply(module.source.slice(node.span.start, node.span.end), { jsc: { parser: { syntax: 'typescript', tsx: true }, target: 'es5' }, isModule: false }).code;
+    return transpileNativeApply(this.actionCardBodySource(module, node), { jsc: { parser: { syntax: 'typescript', tsx: true }, target: 'es5' }, isModule: false }).code;
   }
   private nativeApplyReplayLines(): string[] {
     const { module, applyEntry } = this.applyDeclaration();
@@ -887,18 +987,18 @@ export class PackageCompiler {
     const body = applyEntry.body as Node;
     const statements = (body.stmts as Node[] | undefined) ?? [];
     const referenced = new Set<string>();
-    for (const item of this.nativeApplyReplays) walk(item.node, value => { if (isIdentifier(value)) referenced.add(value.value); });
+    for (const item of this.nativeApplyReplays) this.nativeApplyWalk(item.module, item.node, value => { if (isIdentifier(value)) referenced.add(value.value); });
     for (const closure of this.nativeApplyClosures) walk(closure, value => { if (isIdentifier(value)) referenced.add(value.value); });
     let changed = true;
     while (changed) {
       changed = false;
       for (const statement of statements) {
         if (statement.type === 'FunctionDeclaration' && isIdentifier(statement.identifier) && referenced.has(statement.identifier.value)) {
-          walk(statement, value => { if (isIdentifier(value) && !referenced.has(value.value)) { referenced.add(value.value); changed = true; } });
+          this.nativeApplyWalk(module, statement, value => { if (isIdentifier(value) && !referenced.has(value.value)) { referenced.add(value.value); changed = true; } });
         }
         if (statement.type !== 'VariableDeclaration') continue;
         for (const declaration of (statement.declarations as Node[] | undefined) ?? []) {
-          if (isIdentifier(declaration.id) && referenced.has(declaration.id.value)) walk(declaration, value => { if (isIdentifier(value) && !referenced.has(value.value)) { referenced.add(value.value); changed = true; } });
+          if (isIdentifier(declaration.id) && referenced.has(declaration.id.value)) this.nativeApplyWalk(module, declaration, value => { if (isIdentifier(value) && !referenced.has(value.value)) { referenced.add(value.value); changed = true; } });
         }
       }
     }
@@ -943,13 +1043,13 @@ export class PackageCompiler {
         : entry?.kind === 'variable' && isNode(entry.init) && isFunctionNode(entry.init) ? entry.init : undefined;
       const fn = functionNode === undefined || resolved === undefined ? undefined : {module:resolved.module,node:functionNode};
       if (fn !== undefined && isFunctionNode(fn.node)) {
-        walk(fn.node, value => { if (isIdentifier(value)) captureDependency(fn.module, value.value); });
+        this.nativeApplyWalk(fn.module, fn.node, value => { if (isIdentifier(value)) captureDependency(fn.module, value.value); });
         dependencies.push(`var ${name} = ${this.nativeApplyExpression(fn.module, fn.node)};`);
       } else {
         dependencies.push(`var ${name} = ${this.lowerIdentifier(this.moduleEnv(owner), {type:'Identifier',value:name,span:{start:1,end:1}} as Node)};`);
       }
     };
-    for (const item of statementsToReplay) walk(item.node, value => { if (isIdentifier(value)) captureDependency(item.module, value.value); });
+    for (const item of statementsToReplay) this.nativeApplyWalk(item.module, item.node, value => { if (isIdentifier(value)) captureDependency(item.module, value.value); });
     return [...dependencies, ...statementsToReplay.sort((a,b) => a.node.span.start - b.node.span.start).map(item => this.nativeApplyStatement(item.module, item.node) + ';')];
   }
 
@@ -1471,17 +1571,40 @@ export class PackageCompiler {
   }
 
   /**
+   * The declarations the apply body itself makes, descending into blocks and
+   * control statements but never into a nested function or class: those are the
+   * bindings a registration expression can name from anywhere in `apply`.
+   */
+  private topLevelDeclarations(root: Node): Set<Node> {
+    const found = new Set<Node>();
+    const visit = (node: Node | undefined | null): void => {
+      if (!isNode(node)) return;
+      if (node.type === 'BlockStatement') { for (const statement of (node.stmts as Node[] | undefined) ?? []) visit(statement); return; }
+      if (node.type === 'VariableDeclaration') { found.add(node); return; }
+      if (node.type === 'IfStatement') { visit(node.consequent as Node); visit(node.alternate as Node); return; }
+      if (node.type === 'ForStatement' || node.type === 'ForOfStatement' || node.type === 'ForInStatement') { visit(node.body as Node); return; }
+      if (node.type === 'TryStatement') { visit(node.block as Node); visit(node.handler?.body as Node); visit(node.finalizer as Node); return; }
+    };
+    visit(root);
+    return found;
+  }
+
+  /**
    * `const { register } = ctx.slots` / `const slots = ctx.slots` / `const bind =
    * ctx.slots.register.bind(ctx.slots)` — names that behave like the slot face.
    */
   private collectSlotAliases(module: ModuleInfo, root: Node, aliases: { slotFaces: Set<string>; registerFns: Set<string> }): void {
+    // Only the apply body's own declarations are registration-time bindings: a
+    // `const id = …` inside a helper function is a closure local of that call,
+    // and inlining it at another registration site would read the wrong scope.
+    const topLevel = this.topLevelDeclarations(root);
     walk(root, (node) => {
       if (node.type !== 'VariableDeclaration') return;
       for (const item of (node.declarations as Node[] | undefined) ?? []) {
         const init = item.init as Node | undefined;
         if (!isNode(init)) continue;
         const boundName = unwrapTs(item.id as Node);
-        if (isIdentifier(boundName)) this.applyBindings.set(boundName.value, { module, init });
+        if (isIdentifier(boundName) && topLevel.has(node)) this.applyBindings.set(boundName.value, { module, init });
         const value = unwrapTs(init);
         if (value.type === 'CallExpression') {
           // `const t = ctx.locale.bind(NS)`: the locale reader used by thunked
@@ -1526,6 +1649,10 @@ export class PackageCompiler {
     }
     if (node.type === 'CallExpression') {
       const callee = unwrapTs(node.callee as Node);
+      if (this.isActionCardRegister(callee)) {
+        this.recordActionCard(module, node);
+        return 0;
+      }
       if (this.isSlotRegisterCall(callee, aliases)) {
         this.recordRegistration(module, node, subs);
         return 1;
@@ -1705,7 +1832,7 @@ export class PackageCompiler {
         componentId = this.syntheticComponent(module, componentNode.value, location, { kind: 'svgUse', icon: iconName });
       } else {
         const binding = this.importBinding(module, componentNode.value);
-        if (binding !== undefined && binding.record.specifier === '@deepseek-ai/dsh-client-ui-primitives') {
+        if (binding !== undefined && this.isPrimitivesSpecifier(binding.record.specifier)) {
           componentId = this.syntheticComponent(module, componentNode.value, location, { kind: 'component', ref: this.primitiveRef(binding.imported) });
         } else {
           componentId = this.componentFor(module, componentNode.value, componentNode.span.start, true, storeSeat);
@@ -1843,13 +1970,15 @@ export class PackageCompiler {
         }
         case 'key': {
           const text = this.staticStringProperty(module, optionsNode, 'key', subs);
-          if (text === undefined) {
-            throw module.source.error(
-              "slots.register option 'key' must be a static string (official keyed dispatch key, ui-slots/src/index.ts:807-811); a dynamic key cannot be dispatched natively",
-              at,
-            );
+          if (text !== undefined) {
+            parsed.key = text;
+            break;
           }
-          parsed.key = text;
+          // A keyed registration whose key is computed at run time (a tab
+          // implementation id, a module constant): the IR carries the lowering
+          // as an expression id and the runtime dispatches the entry under the
+          // value it evaluates to at registration time.
+          parsed.keyExpr = this.addKeyExpr(module, value, at);
           break;
         }
         case 'select':
@@ -1874,7 +2003,7 @@ export class PackageCompiler {
       }
     }
     // The official declaration decides which options are owed, not just allowed.
-    if (declaration?.kind === 'keyed' && parsed.key === undefined) {
+    if (declaration?.kind === 'keyed' && parsed.key === undefined && parsed.keyExpr === undefined) {
       throw module.source.error(
         `slot '${slotName}' is a keyed slot (${declaration.file}:${declaration.line}) and every registration owes a static 'key' (official KindOptions, ui-slots/src/index.ts:807-811)`,
         optionsNode.span.start,
@@ -1898,7 +2027,7 @@ export class PackageCompiler {
     // listed once per registration, so `coverage.deferred.slotSeats` is the
     // runtime worklist rather than a grep through the IR.
     const seatFields: [keyof typeof parsed, string][] = [
-      ['key', 'keyed-dispatch'], ['priority', 'priority-shadowing'], ['select', 'chain-election'],
+      ['key', 'keyed-dispatch'], ['keyExpr', 'keyed-dispatch-dynamic'], ['priority', 'priority-shadowing'], ['select', 'chain-election'],
       ['children', 'children-declaration'], ['store', 'store-seat'], ['locale', 'locale-seat'],
       ['inject', 'inject-face'], ['labelExpr', 'label-thunk'],
     ];
@@ -2103,10 +2232,11 @@ export class PackageCompiler {
     }
     const entries = this.objectOptionEntries(returned);
     if (entries === undefined) {
-      throw module.source.error(
-        `'${slotName}' inject face needs static keys (the runtime must know which face members to bind)`,
-        returned.span.start,
-      );
+      // A spread (`{ ...injected, sessionId }`) or a computed key: the members are
+      // only known when the face runs, so the IR carries no invented names and
+      // records the deferred seat the runtime reports. Same policy as a face the
+      // compiler cannot follow into another module.
+      return this.dynamicInjectFace(module, slotName, returned.span.start);
     }
     return entries.map((entry) => entry.name);
   }
@@ -2170,6 +2300,13 @@ export class PackageCompiler {
     return id;
   }
 
+  /** Lower a registration option computed at run time (`key: id`) to an expression id. */
+  private addKeyExpr(module: ModuleInfo, node: Node, at: number): string {
+    if (!isNode(node)) throw module.source.error('a key expression is required', at);
+    const env = { ...this.applyExprEnv(module), closureReads: true };
+    return this.addExpr(this.lowerExpr(env, node));
+  }
+
   /** Lower a thunked list label (`() => t('title')`) to an expression id. */
   private addLabelExpr(module: ModuleInfo, node: Node, at: number): string {
     const env = this.applyExprEnv(module);
@@ -2214,6 +2351,33 @@ export class PackageCompiler {
     return this.declareStore(resolved.module, resolved.call, hint);
   }
 
+  /**
+   * The nearest `const NAME = …` declared before `at` in the same module,
+   * including declarations inside nested closures: a slot registration lives in
+   * the generator `ctx.slots.inject` receives, whose bindings never reach
+   * `applyBindings` (that table is the apply body's own declarations).
+   */
+  private localVariableInit(module: ModuleInfo, name: string, at: number): Node | undefined {
+    let best: Node | undefined;
+    let bestStart = -1;
+    walk(module.program as unknown as Node, (node) => {
+      if (node.type !== 'VariableDeclaration') return;
+      if (node.span.start >= at) return;
+      for (const declaration of (node.declarations as Node[] | undefined) ?? []) {
+        if (!isNode(declaration) || !isNode(declaration.id)) continue;
+        const id = unwrapTs(declaration.id as Node);
+        if (!isIdentifier(id) || id.value !== name) continue;
+        const init = declaration.init as Node | undefined;
+        if (!isNode(init)) continue;
+        if (node.span.start > bestStart) {
+          bestStart = node.span.start;
+          best = init;
+        }
+      }
+    });
+    return best;
+  }
+
   /** The dotted callee of a call expression, for a store name hint (`createXStore`). */
   private calleeTextOf(node: Node): string | undefined {
     if (node.type !== 'CallExpression') return undefined;
@@ -2252,6 +2416,40 @@ export class PackageCompiler {
       if (binding !== undefined) return this.resolveDefineStoreCall(binding.module, binding.init, depth + 1, visited);
       const local = this.resolveLocalFunction(module, value.value as string);
       if (local !== undefined) return this.resolveDefineStoreCall(local.module, local.node, depth + 1, visited);
+      // A slot registration usually sits inside the closure `ctx.slots.inject`
+      // passes, so the handle it names is a function-local the apply scanner
+      // never sees: follow the nearest preceding `const NAME = …`.
+      const scoped = this.localVariableInit(module, value.value as string, value.span.start);
+      if (scoped !== undefined) return this.resolveDefineStoreCall(module, scoped, depth + 1, visited);
+      return undefined;
+    }
+    if (value.type === 'ObjectExpression') {
+      // `const store = { ...handle, create: … }`: the declaration is the spread's.
+      // A spread node carries no `span` of its own, so read it as a record
+      // rather than requiring isNode.
+      for (const property of (value.properties as unknown[] | undefined) ?? []) {
+        if (property === null || typeof property !== 'object') continue;
+        const record = property as Record<string, unknown>;
+        const type = typeof record.type === 'string' ? record.type : '';
+        if (type !== 'SpreadElement' && type !== 'SpreadAssignment') continue;
+        // swc shapes a spread differently by version: `argument`, `expression`,
+        // or an `arguments` list, sometimes wrapped in `{ spread, expression }`.
+        // swc puts an object spread's operand in `arguments` (a node, not a list).
+        const candidates: unknown[] = [record.argument, record.expression, record.arguments];
+        if (Array.isArray(record.arguments)) candidates.push(...record.arguments);
+        let spread: Node | undefined;
+        for (const candidate of candidates) {
+          if (candidate === undefined) continue;
+          if (isNode(candidate)) { spread = candidate as Node; break; }
+          if (candidate === null || typeof candidate !== 'object') continue;
+          const wrapped = (candidate as { expression?: unknown }).expression;
+          if (isNode(wrapped)) { spread = wrapped as Node; break; }
+        }
+        if (spread === undefined) continue;
+        const resolved = this.resolveDefineStoreCall(module, unwrapTs(spread), depth + 1, visited);
+        if (process.env.NP_DEBUG !== undefined) console.error('[np] spread resolved', resolved === undefined ? 'no' : 'yes');
+        if (resolved !== undefined) return resolved;
+      }
       return undefined;
     }
     if (value.type !== 'CallExpression') return undefined;
@@ -2266,6 +2464,20 @@ export class PackageCompiler {
         if (visited.has(key)) return undefined;
         visited.add(key);
         return this.resolveDefineStoreCall(local.module, local.node, depth + 1, visited);
+      }
+      // An imported factory (`createSidebarRightStore` from './stores.ts'): the
+      // defineStore it wraps lives in the target module.
+      const factory = this.importBinding(module, callee.value);
+      if (factory !== undefined) {
+        const target = this.resolveValueModule(module, factory);
+        const exported = target === undefined ? undefined : this.resolveExported(target, factory.imported);
+        const fn = exported === undefined ? undefined : this.functionOfExport(exported, factory.imported);
+        if (fn !== undefined) {
+          const key = `${fn.module.file}#fn#${callee.value}`;
+          if (visited.has(key)) return undefined;
+          visited.add(key);
+          return this.resolveDefineStoreCall(fn.module, fn.node, depth + 1, visited);
+        }
       }
       return undefined;
     }
@@ -2409,7 +2621,10 @@ export class PackageCompiler {
         value.span.start,
       );
     }
-    const env = this.moduleEnv(module);
+    // An action body closes over the factory that declares the store
+    // (`createSidebarRightStore(seed)`): names the module does not declare are
+    // that closure's, bound where the declaration is replayed.
+    const env = { ...this.moduleEnv(module), closureReads: true };
     const params = functionParams(value);
     params.forEach((param, index) => {
       const p = unwrapTs(param);
@@ -2511,7 +2726,7 @@ export class PackageCompiler {
       throw module.source.error(`'${localName}' is not a component declared or imported in this module`, at);
     }
     const specifier = binding.record.specifier;
-    if (specifier === '@deepseek-ai/dsh-client-ui-primitives') {
+    if (this.isPrimitivesSpecifier(specifier)) {
       return this.primitiveRef(binding.imported);
     }
     if (specifier.startsWith('.')) {
@@ -2525,9 +2740,21 @@ export class PackageCompiler {
       }
       return this.compileComponentFromDeclaration(target, declaration, binding.imported);
     }
+    // A component from a sibling workspace package (`ui-dockkit/client`): its
+    // source resolves through the workspace index, so it compiles like a local
+    // module's component instead of being refused.
+    const workspaceFile = this.resolveWorkspaceSpecifier(specifier);
+    if (workspaceFile !== undefined) {
+      const target = this.loadModule(workspaceFile);
+      // The package entry usually re-exports its components (`export {
+      // DockLayout } from './components/DockSurface.tsx'`), so follow the
+      // export to the module that declares it.
+      const exported = this.resolveExported(target, binding.imported);
+      if (exported !== undefined) return this.compileComponentFromDeclaration(exported.module, exported.entry, binding.imported);
+    }
     void registered;
     throw module.source.error(
-      `component '${localName}' is imported from '${specifier}'; only primitives (@deepseek-ai/dsh-client-ui-primitives) and local modules can provide components in v0`,
+      `component '${localName}' is imported from '${specifier}'; only primitives (@deepseek-ai/dsh-client-ui-primitives[/subpath]) and local modules can provide components in v0`,
       at,
     );
   }
@@ -2586,8 +2813,12 @@ export class PackageCompiler {
   compileComponent(module: ModuleInfo, functionNode: Node, name: string, storeSeat = false): string {
     const cacheKey = `${module.file}#${name}`;
     const cached = this.componentCache.get(cacheKey);
-    if (cached !== undefined) return cached;
+    if (cached !== undefined) {
+      if (storeSeat) this.seatedComponents.add(cached);
+      return cached;
+    }
     const compId = `comp${++this.compCounter}`;
+    if (storeSeat) this.seatedComponents.add(compId);
     // Register the id before compiling the body: a component that (indirectly)
     // renders itself must resolve to this id instead of recursing.
     this.componentCache.set(cacheKey, compId);
@@ -2595,6 +2826,7 @@ export class PackageCompiler {
     const location = module.source.location(functionNode.span.start);
     this.componentNames.set(compId, { name, file: location.file, line: location.line });
 
+    if (this.compilingActionCard) this.actionCardComponents.add(compId);
     const env: ComponentEnv = {
       module,
       name,
@@ -3027,6 +3259,13 @@ export class PackageCompiler {
       const node = env.jsxLocals.get(this.keyOf(env, value.value as string));
       if (node !== undefined) return node;
     }
+    if (this.actionCardComponents.has(env.compId)) {
+      const prop = value.type === 'Identifier' ? env.propsNames.get(String(value.value))
+        : value.type === 'MemberExpression' && this.isPropsObject(env, unwrapTs(value.object as Node)) ? propertyName(value) : undefined;
+      if (prop === 'summary' || prop === 'fallback') {
+        return this.addNode({ kind: 'component', ref: 'NativeRenderContent', props: { content: { expr: this.addExpr(this.lowerExpr(env, value)) } } });
+      }
+    }
     if (this.isInjectedChildrenRef(env, value)) return this.addChildrenNode(env, value.span.start);
     if (value.type === 'JSXElement' || value.type === 'JSXFragment') return this.compileJsx(env, value);
     if (value.type === 'NullLiteral' || (value.type === 'Identifier' && value.value === 'undefined')
@@ -3295,7 +3534,7 @@ export class PackageCompiler {
       const iconName = this.iconPrimitiveName(module, value.value);
       if (iconName !== undefined) return this.syntheticComponent(module, value.value, location, { kind: 'svgUse', icon: iconName });
       const binding = this.importBinding(module, value.value);
-      if (binding !== undefined && binding.record.specifier === '@deepseek-ai/dsh-client-ui-primitives') {
+      if (binding !== undefined && this.isPrimitivesSpecifier(binding.record.specifier)) {
         return this.syntheticComponent(module, value.value, location, { kind: 'component', ref: this.primitiveRef(binding.imported) });
       }
       return this.componentFor(module, value.value, at, true);
@@ -3314,7 +3553,7 @@ export class PackageCompiler {
     if (target === undefined || !isIdentifier(target)) {
       throw env.module.source.error('createElement needs a statically named component as its first argument', call.span.start);
     }
-    const ref = this.componentFor(env.module, target.value, target.span.start, false);
+    const ref = this.componentFor(env.module, target.value, target.span.start, false, env.storeSeat === true);
     const propsNode = args[1] === undefined ? undefined : unwrapTs(args[1]!);
     const props: Record<string, string> = {};
     if (propsNode !== undefined && propsNode.type !== 'NullLiteral' && !(isIdentifier(propsNode) && propsNode.value === 'undefined')) {
@@ -4025,12 +4264,7 @@ export class PackageCompiler {
     if (callee.type === 'MemberExpression') {
       const object = unwrapTs(callee.object as Node);
       if (this.isActionsObject(env, object)) {
-        if (env.storeSeat !== true) {
-          throw env.module.source.error(
-            "props.actions needs the component's registration to declare a `store:` seat (official PropsStore.actions, packages/client/store/src/contract.ts:134-135)",
-            call.span.start,
-          );
-        }
+        if (env.storeSeat !== true) this.noteUnseatedStoreCall(env, call, 'props.actions');
         const verb = propertyName(callee);
         if (verb === undefined) throw env.module.source.error('props.actions needs a static action name', callee.span.start);
         return `ctx.props.actions.${verb}(${args.map((arg) => this.lowerExpr(env, arg)).join(', ')})`;
@@ -4044,16 +4278,36 @@ export class PackageCompiler {
       isSelect = isIdentifier(object) && this.isPropsObject(env, object);
     }
     if (!isSelect) return undefined;
-    if (env.storeSeat !== true) {
-      throw env.module.source.error(
-        "props.useStore(selector) needs the component's registration to declare a `store:` seat (official PropsStore.useStore, packages/client/store/src/contract.ts:134-135): "
-          + 'the runtime does not add the seat to a component whose slot entry declares no store',
-        call.span.start,
-      );
-    }
+    if (env.storeSeat !== true) this.noteUnseatedStoreCall(env, call, 'props.useStore');
     if (args.length === 0) return 'ctx.props.useStore()';
-    const selectorId = this.addStoreSelector(env.module, unwrapTs(args[0]!), call.span.start);
+    const selectorId = this.addStoreSelector(env.module, unwrapTs(args[0]!), call.span.start, env);
     return `ctx.props.useStore(${JSON.stringify(selectorId)})`;
+  }
+
+  /**
+   * A store read in a component whose own registration declares no `store:`:
+   * the package may seat another component (a parent hands the slot props down)
+   * or the seat may arrive through a props spread at run time. The call stays,
+   * and the gap is recorded so np-runtime reports a missing seat instead of the
+   * compiler guessing at one component out of a subtree.
+   */
+  private noteUnseatedStoreCall(env: ComponentEnv, call: Node, what: string): void {
+    const line = this.lineOf(env.module, call.span.start);
+    // A later registration may compile the same component with a seat (the
+    // package seats the wrapper, not every component in its subtree), so the
+    // contract is checked once every registration is known.
+    this.unseatedStoreCalls.push({ component: env.compId, file: this.rel(env.module.file), line, what });
+    this.deferredSlotSeats.push({
+      feature: 'store-seat',
+      slot: '',
+      component: env.compId,
+      file: this.rel(env.module.file),
+      line,
+    });
+    this.notes.push(
+      `${this.rel(env.module.file)}:${line}: ${what} is read without a declared store seat `
+        + '(the seat comes from the registration that mounts the component, or from a props spread); np-runtime must report a missing seat',
+    );
   }
 
   /** `actions` / `props.actions`: the store write face of the component props. */
@@ -4072,7 +4326,7 @@ export class PackageCompiler {
    * function with the snapshot under `ctx.props.state` (store_seat.go
    * storeSelect), so the selector's first parameter is bound to that value.
    */
-  private addStoreSelector(module: ModuleInfo, selector: Node, at: number): string {
+  private addStoreSelector(module: ModuleInfo, selector: Node, at: number, callerEnv?: ComponentEnv): string {
     let fn: Node | undefined;
     let fnModule = module;
     if (isFunctionNode(selector)) {
@@ -4100,7 +4354,11 @@ export class PackageCompiler {
         at,
       );
     }
-    const env = this.moduleEnv(fnModule);
+    // The selector runs against the same component ctx, so its body may read
+    // the component's props (a sessionId) as well as the snapshot.
+    const env = callerEnv === undefined
+      ? this.moduleEnv(fnModule)
+      : { ...callerEnv, module: fnModule, inHandler: true, effect: false, closureReads: true };
     const params = functionParams(fn);
     const first = params[0] === undefined ? undefined : unwrapTs(params[0]!);
     if (first !== undefined && isIdentifier(first)) {
@@ -5165,6 +5423,8 @@ export class PackageCompiler {
       return `ctx.props.${propName}`;
     }
     if (name === 'props' && env.propsParam !== null) return 'ctx.props';
+    // A component that names its props parameter otherwise (`function X(panel)`).
+    if (env.propsParam !== null && name === env.propsParam) return 'ctx.props';
     if (env.states.has(key)) return `ctx.state(${env.states.get(key)!.slot})`;
     const setter = env.setters.get(key);
     if (setter !== undefined) return setter.callbackSlot === undefined ? `function (__value) { return ctx.setState(${setter.slot}, __value); }` : `ctx.state(${setter.callbackSlot}).current.callback`;
@@ -5209,6 +5469,7 @@ export class PackageCompiler {
       this.noteApproximation('host-value-dropped', `${this.rel(env.module.file)}: host/owner value '${name}' replaced with undefined`);
       return 'undefined';
     }
+    if (env.closureReads) return name;
     throw env.module.source.error(`'${name}' is not a render value (props, state, local const, module const, ctx.t or a global)`, node.span.start);
   }
 
@@ -5797,6 +6058,21 @@ export class PackageCompiler {
         }
       }
       if (binding !== undefined && binding.record.specifier === 'react') {
+        if (name === 'useSyncExternalStore') {
+          // A custom hook inlined into a render (`return useSyncExternalStore(...)`)
+          // lowers exactly as the hook position does: the runtime re-renders after
+          // every host event, so the snapshot is read and no subscription is modelled.
+          const snapshotFn = args.length > 1 ? unwrapTs(args[1]!) : undefined;
+          if (snapshotFn === undefined || !isFunctionNode(snapshotFn)) {
+            throw env.module.source.error('useSyncExternalStore needs a getSnapshot function as its second argument', callee.span.start);
+          }
+          const snapshot = functionExpressionBody(snapshotFn);
+          if (snapshot === null) throw env.module.source.error('useSyncExternalStore getSnapshot must be a single expression', snapshotFn.span.start);
+          this.notes.push(
+            `${this.rel(env.module.file)}:${this.lineOf(env.module, callee.span.start)}: useSyncExternalStore lowered to getSnapshot() (no subscription; host events re-render)`,
+          );
+          return this.lowerExpr(env, snapshot);
+        }
         throw env.module.source.error(`React API '${name}' is not lowered in render expressions`, callee.span.start);
       }
       const ownerCallback = this.ownerCallbackOf(env, callee);
@@ -5886,7 +6162,11 @@ export class PackageCompiler {
   private inlineLocalFunction(env: ComponentEnv, fn: Node, args: Node[], at: number, callerEnv: ComponentEnv = env): string {
     const guardKey = `${env.module.file}#${fn.span.start}`;
     if (this.loweringFunctionValues.has(guardKey)) {
-      throw env.module.source.error('recursive helper calls are not lowered in v0', at);
+      // Recursion has no inline form: the helper is emitted once as a named
+      // logic function and every call goes through it by name.
+      const id = this.emitRecursiveFunction(env, fn);
+      const argCode = args.map((arg) => this.lowerExpr(callerEnv, arg)).join(', ');
+      return `globalThis.__np.${id}(${argCode})`;
     }
     this.loweringFunctionValues.add(guardKey);
     try {
@@ -5894,6 +6174,52 @@ export class PackageCompiler {
     } finally {
       this.loweringFunctionValues.delete(guardKey);
     }
+  }
+
+  /**
+   * Emit one recursive helper as a named logic function (`globalThis.__np.rN`)
+   * and return its id. The name is registered before the body is lowered, so the
+   * recursive call inside the body resolves to the same function instead of
+   * starting another emission. Its parameters are function locals (the logic
+   * module is plain ES5), and names the module does not declare are closure
+   * reads, as in an inlined helper.
+   */
+  private emitRecursiveFunction(env: ComponentEnv, fn: Node): string {
+    const guardKey = `${env.module.file}#${fn.span.start}`;
+    const existing = this.recursiveFunctions.get(guardKey);
+    if (existing !== undefined) return existing;
+    const id = `r${this.recursiveCounter++}`;
+    this.recursiveFunctions.set(guardKey, id);
+    const scoped: ComponentEnv = {
+      ...env,
+      paramBindings: new Map(env.paramBindings),
+      jsLocals: new Set(env.jsLocals),
+      inHandler: true,
+      effect: false,
+      closureReads: true,
+    };
+    const names: string[] = [];
+    for (const param of functionParams(fn)) {
+      const p = unwrapTs(param);
+      if (!isIdentifier(p)) throw env.module.source.error('a recursive helper needs plain parameter names', p.span.start);
+      names.push(p.value);
+      scoped.jsLocals.add(p.value);
+    }
+    let body: string;
+    const expressionBody = functionExpressionBody(fn);
+    if (expressionBody !== null) {
+      body = `return ${this.lowerExpr(scoped, expressionBody)};`;
+    } else {
+      const block = fn.body as Node | undefined;
+      if (!isNode(block) || block.type !== 'BlockStatement') {
+        throw env.module.source.error('a recursive helper needs an expression or block body', fn.span.start);
+      }
+      body = this.lowerStatements(scoped, (block.stmts as Node[] | undefined) ?? [], 'recursive helper');
+    }
+    this.recursiveFunctionCode.push(`globalThis.__np.${id} = function ${id}(${names.join(', ')}) {
+${body}
+};`);
+    return id;
   }
 
   private inlineLocalFunctionBody(env: ComponentEnv, fn: Node, args: Node[], at: number, callerEnv: ComponentEnv): string {
@@ -5956,6 +6282,13 @@ export class PackageCompiler {
       }
       if (property.type === 'KeyValueProperty') {
         const key = property.key;
+        if (isNode(key) && key.type === 'Computed' && isNode(key.expression)) {
+          // `{ [expr]: value }` stays a JS object literal: the logic module runs in
+          // goja, which evaluates the key expression at run time.
+          const propertyValue = unwrapTs(property.value as Node);
+          parts.push(`[${this.lowerExpr(env, unwrapTs(key.expression as Node))}]: ${this.lowerExpr(env, propertyValue)}`);
+          continue;
+        }
         const keyName = isNode(key) && typeof key.value === 'string' ? key.value : undefined;
         if (keyName === undefined) throw env.module.source.error('computed object keys are not supported', (property.span?.start ?? 0));
         const propertyValue = unwrapTs(property.value as Node);
@@ -6608,6 +6941,10 @@ export class PackageCompiler {
   }
 
   private compileComponentElement(env: ComponentEnv, element: Node, opening: Node, name: string): string {
+    if (this.actionCardComponents.has(env.compId) && env.propsNames.get(name) === 'Folded') {
+      const attributes = this.lowerAttributes(env, (opening.attributes as Node[] | undefined) ?? [], true, name);
+      return this.addNode({ kind: 'component', ref: 'NativeRenderContent', props: { ...attributes.props, content: { expr: this.addExpr('ctx.props.Folded') } } });
+    }
     if (name === 'Fragment') {
       const binding = this.importBinding(env.module, name);
       if (binding !== undefined && binding.record.specifier === 'react' && binding.imported === 'Fragment') {
@@ -6737,17 +7074,17 @@ export class PackageCompiler {
       let target = 'undefined';
       let empty: string | undefined;
       for (const attribute of (opening.attributes as Node[] | undefined) ?? []) {
-        if (attribute.type !== 'JSXAttribute') throw env.module.source.error('SessionProvider attributes must be explicit', attribute.span.start);
+        if (attribute.type !== 'JSXAttribute') throw env.module.source.error('SessionProvider attributes must be explicit', (attribute.span?.start ?? 0));
         const key = String((attribute.name as Node).value);
         const value = attribute.value as Node | undefined;
         if (key === 'key') continue;
-        if (key !== 'session' && key !== 'empty') throw env.module.source.error('unknown SessionProvider attribute ' + key, attribute.span.start);
-        if (value?.type !== 'JSXExpressionContainer' || !isNode(value.expression)) throw env.module.source.error('SessionProvider needs an expression for ' + key, attribute.span.start);
+        if (key !== 'session' && key !== 'empty') throw env.module.source.error('unknown SessionProvider attribute ' + key, (attribute.span?.start ?? 0));
+        if (value?.type !== 'JSXExpressionContainer' || !isNode(value.expression)) throw env.module.source.error('SessionProvider needs an expression for ' + key, (attribute.span?.start ?? 0));
         const expression = unwrapTs(value.expression as Node);
         if (key === 'session') target = this.lowerExpr(env, expression);
         else {
-          if (!isFunctionNode(expression)) throw env.module.source.error('SessionProvider empty needs a render callback', attribute.span.start);
-          empty = this.compileFunctionRender(env, {module: env.module, node: expression}, new Map(env.paramBindings), attribute.span.start);
+          if (!isFunctionNode(expression)) throw env.module.source.error('SessionProvider empty needs a render callback', (attribute.span?.start ?? 0));
+          empty = this.compileFunctionRender(env, {module: env.module, node: expression}, new Map(env.paramBindings), (attribute.span?.start ?? 0));
         }
       }
       const content = this.compileJsxChildren(env, (element.children as Node[] | undefined) ?? []);
@@ -6772,7 +7109,10 @@ export class PackageCompiler {
       );
       return children[0]!;
     }
-    const ref = this.componentFor(env.module, name, opening.span.start, false);
+    // A component rendered inside a seated registration inherits the seat: the
+    // official framework hands the slot props down, so props.useStore/actions
+    // stay available in the subtree.
+    const ref = this.componentFor(env.module, name, opening.span.start, false, env.storeSeat === true);
     const primitiveProps = this.isPrimitiveComponent(env, name) && this.options.reactNodeProps === true;
     const attributes = this.lowerAttributes(primitiveProps ? { ...env, allowNodeProps: true } : env, (opening.attributes as Node[] | undefined) ?? [], true, ref, this.isPrimitiveComponent(env, name));
     const children = this.compileJsxChildren(env, (element.children as Node[] | undefined) ?? []);
@@ -6800,7 +7140,7 @@ export class PackageCompiler {
    */
   private iconPrimitiveName(module: ModuleInfo, localName: string): string | undefined {
     const binding = this.importBinding(module, localName);
-    if (binding === undefined || binding.record.specifier !== '@deepseek-ai/dsh-client-ui-primitives') return undefined;
+    if (binding === undefined || !this.isPrimitivesSpecifier(binding.record.specifier)) return undefined;
     const imported = binding.imported;
     if (!/^Icon[A-Z]/.test(imported)) return undefined;
     const stem = imported.slice(4);
@@ -6848,7 +7188,7 @@ export class PackageCompiler {
       }
       if (attribute.type === 'JSXAttribute') {
         const nameNode = attribute.name as Node | undefined;
-        if (!isNode(nameNode) || attribute.name === undefined) throw env.module.source.error('malformed JSX attribute', attribute.span.start);
+        if (!isNode(nameNode) || attribute.name === undefined) throw env.module.source.error('malformed JSX attribute', (attribute.span?.start ?? 0));
         const attributeName = nameNode.type === 'Identifier' ? String(nameNode.value) : String((nameNode as { value?: unknown }).value ?? '');
         const rawValue = attribute.value as Node | null | undefined;
         // Events.
@@ -6856,18 +7196,18 @@ export class PackageCompiler {
           if (!(EVENT_NAMES as readonly string[]).includes(attributeName)) {
             const mapped = CALLBACK_PROP_EVENTS[componentLabel]?.[attributeName];
             if (forComponent && mapped !== undefined) {
-              if (!isNode(rawValue)) throw env.module.source.error(`callback prop '${attributeName}' needs a handler`, attribute.span.start);
+              if (!isNode(rawValue)) throw env.module.source.error(`callback prop '${attributeName}' needs a handler`, (attribute.span?.start ?? 0));
               if (events[mapped] !== undefined) {
                 throw env.module.source.error(
                   `both '${attributeName}' and another prop map to event '${mapped}' on '${componentLabel}'; only one handler per node event is supported`,
-                  attribute.span.start,
+                  (attribute.span?.start ?? 0),
                 );
               }
-              events[mapped] = this.mappedCallbackHandler(env, rawValue, mapped, attribute.span.start);
+              events[mapped] = this.mappedCallbackHandler(env, rawValue, mapped, (attribute.span?.start ?? 0));
               continue;
             }
             if (forComponent) {
-              const location = env.module.source.location(attribute.span.start);
+              const location = env.module.source.location((attribute.span?.start ?? 0));
               this.deferredCallbackProps.push({
                 name: attributeName,
                 component: componentLabel,
@@ -6877,37 +7217,49 @@ export class PackageCompiler {
               this.notes.push(`${this.rel(env.module.file)}:${location.line}: callback prop '${attributeName}' on '${componentLabel}' omitted (no event mapping; recorded in coverage)`);
               continue;
             }
-            const droppable = ['onError', 'onLoad', 'onSubmit', 'onInput', 'onScroll', 'onMouseDown', 'onMouseUp', 'onMouseEnter', 'onMouseLeave', 'onPointerDownCapture', 'onPointerUpCapture', 'onPointerMove', 'onPointerDown', 'onPointerUp', 'onContextMenu', 'onFocusCapture', 'onBlurCapture', 'onKeyDownCapture', 'onKeyUp', 'onKeyPress', 'onWheel', 'onDragStart', 'onDragOver', 'onDrop'];
+            const droppable = ['onError', 'onLoad', 'onSubmit', 'onInput', 'onScroll', 'onMouseDown', 'onMouseUp', 'onMouseEnter', 'onMouseLeave', 'onPointerDownCapture', 'onPointerUpCapture', 'onPointerMove', 'onPointerDown', 'onPointerUp', 'onContextMenu', 'onFocusCapture', 'onBlurCapture', 'onKeyDownCapture', 'onKeyUp', 'onKeyPress', 'onWheel', 'onDragStart', 'onDragOver', 'onDrop', 'onTransitionEnd', 'onTransitionStart', 'onTransitionRun', 'onTransitionCancel', 'onAnimationEnd', 'onAnimationStart', 'onAnimationIteration'];
             if (droppable.includes(attributeName)) {
-              const location = env.module.source.location(attribute.span.start);
+              const location = env.module.source.location((attribute.span?.start ?? 0));
               this.notes.push(`${this.rel(env.module.file)}:${location.line}: event '${attributeName}' has no native dispatch; dropped (recorded in coverage)`);
               this.noteApproximation('event-dropped', `${this.rel(env.module.file)}:${location.line}: ${attributeName}`);
               continue;
             }
             throw env.module.source.error(
               `event '${attributeName}' is not dispatchable by the native runtime (allowed: ${EVENT_NAMES.join(' ')})`,
-              attribute.span.start,
+              (attribute.span?.start ?? 0),
             );
           }
           const eventName = attributeName as EventName;
           if (!isNode(rawValue)) {
-            throw env.module.source.error(`event '${attributeName}' needs a handler function`, attribute.span.start);
+            throw env.module.source.error(`event '${attributeName}' needs a handler function`, (attribute.span?.start ?? 0));
           }
-          events[eventName] = this.eventAttributeHandler(env, rawValue, eventName, attribute.span.start);
+          events[eventName] = this.eventAttributeHandler(env, rawValue, eventName, (attribute.span?.start ?? 0));
           continue;
         }
         if (attributeName === 'className') {
-          if (!isNode(rawValue)) throw env.module.source.error('className needs a value', attribute.span.start);
-          styleId = this.resolveClassName(env, rawValue, attribute.span.start);
+          if (!isNode(rawValue)) throw env.module.source.error('className needs a value', (attribute.span?.start ?? 0));
+          styleId = this.resolveClassName(env, rawValue, (attribute.span?.start ?? 0));
           continue;
         }
         if (attributeName === 'style') {
           const expression = isNode(rawValue) && rawValue.type === 'JSXExpressionContainer' ? unwrapTs(rawValue.expression as Node) : undefined;
-          if (!isNode(expression) || expression.type !== 'ObjectExpression') throw env.module.source.error('style supports only an object with anchorName or positionAnchor expressions', attribute.span.start);
+          if (!isNode(expression) || expression.type !== 'ObjectExpression') throw env.module.source.error('style supports only an object with anchorName or positionAnchor expressions', (attribute.span?.start ?? 0));
           for (const property of (expression.properties as Node[] | undefined) ?? []) {
             const key = property.type === 'KeyValueProperty' ? property.key as Node : property;
             const name = typeof key.value === 'string' ? key.value : '';
-            if (name !== 'anchorName' && name !== 'positionAnchor') throw env.module.source.error('style only lowers anchorName and positionAnchor', property.span.start);
+            if (name.startsWith('--')) {
+              // A CSS custom property set from a render value (a panel width, a
+              // measured height): IR style is build-time data and has no seat for
+              // it, so the declaration is dropped and recorded rather than
+              // silently rendered at the stylesheet's own value.
+              const line = this.lineOf(env.module, (property.span?.start ?? 0));
+              this.skippedStyleDeclarations.push({ property: name, file: this.rel(env.module.file), line });
+              this.notes.push(
+                `${this.rel(env.module.file)}:${line}: inline style custom property '${name}' dropped (IR style is static; the stylesheet's own value applies)`,
+              );
+              continue;
+            }
+            if (name !== 'anchorName' && name !== 'positionAnchor') throw env.module.source.error('style only lowers anchorName and positionAnchor', (property.span?.start ?? 0));
             const value = property.type === 'KeyValueProperty' ? unwrapTs(property.value as Node) : property;
             const expr = this.addExpr(this.lowerExpr(env, value));
             if (name === 'anchorName') anchorNameExpr = expr;
@@ -6932,7 +7284,7 @@ export class PackageCompiler {
             }
           }
           this.notes.push(
-            `${this.rel(env.module.file)}:${env.module.source.location(attribute.span.start).line}: key needs a string literal, number literal or {expression}; omitted and recorded in coverage`,
+            `${this.rel(env.module.file)}:${env.module.source.location((attribute.span?.start ?? 0)).line}: key needs a string literal, number literal or {expression}; omitted and recorded in coverage`,
           );
           continue;
         }
@@ -6940,28 +7292,28 @@ export class PackageCompiler {
           if (forComponent && !nativeRef) {
             throw env.module.source.error(
               'ref on a component cannot be sunk to the element it renders at compile time; put ref on the element explicitly',
-              attribute.span.start,
+              (attribute.span?.start ?? 0),
             );
           }
-          if (!isNode(rawValue)) throw env.module.source.error('ref needs a value', attribute.span.start);
+          if (!isNode(rawValue)) throw env.module.source.error('ref needs a value', (attribute.span?.start ?? 0));
           const expression = rawValue.type === 'JSXExpressionContainer' ? unwrapTs(rawValue.expression as Node) : unwrapTs(rawValue);
           if (isFunctionNode(expression)) {
             const params = functionParams(expression);
             const paramNode = params[0] === undefined ? undefined : unwrapTs(params[0]!);
             const paramName = paramNode !== undefined && isIdentifier(paramNode) ? paramNode.value : 'el';
             const body = functionExpressionBody(expression);
-            if (body === null) throw env.module.source.error('ref callback needs a body', attribute.span.start);
+            if (body === null) throw env.module.source.error('ref callback needs a body', (attribute.span?.start ?? 0));
             refCallback = this.compileHandler(env, body, paramName, 'ref callback', 'ev.ref');
             continue;
           }
           if (isIdentifier(expression)) {
             if (env.itemNames !== null) {
-              throw env.module.source.error('ref inside a list template has no per-item handle in IR v0', attribute.span.start);
+              throw env.module.source.error('ref inside a list template has no per-item handle in IR v0', (attribute.span?.start ?? 0));
             }
             const key = this.keyOf(env, expression.value);
             if (nativeRef) {
               const ref = env.refs.get(key);
-              if (ref === undefined) throw env.module.source.error('native primitive ref must be a useRef binding', attribute.span.start);
+              if (ref === undefined) throw env.module.source.error('native primitive ref must be a useRef binding', (attribute.span?.start ?? 0));
               refCallback = this.addHandler(`function (ctx, ev) { return ctx.setState(${ref.slot}, { current: ev.mounted === false ? null : ev.ref }); }`);
               continue;
             }
@@ -6970,13 +7322,13 @@ export class PackageCompiler {
             refRequested = true;
             continue;
           }
-          throw env.module.source.error('ref must be a callback function or an identifier handle', attribute.span.start);
+          throw env.module.source.error('ref must be a callback function or an identifier handle', (attribute.span?.start ?? 0));
         }
-        const propValue = this.attributeValue(env, rawValue, attribute.span.start, attributeName, forComponent);
+        const propValue = this.attributeValue(env, rawValue, (attribute.span?.start ?? 0), attributeName, forComponent);
         props[attributeName] = propValue;
         continue;
       }
-      throw env.module.source.error(`JSX attribute '${attribute.type}' is not supported`, attribute.span.start);
+      throw env.module.source.error(`JSX attribute '${attribute.type}' is not supported`, (attribute.span?.start ?? 0));
     }
     return {
       props, spreads, events,
@@ -7842,6 +8194,7 @@ export class PackageCompiler {
       ...(slot.icon === undefined ? {} : { icon: slot.icon }),
       ...(slot.order === undefined ? {} : { order: slot.order }),
       ...(slot.key === undefined ? {} : { key: slot.key }),
+      ...(slot.keyExpr === undefined ? {} : { keyExpr: slot.keyExpr }),
       ...(slot.priority === undefined ? {} : { priority: slot.priority }),
       ...(slot.select === undefined ? {} : { select: slot.select }),
       ...(slot.children === undefined ? {} : { children: slot.children }),
@@ -7852,7 +8205,9 @@ export class PackageCompiler {
       ...(slot.label === undefined ? {} : { label: slot.label }),
       ...(slot.labelExpr === undefined ? {} : { labelExpr: slot.labelExpr }),
     }));
-    const root = slots.length > 0 ? this.components.get(slots[0]!.component)!.render : undefined;
+    // Registries can contribute render surfaces without mounting a slot page.
+    const root = slots.length > 0 ? this.components.get(slots[0]!.component)!.render
+      : this.nativeApplyReplays.length > 0 ? this.addText('') : undefined;
     this.applyStructuralSelectors();
     this.finalizeLayout();
     // Factory declarations that name local Component positions: the definition
@@ -7882,6 +8237,18 @@ export class PackageCompiler {
       ...(Object.keys(this.localeDictionaries).length === 0 ? {} : { locale: this.localeDictionaries }),
       ...(this.breakpointsByName.size === 0 ? {} : { breakpoints: Object.fromEntries(this.breakpointsByName) }),
     };
+    // The store-seat contract is checked once every registration is known: a
+    // component may be reached first through an unseated registration and be
+    // seated by the registration that actually mounts it.
+    const unseated = this.unseatedStoreCalls.find((entry) => !this.seatedComponents.has(entry.component));
+    if (unseated !== undefined) {
+      // The official wording, so the contract reads the same as the direct case.
+      const message = unseated.what === 'props.actions'
+        ? "props.actions needs the component's registration to declare a `store:` seat (official PropsStore.actions, packages/client/store/src/contract.ts:134-135)"
+        : "props.useStore(selector) needs the component's registration to declare a `store:` seat (official PropsStore.useStore, packages/client/store/src/contract.ts:134-135): "
+          + 'the runtime does not add the seat to a component whose slot entry declares no store';
+      throw new CompileError(message, [{ file: unseated.file, line: unseated.line, column: 1 }]);
+    }
     const logic = this.emitLogic();
     const logicIds = {
       exprs: new Set(this.exprs.keys()),
@@ -8290,6 +8657,7 @@ export class PackageCompiler {
         functions.push(`globalThis.__npv[${JSON.stringify(entry.id)}] = ${code};`);
       }
     }
+    for (const code of this.recursiveFunctionCode) functions.push(code);
     for (const [id, code] of this.exprs) functions.push(`globalThis.__np[${JSON.stringify(id)}] = function (ctx) { return ${code.replace(/^\s+|\s+$/g, '')}; };`);
     for (const [id, code] of this.lists) functions.push(`globalThis.__np[${JSON.stringify(id)}] = ${code};`);
     for (const [id, code] of this.handlers) functions.push(`globalThis.__np[${JSON.stringify(id)}] = ${code};`);
@@ -8463,6 +8831,7 @@ export class PackageCompiler {
         })),
         shims: [...this.usedShims].sort(),
         slotSeats: this.deferredSlotSeats,
+        ...(this.skippedStyleDeclarations.length === 0 ? {} : { inlineStyleDeclarations: this.skippedStyleDeclarations }),
         localeNamespaces: this.deferredLocaleNamespaces,
         applySideEffects: this.deferredApplySideEffects,
         approximations: [...this.approximations].map(([kind, entry]) => ({

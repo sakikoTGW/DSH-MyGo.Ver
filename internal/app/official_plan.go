@@ -80,36 +80,26 @@ func planBusinessTertiary(dark bool) ui.Color {
 	return ui.Hex("#e4edfd")
 }
 
-// planChip renders the composer plan control after the permission menu. The
-// official chip renders only while plan mode is the effective target; this
-// shell keeps a rest state so the same control can enter plan mode, because the
-// installed client's Host-command slash menu is not the composer's command list
-// (see the block report). The active state matches the official chip exactly.
+// planChip shows the effective plan target and exits it with /plan off.
+// Inactive and unavailable projections render no control; entry is through the
+// composer's Host-command menu (PlanModeControl.tsx:32-34).
 func (a *desktop) planChip(c *ui.Context) {
-	dark := c.Theme().Dark
-	active := a.sessionMeta.planModeTarget()
-	label := officialText(c, "计划")
-	tooltip := officialStreamText(c, "开启计划模式（/plan）", "Turn on plan mode (/plan)")
-	if active {
-		tooltip = officialText(c, "计划模式已开启 — 点击关闭（/plan off）")
+	if !a.sessionMeta.planModeTarget() {
+		return
 	}
+	dark := c.Theme().Dark
+	label := officialText(c, "计划")
+	tooltip := officialText(c, "计划模式已开启 — 点击关闭（/plan off）")
 	chip := ui.ButtonBase(c).Row().Height(planChipHeight).MinWidth(planChipMinW).
 		Padding(0, planChipPadX).Gap(planChipGap).Radius(planChipRadius).
 		AlignItems(ui.Center).Label(label).Tooltip(tooltip).Cursor(ui.CursorPointer)
-	ink := c.Theme().TextMuted
-	if active {
-		chip.Background(planBusinessTertiary(dark))
-		ink = planBusinessPrimary(dark)
-	} else if chip.Hovered() {
-		chip.Background(c.Theme().SurfaceHover)
-		ink = c.Theme().Text
-	}
-	chip.TextColor(ink)
-	if a.sessionMeta.PlanLeaving {
+	ink := planBusinessPrimary(dark)
+	chip.Background(planBusinessTertiary(dark)).TextColor(ink)
+	if a.sessionMeta.PlanLeaving || a.readOnlySession {
 		chip.Disabled(true).Opacity(.6)
 	}
 	chip.Children(func() {
-		if active && chip.Hovered() {
+		if chip.Hovered() {
 			glyph(c, "close-circle-fill-regular", 14).TextColor(ink)
 		} else {
 			glyph(c, "plan-outline-regular", 14).TextColor(ink)
@@ -118,16 +108,7 @@ func (a *desktop) planChip(c *ui.Context) {
 			TextColor(ink).Shrink(0)
 	})
 	if chip.Clicked() && !a.sessionMeta.PlanLeaving {
-		// Entering is a bare `/plan`: the Host handler treats any non-"off"
-		// argument as a message to steer to the model (plan-mode/src/index.ts
-		// handler: `message !== ""` steers `agent.steer`), so `/plan on` would
-		// send the word "on" to the conversation. Leaving is `/plan off`, the
-		// only line the official chip sends (ui-plan/src/client/index.ts:121-125).
-		line := "/plan"
-		if active {
-			line = "/plan off"
-		}
-		a.runPlanCommand(line)
+		a.runPlanCommand("/plan off")
 	}
 	if a.sessionMeta.PlanError != "" {
 		appText(c, a.sessionMeta.PlanError).FontSize(12).FixedLineHeight(18).
@@ -142,6 +123,10 @@ func (a *desktop) planChip(c *ui.Context) {
 func (a *desktop) runPlanCommand(line string) {
 	sessionID, client := a.sessionID, a.client
 	if sessionID == "" || client == nil {
+		return
+	}
+	if a.readOnlySession {
+		a.notice = readOnlyCommandNotice(line, menuLanguage(a))
 		return
 	}
 	meta := a.sessionState()
@@ -318,6 +303,9 @@ func (a *desktop) planCardsView(c *ui.Context, turn int) {
 // (PlanPreview.tsx:18-39 renders the logged plan with MarkdownText).
 func (a *desktop) openPlanPreview(plan submittedPlan) {
 	if a.sessionID == "" {
+		return
+	}
+	if a.openPlanDocument(plan) {
 		return
 	}
 	meta := a.sessionState()

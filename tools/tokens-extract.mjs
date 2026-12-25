@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const stylesDir = join(root, '.research/upstream/dsh-full/packages/client/ui-theme/src/styles');
 const cssPath = join(stylesDir, 'design-platform.css');
-const target = join(root, 'internal/plugins/nativeplugin/primitives/tokens_generated.go');
+const target = join(root, 'internal/plugins/shared/primitives/tokens_generated.go');
 const source = readFileSync(cssPath, 'utf8').replace(/\r\n/g, '\n');
 const otherCSS = readdirSync(stylesDir)
   .filter((name) => name.endsWith('.css') && name !== 'design-platform.css')

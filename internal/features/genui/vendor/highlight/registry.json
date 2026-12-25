@@ -1,0 +1,570 @@
+{
+  "source": "@deepseek-ai/dsh-client-ui-primitives",
+  "languages": {
+    "typescript": [
+      "typescript"
+    ],
+    "shellscript": [
+      "shellscript"
+    ],
+    "json": [
+      "json"
+    ],
+    "python": [
+      "python"
+    ],
+    "ruby": [
+      "javascript",
+      "css",
+      "html",
+      "javascript",
+      "css",
+      "haml",
+      "java",
+      "xml",
+      "sql",
+      "javascript",
+      "typescript",
+      "jsx",
+      "tsx",
+      "graphql",
+      "css",
+      "regexp",
+      "c",
+      "glsl",
+      "cpp-macro",
+      "regexp",
+      "c",
+      "glsl",
+      "cpp",
+      "c",
+      "javascript",
+      "shellscript",
+      "c",
+      "lua",
+      "yaml",
+      "ruby"
+    ],
+    "go": [
+      "go"
+    ],
+    "rust": [
+      "rust"
+    ],
+    "java": [
+      "java"
+    ],
+    "c": [
+      "c"
+    ],
+    "cpp": [
+      "regexp",
+      "c",
+      "glsl",
+      "cpp-macro",
+      "regexp",
+      "c",
+      "glsl",
+      "cpp"
+    ],
+    "csharp": [
+      "csharp"
+    ],
+    "kotlin": [
+      "kotlin"
+    ],
+    "swift": [
+      "swift"
+    ],
+    "php": [
+      "javascript",
+      "css",
+      "html",
+      "java",
+      "xml",
+      "sql",
+      "javascript",
+      "json",
+      "css",
+      "php"
+    ],
+    "yaml": [
+      "yaml"
+    ],
+    "toml": [
+      "toml"
+    ],
+    "ini": [
+      "ini"
+    ],
+    "markdown": [
+      "markdown"
+    ],
+    "mdx": [
+      "mdx"
+    ],
+    "html": [
+      "javascript",
+      "css",
+      "html"
+    ],
+    "css": [
+      "css"
+    ],
+    "scss": [
+      "css",
+      "scss"
+    ],
+    "less": [
+      "less"
+    ],
+    "sql": [
+      "sql"
+    ],
+    "xml": [
+      "java",
+      "xml"
+    ],
+    "lua": [
+      "c",
+      "lua"
+    ],
+    "bat": [
+      "bat"
+    ],
+    "powershell": [
+      "powershell"
+    ],
+    "fish": [
+      "fish"
+    ],
+    "dotenv": [
+      "dotenv"
+    ],
+    "log": [
+      "log"
+    ],
+    "csv": [
+      "csv"
+    ],
+    "diff": [
+      "diff"
+    ],
+    "http": [
+      "shellscript",
+      "json",
+      "java",
+      "xml",
+      "javascript",
+      "typescript",
+      "jsx",
+      "tsx",
+      "graphql",
+      "http"
+    ],
+    "rst": [
+      "javascript",
+      "css",
+      "html",
+      "html-derivative",
+      "regexp",
+      "c",
+      "glsl",
+      "cpp-macro",
+      "regexp",
+      "c",
+      "glsl",
+      "cpp",
+      "python",
+      "javascript",
+      "shellscript",
+      "yaml",
+      "cmake",
+      "javascript",
+      "css",
+      "html",
+      "javascript",
+      "css",
+      "haml",
+      "java",
+      "xml",
+      "sql",
+      "javascript",
+      "typescript",
+      "jsx",
+      "tsx",
+      "graphql",
+      "css",
+      "regexp",
+      "c",
+      "glsl",
+      "cpp-macro",
+      "regexp",
+      "c",
+      "glsl",
+      "cpp",
+      "c",
+      "javascript",
+      "shellscript",
+      "c",
+      "lua",
+      "yaml",
+      "ruby",
+      "rst"
+    ],
+    "latex": [
+      "r",
+      "tex",
+      "latex"
+    ],
+    "bibtex": [
+      "bibtex"
+    ],
+    "asciidoc": [
+      "asciidoc"
+    ],
+    "r": [
+      "r"
+    ],
+    "julia": [
+      "regexp",
+      "c",
+      "glsl",
+      "cpp-macro",
+      "regexp",
+      "c",
+      "glsl",
+      "cpp",
+      "python",
+      "javascript",
+      "r",
+      "sql",
+      "julia"
+    ],
+    "dart": [
+      "dart"
+    ],
+    "scala": [
+      "scala"
+    ],
+    "clojure": [
+      "clojure"
+    ],
+    "erlang": [
+      "markdown",
+      "erlang"
+    ],
+    "elixir": [
+      "javascript",
+      "css",
+      "html",
+      "elixir"
+    ],
+    "haskell": [
+      "haskell"
+    ],
+    "fsharp": [
+      "markdown",
+      "fsharp"
+    ],
+    "vb": [
+      "vb"
+    ],
+    "perl": [
+      "javascript",
+      "css",
+      "html",
+      "java",
+      "xml",
+      "css",
+      "javascript",
+      "sql",
+      "perl"
+    ],
+    "verilog": [
+      "verilog"
+    ],
+    "system-verilog": [
+      "system-verilog"
+    ],
+    "graphql": [
+      "javascript",
+      "typescript",
+      "jsx",
+      "tsx",
+      "graphql"
+    ],
+    "proto": [
+      "proto"
+    ],
+    "hcl": [
+      "hcl"
+    ],
+    "nix": [
+      "markdown-nix",
+      "nix"
+    ],
+    "vue": [
+      "css",
+      "javascript",
+      "typescript",
+      "json",
+      "javascript",
+      "css",
+      "html",
+      "javascript",
+      "css",
+      "html",
+      "html-derivative",
+      "markdown-vue",
+      "vue-directives",
+      "vue-interpolations",
+      "javascript",
+      "vue-sfc-style-variable-injection",
+      "vue"
+    ],
+    "svelte": [
+      "javascript",
+      "typescript",
+      "css",
+      "postcss",
+      "svelte"
+    ],
+    "make": [
+      "make"
+    ],
+    "cmake": [
+      "cmake"
+    ],
+    "groovy": [
+      "groovy"
+    ]
+  },
+  "aliases": {
+    "typescript": "typescript",
+    "ts": "typescript",
+    "tsx": "typescript",
+    "javascript": "typescript",
+    "js": "typescript",
+    "jsx": "typescript",
+    "shellscript": "shellscript",
+    "bash": "shellscript",
+    "sh": "shellscript",
+    "shell": "shellscript",
+    "zsh": "shellscript",
+    "json": "json",
+    "jsonc": "json",
+    "py": "python",
+    "python": "python",
+    "rb": "ruby",
+    "ruby": "ruby",
+    "go": "go",
+    "rs": "rust",
+    "rust": "rust",
+    "java": "java",
+    "c": "c",
+    "cpp": "cpp",
+    "cs": "csharp",
+    "csharp": "csharp",
+    "kotlin": "kotlin",
+    "swift": "swift",
+    "php": "php",
+    "yaml": "yaml",
+    "yml": "yaml",
+    "toml": "toml",
+    "ini": "ini",
+    "md": "markdown",
+    "markdown": "markdown",
+    "mdx": "mdx",
+    "html": "html",
+    "css": "css",
+    "scss": "scss",
+    "less": "less",
+    "sql": "sql",
+    "xml": "xml",
+    "lua": "lua",
+    "bat": "bat",
+    "batch": "bat",
+    "powershell": "powershell",
+    "ps1": "powershell",
+    "ps": "powershell",
+    "fish": "fish",
+    "properties": "ini",
+    "dotenv": "dotenv",
+    "env": "dotenv",
+    "log": "log",
+    "csv": "csv",
+    "diff": "diff",
+    "patch": "diff",
+    "http": "http",
+    "rst": "rst",
+    "latex": "latex",
+    "tex": "latex",
+    "bibtex": "bibtex",
+    "bib": "bibtex",
+    "asciidoc": "asciidoc",
+    "adoc": "asciidoc",
+    "r": "r",
+    "julia": "julia",
+    "jl": "julia",
+    "dart": "dart",
+    "scala": "scala",
+    "clojure": "clojure",
+    "clj": "clojure",
+    "erlang": "erlang",
+    "erl": "erlang",
+    "elixir": "elixir",
+    "ex": "elixir",
+    "exs": "elixir",
+    "haskell": "haskell",
+    "hs": "haskell",
+    "fsharp": "fsharp",
+    "fs": "fsharp",
+    "fsi": "fsharp",
+    "fsx": "fsharp",
+    "vb": "vb",
+    "vbnet": "vb",
+    "perl": "perl",
+    "pl": "perl",
+    "pm": "perl",
+    "verilog": "verilog",
+    "v": "verilog",
+    "system-verilog": "system-verilog",
+    "systemverilog": "system-verilog",
+    "sv": "system-verilog",
+    "svh": "system-verilog",
+    "graphql": "graphql",
+    "gql": "graphql",
+    "proto": "proto",
+    "protobuf": "proto",
+    "hcl": "hcl",
+    "tf": "hcl",
+    "tfvars": "hcl",
+    "nix": "nix",
+    "vue": "vue",
+    "svelte": "svelte",
+    "make": "make",
+    "makefile": "make",
+    "mk": "make",
+    "cmake": "cmake",
+    "groovy": "groovy",
+    "gradle": "groovy"
+  },
+  "extensions": {
+    "ts": "typescript",
+    "tsx": "typescript",
+    "mts": "typescript",
+    "cts": "typescript",
+    "js": "typescript",
+    "jsx": "typescript",
+    "mjs": "typescript",
+    "cjs": "typescript",
+    "sh": "shellscript",
+    "bash": "shellscript",
+    "zsh": "shellscript",
+    "fish": "fish",
+    "json": "json",
+    "jsonc": "json",
+    "jsonl": "json",
+    "ndjson": "json",
+    "ipynb": "json",
+    "csv": "csv",
+    "py": "python",
+    "pyw": "python",
+    "pyi": "python",
+    "rb": "ruby",
+    "rake": "ruby",
+    "gemspec": "ruby",
+    "go": "go",
+    "rs": "rust",
+    "java": "java",
+    "c": "c",
+    "h": "c",
+    "cc": "cpp",
+    "cpp": "cpp",
+    "cxx": "cpp",
+    "hh": "cpp",
+    "hpp": "cpp",
+    "hxx": "cpp",
+    "cs": "csharp",
+    "kt": "kotlin",
+    "kts": "kotlin",
+    "swift": "swift",
+    "php": "php",
+    "yaml": "yaml",
+    "yml": "yaml",
+    "toml": "toml",
+    "ini": "ini",
+    "conf": "ini",
+    "cfg": "ini",
+    "properties": "ini",
+    "env": "dotenv",
+    "log": "log",
+    "diff": "diff",
+    "patch": "diff",
+    "http": "http",
+    "md": "markdown",
+    "markdown": "markdown",
+    "mdx": "mdx",
+    "rst": "rst",
+    "tex": "latex",
+    "sty": "latex",
+    "cls": "latex",
+    "bib": "bibtex",
+    "adoc": "asciidoc",
+    "html": "html",
+    "htm": "html",
+    "xhtml": "html",
+    "css": "css",
+    "scss": "scss",
+    "less": "less",
+    "sql": "sql",
+    "xml": "xml",
+    "xsd": "xml",
+    "xsl": "xml",
+    "xslt": "xml",
+    "plist": "xml",
+    "svg": "xml",
+    "lua": "lua",
+    "bat": "bat",
+    "cmd": "bat",
+    "ps1": "powershell",
+    "psm1": "powershell",
+    "psd1": "powershell",
+    "r": "r",
+    "jl": "julia",
+    "dart": "dart",
+    "scala": "scala",
+    "clj": "clojure",
+    "cljs": "clojure",
+    "edn": "clojure",
+    "erl": "erlang",
+    "hrl": "erlang",
+    "ex": "elixir",
+    "exs": "elixir",
+    "hs": "haskell",
+    "fs": "fsharp",
+    "fsi": "fsharp",
+    "fsx": "fsharp",
+    "vb": "vb",
+    "pl": "perl",
+    "pm": "perl",
+    "v": "verilog",
+    "sv": "system-verilog",
+    "svh": "system-verilog",
+    "graphql": "graphql",
+    "gql": "graphql",
+    "proto": "proto",
+    "tf": "hcl",
+    "tfvars": "hcl",
+    "hcl": "hcl",
+    "nix": "nix",
+    "vue": "vue",
+    "svelte": "svelte",
+    "makefile": "make",
+    "mk": "make",
+    "cmake": "cmake",
+    "gradle": "groovy",
+    "groovy": "groovy"
+  }
+}

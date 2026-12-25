@@ -4,7 +4,7 @@ import (
 	"os"
 	"strings"
 
-	"dsh-mygo/internal/plugins/slotsapi"
+	"dsh-mygo/internal/plugins/shared/slotsapi"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
@@ -39,14 +39,9 @@ import (
 //     (environment 0, background jobs 300), and that the toggle is unavailable
 //     when no Chat view shows the Session.
 //
-// MyGo adaptation: the official panel is absolutely positioned in the Chat
-// view's aside layer and asks the Conversation body for an end reserve. This
-// build keeps the docked/overlay decision but has no reserve channel into the
-// transcript, so it docks only when the panel fits beside the transcript without
-// squeezing it (the same "gutter at least 348px" test the official stylesheet
-// uses) and otherwise floats over the transcript at 280px. Section order and
-// visibility follow the official list; a section with nothing to show hides
-// itself with its title, as the official stylesheet does (SessionPanel.module.css:186-188).
+// The dock reserves space in the conversation body. A temporary overlay opens
+// only on request. Both sit just below the header's utility row, leaving the
+// toggle in place as the transcript and composer move together.
 
 // The Session panel's slot keys, exactly as ui-session-panel declares them.
 const (
@@ -69,7 +64,7 @@ const (
 	sessionPanelMinWidth   = float32(300) // --panel-min-width
 	sessionPanelMaxWidth   = float32(360) // .panel clamp upper bound
 	sessionPanelOverlayW   = float32(280) // .panel[data-session-panel='overlay'] width
-	sessionPanelTop        = float32(12)  // .panel top, from the Chat view's content top
+	sessionPanelTop        = float32(46)  // 10px header padding + 30px utility row + 6px gap
 	sessionPanelRadius     = float32(16)  // --dsw-radius-lg
 	sessionPanelPadY       = float32(6)   // .panel padding block
 	sessionPanelPadEnd     = float32(8)   // .panel padding-inline-end
@@ -109,7 +104,7 @@ const (
 // sessionPanelContentTop is the header height the overlay starts below,
 // mirroring conversationHeader's blank condition.
 func (a *desktop) sessionPanelContentTop() float32 {
-	if a.sessionID == "" || len(a.transcript.rows) == 0 {
+	if a.sessionID == "" || !a.hasChatHistory() {
 		return sessionPanelBlankHeaderHeight
 	}
 	return sessionPanelHeaderHeight
@@ -149,7 +144,8 @@ type sessionPanelSection struct {
 	// ID addresses the section and keys its actions seat.
 	ID string
 	// Label is the head text, resolved per frame through officialText.
-	Label string
+	Label   string
+	English string
 	// Order sorts the sections before the user reorders them (README.zh.md:53).
 	Order int
 	// Priority selects a winner among same-ID registrations.
@@ -228,55 +224,90 @@ func sessionPanelSectionList() []sessionPanelSection {
 	return sections
 }
 
-// sessionPanelState is the panel's visibility. The official store keeps the dock
-// preference in localStorage (`dsh.sessionPanel.pinned`, README.zh.md:33) and
-// the open overlay per Session (README.zh.md:39); MyGo has no browser storage,
-// so both live here for the process, and switching Sessions closes the overlay.
+// A docking preference survives narrowing the window and switching sessions.
+// An overlay belongs to just one chat and never opens on a layout change.
 type sessionPanelState struct {
-	session string
-	open    bool
-	scroll  ui.ScrollState
+	session         string
+	revealJob       bool
+	pinned, overlay bool
+	togglePressed   bool
+	latestChange    int
+	scroll          ui.ScrollState
 }
 
-var sessionPanel = sessionPanelState{}
-
-// sessionPanelShown reports whether the panel is open for the current Session,
-// closing it when the Session changed (README.zh.md:39: the overlay closes when
-// no Chat view shows the Session any more).
-func (a *desktop) sessionPanelShown() bool {
-	if sessionPanel.session != a.sessionID {
-		sessionPanel = sessionPanelState{session: a.sessionID}
-	}
-	if !a.sessionPanelAvailable() {
-		sessionPanel.open = false
-	}
-	return sessionPanel.open
-}
-
-// sessionPanelAvailable: the panel exists only where a Chat view shows the
-// Session, so the trajectory view and the standalone pages leave the toggle
-// unavailable (README.zh.md:41).
 func (a *desktop) sessionPanelAvailable() bool {
-	return a.sessionID != "" && a.panel == "" && a.activeTab != "trajectory"
+	return a.sessionID != "" && a.hasChatHistory() && a.panel == "" && a.nativeMainPanelKey == "" && a.activeTab == ""
 }
 
-// toggleSessionPanel shows or hides the panel, the official toggle action.
-func (a *desktop) toggleSessionPanel(c *ui.Context) {
-	if !a.sessionPanelAvailable() {
-		return
+type sessionPanelPlacement struct {
+	width, inset, top float32
+	overlay, shown    bool
+}
+
+// sessionPanelLayout mirrors the dock probe and end reserve in SessionPanel.module.css.
+// The composer extends 16px past the transcript and needs another 16px to the left.
+// Only the missing half-gutter is borrowed from the start side, so neither changes width.
+func (a *desktop) sessionPanelLayout(c *ui.Context) sessionPanelPlacement {
+	middle := rightbarFrameWidth(c) - a.sidebarWidth(c) - a.rightbarColumnWidth(c)
+	extra := middle - a.conversationWidth(c)
+	const reserve = sessionPanelClear + sessionPanelMinWidth + sessionPanelEdge
+	if extra < reserve+2*composerSideClearance {
+		p := sessionPanelPlacement{width: max(0, min(sessionPanelOverlayW, middle-2*sessionPanelEdge)), top: sessionPanelTop, overlay: true}
+		// A manually opened card can borrow room from the message list, never
+		// the composer. Leave at least the rightbar's minimum chat width.
+		remaining := middle - p.width - sessionPanelEdge
+		if remaining >= rightbarCenterMinWidth {
+			p.inset = p.width + sessionPanelEdge
+		}
+		if remaining < 240 { // Keep the tabs reachable in the smallest chat column.
+			p.top = a.sessionPanelContentTop() + sessionPanelEdge
+		}
+		return p
 	}
-	sessionPanel.open = !sessionPanel.open
-	c.Invalidate()
+	return sessionPanelPlacement{
+		top:   sessionPanelTop,
+		width: min(sessionPanelMaxWidth, max(sessionPanelMinWidth, extra/2-sessionPanelClear-sessionPanelEdge)),
+		inset: max(0, 2*reserve-extra),
+	}
 }
 
-// closeSessionPanel hides the panel: the overlay's Esc handler
-// (ui-session-panel/README.zh.md:39).
+func (a *desktop) sessionPanelPresentation(c *ui.Context) sessionPanelPlacement {
+	s := &a.sessionPanel
+	if s.session != a.sessionID {
+		*s = sessionPanelState{session: a.sessionID, pinned: s.pinned}
+	}
+	if !a.sessionPanelAvailable() || a.rightbarIsFullscreen(c) {
+		s.overlay = false
+		a.stopSessionApps()
+		return sessionPanelPlacement{}
+	}
+	p := a.sessionPanelLayout(c)
+	if s.revealJob {
+		if p.overlay {
+			s.overlay = true
+		} else {
+			s.pinned = true
+		}
+		s.revealJob = false
+	}
+	if p.overlay {
+		p.shown = s.overlay
+	} else {
+		s.overlay = false
+		p.shown = s.pinned
+	}
+	if !p.shown {
+		a.stopSessionApps()
+	}
+	return p
+}
+
 func (a *desktop) closeSessionPanel(c *ui.Context) {
-	if !sessionPanel.open {
-		return
+	if a.sessionPanel.overlay {
+		a.sessionPanel.overlay = false
+		a.stopSessionApps()
+		c.Invalidate()
 	}
-	sessionPanel.open = false
-	c.Invalidate()
 }
 
 // sessionPanelToggle is the conversation header's entry
@@ -285,7 +316,8 @@ func (a *desktop) closeSessionPanel(c *ui.Context) {
 // the element is the shared compact 28px button, its glyph the official
 // IconFlatListOutlineRegular (SessionPanelToggle.tsx:41).
 func (a *desktop) sessionPanelToggle(c *ui.Context) ui.Element {
-	shown := a.sessionPanelShown()
+	p := a.sessionPanelPresentation(c)
+	shown := p.shown
 	available := a.sessionPanelAvailable()
 	label := officialText(c, "显示会话面板")
 	if shown {
@@ -307,89 +339,42 @@ func (a *desktop) sessionPanelToggle(c *ui.Context) ui.Element {
 		button = button.Background(c.Theme().SurfaceHover).TextColor(c.Theme().Text)
 	}
 	button.Children(func() { glyph(c, "flat-list-outline-regular", sessionPanelIconSize) })
+	a.sessionPanel.togglePressed = button.PressedInside()
 	if available && button.Clicked() {
-		a.toggleSessionPanel(c)
+		if p.overlay {
+			a.sessionPanel.overlay = !shown
+		} else {
+			a.sessionPanel.pinned = !shown
+		}
+		c.Invalidate()
 	}
 	return button
 }
 
-// sessionPanelLayout resolves the presentation: docked when the panel's minimum
-// width fits beside the transcript without narrowing it, otherwise the 280px
-// overlay (README.zh.md:33,35,39).
-func (a *desktop) sessionPanelLayout(c *ui.Context) (width float32, overlay bool) {
-	frame := c.Root().Bounds().W
-	if frame <= 0 {
-		frame = 1448
-	}
-	middle := frame - a.sidebarWidth(c)
-	// The official aside gutter is the space between the transcript column and
-	// the frame's end edge; a centred transcript leaves half of the difference on
-	// each side (SessionPanel.module.css:1-18).
-	gutter := (middle - a.conversationWidth(c)) / 2
-	docked := min(max(sessionPanelMinWidth, gutter-sessionPanelClear-sessionPanelEdge), sessionPanelMaxWidth)
-	// Docking must not squeeze the transcript: it keeps its own width, so the
-	// panel only docks when the column still holds transcript + the 32px side
-	// paddings of each side (ConversationRoot.module.css:556).
-	if gutter-sessionPanelClear-sessionPanelEdge >= sessionPanelMinWidth && middle-docked >= a.conversationWidth(c)+64 {
-		return docked, false
-	}
-	return sessionPanelOverlayW, true
-}
-
-// sessionPanelDocked renders the docked presentation as a column of view.go's
-// row, between the Chat column and the right sidebar.
-func (a *desktop) sessionPanelDocked(c *ui.Context) {
-	if !a.sessionPanelShown() {
-		return
-	}
-	width, overlay := a.sessionPanelLayout(c)
-	if overlay {
-		return
-	}
-	a.sessionPanelBody(c, width)
-}
-
-// sessionPanelOverlay renders the floating presentation over the transcript's
-// end edge: 8px from the edge, 12px below the Chat view's content top, 280px wide
-// and stopping above the composer (SessionPanel.module.css:55-86,112-115). The
-// panel starts below the conversation header, so its box never covers the
-// header's utilities row, where the toggle sits (README.zh.md:28).
-func (a *desktop) sessionPanelOverlay(c *ui.Context) {
-	if !a.sessionPanelShown() {
-		return
-	}
-	width, overlay := a.sessionPanelLayout(c)
-	if !overlay {
+// Place the card under the utilities, above the unused end of the tabs row.
+// Very narrow chats leave the entire tab strip clear.
+func (a *desktop) sessionPanelView(c *ui.Context) {
+	p := a.sessionPanelPresentation(c)
+	if !p.shown {
 		return
 	}
 	maxHeight := a.sessionPanelMaxHeight(c)
-	panel := ui.Column(c.Key("session-panel")).Absolute().Top(a.sessionPanelContentTop()+sessionPanelTop).
-		Right(sessionPanelEdge).Width(width).MaxHeight(maxHeight).
+	panel := ui.Column(c.Key("session-panel")).Absolute().Top(p.top).
+		Right(sessionPanelEdge).Width(p.width).MaxHeight(maxHeight).
 		Clip().Radius(sessionPanelRadius).Background(ui.Hex(sessionPanelLayer1(c.Theme().Dark))).
-		// The overlay takes the prominent elevation
-		// (SessionPanel.module.css:112-115): the 0.5px stroke, then
-		// 0 3px 8px rgba(0,0,0,.04) and 0 0 20px rgba(0,0,0,.05)
-		// (gradient-shadow-text.css:35-36).
 		Shadow(0, 0, 0, 0.5, c.Theme().Border).
 		Shadow(0, 3, 8, 0, ui.RGBA(0, 0, 0, 0.04)).
 		Shadow(0, 0, 20, 0, ui.RGBA(0, 0, 0, 0.05)).
 		Padding(sessionPanelPadY, sessionPanelPadEnd)
+	// Make the heading and padding part of the hit surface as well as the rows.
+	panel.Pressed()
+	a.mountSessionApps(panel)
 	panel.Label(officialText(c, "会话面板")).Children(func() {
 		a.sessionPanelSections(c, maxHeight-sessionPanelPadY*2)
 	})
-}
-
-// sessionPanelBody draws the panel itself: its sections, scrolling inside the
-// box (README.zh.md:33: "内容在面板内滚动"). The docked card fills view.go's row
-// column, so it keeps the column's own height; the scroll inside it stops above
-// the composer, at the same budget the official `max-height` uses
-// (SessionPanel.module.css:65-66).
-func (a *desktop) sessionPanelBody(c *ui.Context, width float32) {
-	panel := ui.Column(c.Key("session-panel-docked")).Width(width).Shrink(0).MinHeight(0).Clip().
-		Background(ui.Hex(sessionPanelLayer1(c.Theme().Dark))).Padding(sessionPanelPadY, sessionPanelPadEnd)
-	panel.Label(officialText(c, "会话面板")).Children(func() {
-		a.sessionPanelSections(c, a.sessionPanelMaxHeight(c)-sessionPanelPadY*2)
-	})
+	if p.overlay && !a.sessionPanel.togglePressed && !c.HasOpenDialog() && !c.HasOpenPopover() && panel.PressedOutside() {
+		a.closeSessionPanel(c)
+	}
 }
 
 // sessionPanelSections draws every visible section: its head, then its body. A
@@ -407,7 +392,7 @@ func (a *desktop) sessionPanelSections(c *ui.Context, maxHeight float32) {
 	if len(draw) == 0 {
 		return
 	}
-	ui.Scroll(c).MaxHeight(maxHeight).MinHeight(0).FillWidth().TrackScroll(&sessionPanel.scroll).Children(func() {
+	ui.Scroll(c).MaxHeight(maxHeight).MinHeight(0).FillWidth().TrackScroll(&a.sessionPanel.scroll).Children(func() {
 		ui.Column(c).FillWidth().Children(func() {
 			for index, section := range draw {
 				if index > 0 {
@@ -428,7 +413,7 @@ func (a *desktop) sessionPanelSection(c *ui.Context, section sessionPanelSection
 	ui.Column(c).FillWidth().Padding(4, 0, 6).Children(func() {
 		ui.Row(c).Height(sessionPanelHeadHeight).FillWidth().Shrink(0).
 			Padding(0, sessionPanelHeadInset).Gap(sessionPanelHeadGap).AlignItems(ui.Center).Children(func() {
-			appText(c, officialText(c, section.Label)).FontSize(sessionPanelTitleSize).
+			appText(c, localizedText(c, section.Label, section.English)).FontSize(sessionPanelTitleSize).
 				FixedLineHeight(18).FontWeight(500).SingleLine().TextColor(c.Theme().TextMuted)
 			ui.Spacer(c)
 		})
@@ -462,6 +447,9 @@ func sessionPanelRow(c *ui.Context, label string) ui.Element {
 // file manager instead.
 func sessionPanelEnvironmentRow(a *desktop, c *ui.Context) {
 	path := a.project.Path
+	if _, session, ok := a.knownSessionOwner(a.sessionID); ok && session.CWD != "" {
+		path = session.CWD
+	}
 	if path == "" {
 		return
 	}
@@ -491,6 +479,46 @@ func sessionPanelEnvironmentRow(a *desktop, c *ui.Context) {
 		if err := mygo.Shell.OpenPath(path); err != nil {
 			a.notice = err.Error()
 		}
+	}
+}
+
+// MyGo also surfaces the composer's real selection here. Missing values stay
+// absent, and opening the panel never requests a new catalog or changes access.
+func sessionPanelSettingsRows(a *desktop, c *ui.Context) {
+	detail := func(label, value string) {
+		ui.Row(c).FillWidth().Height(sessionPanelRowHeight).Padding(0, sessionPanelRowInset).
+			AlignItems(ui.Center).Gap(12).Tooltip(label + "\n" + value).Children(func() {
+			appText(c, label).FontSize(12).Shrink(0).SingleLine().TextColor(c.Theme().TextMuted)
+			appText(c, value).FontSize(13).MinWidth(0).SingleLine().TextColor(c.Theme().Text)
+		})
+	}
+	if model := a.currentSelectedModel(); model.Model != "" {
+		detail(officialStreamText(c, "模型", "Model"), a.modelCatalogName(model))
+	}
+	if a.sessionMeta.PermissionPreset != "" && !a.readOnlySession {
+		detail(officialStreamText(c, "权限", "Permissions"), a.permissionLabel(c))
+	}
+}
+
+func sessionPanelChangesRow(a *desktop, c *ui.Context) {
+	turn := a.sessionPanel.latestChange
+	if turn <= 0 {
+		return
+	}
+	label := reviewTabLabel(c, turn)
+	row := sessionPanelRow(c, label)
+	if row.Hovered() {
+		row.Background(c.Theme().SurfaceHover)
+	}
+	row.Children(func() {
+		glyph(c, "files-diff-outline-regular", sessionPanelIconSize).TextColor(c.Theme().TextMuted)
+		appText(c, label).FontSize(13).Grow(1).MinWidth(0).SingleLine()
+		glyph(c, "chevron-right-outline-regular", 12).TextColor(c.Theme().TextMuted)
+	})
+	if row.Clicked() {
+		a.closeSessionPanel(c)
+		a.openReviewTab(turn, -1)
+		c.Invalidate()
 	}
 }
 
@@ -548,9 +576,7 @@ func init() {
 	})
 }
 
-// sessionPanelEnvironmentRows is the environment section's row list. The
-// official section declares `conversation.session.panel.environment.row` and
-// its project row registers at order 0 (README.zh.md:55); this build ships that
-// one row and keeps the list here so another file can add rows without editing
-// the section.
-var sessionPanelEnvironmentRows = []func(a *desktop, c *ui.Context){sessionPanelEnvironmentRow}
+// Keep the official working folder first, followed by desktop shortcuts.
+var sessionPanelEnvironmentRows = []func(a *desktop, c *ui.Context){
+	sessionPanelEnvironmentRow, sessionPanelSettingsRows, sessionPanelChangesRow,
+}

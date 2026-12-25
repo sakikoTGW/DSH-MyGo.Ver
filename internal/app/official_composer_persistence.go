@@ -32,7 +32,7 @@ func (a *desktop) createComposerSessionDraft(prompt string) {
 		return
 	}
 	a.selectionAfterOpen = func() { a.appendComposerDraftParagraph(prompt) }
-	a.openSession("")
+	a.newSession()
 }
 
 func composerSnapshotsEqual(a, b workspace.DraftSnapshot) bool {
@@ -40,6 +40,9 @@ func composerSnapshotsEqual(a, b workspace.DraftSnapshot) bool {
 }
 
 func composerReferenceDraftText(ref composerReference) string {
+	if ref.Source != "" {
+		return ref.ClipboardText
+	}
 	if ref.Kind == composerReferenceFile || ref.Kind == composerReferenceFolder {
 		return composerReferenceMention(ref)
 	}
@@ -62,7 +65,7 @@ func (a *desktop) composerDraftSnapshot() workspace.DraftSnapshot {
 			if ref, ok := attachmentReference(run.Attributes.Attachment); ok && run.Text == string(richtext.ObjectReplacement) {
 				projection := composerReferenceDraftText(ref)
 				length := utf8.RuneCountInString(projection)
-				refs = append(refs, workspace.DraftReference{Kind: ref.Kind, ID: ref.ID, Title: ref.Title, Offset: offset, Length: length})
+				refs = append(refs, workspace.DraftReference{Kind: ref.Kind, ID: ref.ID, Title: ref.Title, Offset: offset, Length: length, Source: ref.Source, ClipboardText: ref.ClipboardText})
 				out.WriteString(projection)
 				offset += length
 			} else {
@@ -86,8 +89,10 @@ func (a *desktop) restoreComposerDraft(snapshot workspace.DraftSnapshot) {
 		if start < cursor || length <= 0 || start > len(runes) || length > len(runes)-start {
 			continue
 		}
-		ref := composerReference{Kind: occurrence.Kind, ID: occurrence.ID, Title: occurrence.Title}
-		if ref.ID == "" || ref.Kind != composerReferenceSession && ref.Kind != composerReferenceFile && ref.Kind != composerReferenceFolder {
+		ref := composerReference{Kind: occurrence.Kind, ID: occurrence.ID, Title: occurrence.Title, Source: occurrence.Source, ClipboardText: occurrence.ClipboardText}
+		valid := ref.Kind == composerReferenceSession || ref.Kind == composerReferenceFile || ref.Kind == composerReferenceFolder ||
+			ref.Source != "" && (ref.Kind == "" || ref.Kind == composerReferenceCommand)
+		if ref.ID == "" || !valid {
 			continue
 		}
 		if string(runes[start:start+length]) != composerReferenceDraftText(ref) {

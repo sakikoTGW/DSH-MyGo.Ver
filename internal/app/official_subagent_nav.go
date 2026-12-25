@@ -69,11 +69,15 @@ func (a *desktop) subagentChildren() map[string]string {
 		}
 	}
 	for _, entry := range a.sessionMeta.Subagents {
-		add(entry.ID, entry.Label)
+		if entry.Mode != "external" {
+			add(entry.ID, entry.Label)
+		}
 	}
 	if meta := a.sessionMetas[a.sessionID]; meta != nil {
 		for _, entry := range meta.Subagents {
-			add(entry.ID, entry.Label)
+			if entry.Mode != "external" {
+				add(entry.ID, entry.Label)
+			}
 		}
 	}
 	for child, parent := range a.team.parents {
@@ -235,7 +239,7 @@ func (a *desktop) subagentBreadcrumb(c *ui.Context) (ui.Element, bool) {
 					}
 					if subagentSwitchRow(c, label, active, entry.ID) {
 						a.setSubagentMenuOpen(false)
-						a.openSubagentSession(parentID, entry.ID)
+						a.openSubagentSession(parentID, entry.ID, entry.Mode)
 					}
 				}
 			})
@@ -284,7 +288,23 @@ func (a *desktop) openParentSession(parentID string) {
 		if a.team.parents == nil {
 			a.team.parents = map[string]string{}
 		}
+		if a.team.modes == nil {
+			a.team.modes = map[string]string{}
+		}
 		a.team.parents[parentID] = parent.ParentSession
+		mode := a.team.modes[parentID]
+		if grandparent := a.sessionMetas[parent.ParentSession]; grandparent != nil {
+			for _, entry := range grandparent.Subagents {
+				if entry.ID == parentID && entry.Mode != "" {
+					mode = entry.Mode
+					break
+				}
+			}
+		}
+		if mode == "" {
+			mode = "unknown"
+		}
+		a.team.modes[parentID] = mode
 	}
 	a.openSession(parentID)
 }
@@ -293,14 +313,29 @@ func (a *desktop) openParentSession(parentID string) {
 // is what makes openSession use the runtime's OpenSubagent path
 // (desktop.go:304-321), so a child's history is read under its validated
 // address instead of as a top-level Session.
-func (a *desktop) openSubagentSession(parentID, childID string) {
+func (a *desktop) openSubagentSession(parentID, childID string, modes ...string) {
 	if parentID == "" || childID == "" || childID == a.sessionID {
 		return
 	}
 	if a.team.parents == nil {
 		a.team.parents = map[string]string{}
 	}
+	if a.team.modes == nil {
+		a.team.modes = map[string]string{}
+	}
+	mode := "continuable"
+	if len(modes) != 0 && modes[0] != "" {
+		mode = modes[0]
+	} else if parent := a.sessionMetas[parentID]; parent != nil {
+		for _, entry := range parent.Subagents {
+			if entry.ID == childID && entry.Mode != "" {
+				mode = entry.Mode
+				break
+			}
+		}
+	}
 	a.team.parents[childID] = parentID
+	a.team.modes[childID] = mode
 	a.openSession(childID)
 }
 
@@ -308,24 +343,54 @@ func (a *desktop) openSubagentSession(parentID, childID string) {
 // completed turn. Like the official sidebar action, it keeps the current
 // conversation and draft on screen and refreshes the project catalog.
 func (a *desktop) forkSession(id string) {
-	a.forkSessionAt(id, "")
+	a.forkSessionAt(id, 0)
+}
+
+type sessionForkKey struct {
+	client        *dsh.Client
+	path, session string
+}
+
+func (a *desktop) forkingSession(id string) bool {
+	return a.pendingForks[sessionForkKey{a.client, a.project.Path, id}]
+}
+
+func (a *desktop) forkingInWorkspace() bool {
+	for key := range a.pendingForks {
+		if key.client == a.client && key.path == a.project.Path {
+			return true
+		}
+	}
+	return false
 }
 
 // forkSessionAt creates an independent Session from the source at one durable
-// message boundary. An empty seq lets the Host choose its latest completed turn;
+// message boundary. Zero lets the Host choose its latest completed turn;
 // a message-level branch passes the real turn/end seq it already has.
-func (a *desktop) forkSessionAt(id, seq string) {
+func (a *desktop) forkSessionAt(id string, boundary int64) {
 	client, path := a.client, a.project.Path
-	if client == nil || path == "" || id == "" || a.window == nil || a.opening {
+	if client == nil || path == "" || id == "" || a.window == nil || a.opening || a.forkingSession(id) {
 		return
 	}
-	boundary := messageBoundarySeq(seq)
+	if a.pendingForks == nil {
+		a.pendingForks = make(map[sessionForkKey]bool)
+	}
+	key := sessionForkKey{client, path, id}
+	a.pendingForks[key] = true
 	a.notice = ""
+	a.window.Invalidate()
 	go func() {
 		ctx, cancel := context.WithTimeout(a.appContext(), 30*time.Second)
 		defer cancel()
 		result := requestSessionFork(ctx, client, path, id, boundary)
-		a.window.Update(func() { a.completeSessionFork(client, path, result) })
+		a.window.Update(func() {
+			delete(a.pendingForks, key)
+			notice := a.notice
+			a.completeSessionFork(client, path, result)
+			if result.err == nil && result.refreshErr == nil {
+				a.notice = notice
+			}
+		})
 	}()
 }
 

@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"dsh-mygo/internal/plugins/slotsapi"
+	"dsh-mygo/internal/plugins/shared/slotsapi"
 	"github.com/egoist/mygo/ui"
 )
 

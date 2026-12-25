@@ -210,6 +210,21 @@ func TestPluginManagementUnavailableIsNotInventedAsWritable(t *testing.T) {
 	if !v.HasText("本部署没有可管理的 profile，无法安装或启停插件。") || !v.HasText("real-built-in") {
 		t.Fatalf("unavailable page hid inventory or reason: %v", v.Texts())
 	}
+	for _, forbidden := range []string{"GenUI", "DSH-MyGo", "内置", "dsh-ui 围栏", "@changfenhuang/dsh-genui"} {
+		if v.HasText(forbidden) {
+			t.Fatalf("no-profile page listed %q although it is not a MyGo built-in: %v", forbidden, v.Texts())
+		}
+	}
+	if !v.HasText("DSH 插件清单") {
+		t.Fatal("the no-profile reason is not attached to the DSH inventory")
+	}
+	pluginHomeEvidence(t, "plugins-no-profile", v)
+	if err := v.Click("命令面板"); err != nil {
+		t.Fatalf("no-profile page lost command access: %v", err)
+	}
+	if !a.paletteOpen {
+		t.Fatal("no-profile command entry did not open the palette")
+	}
 }
 func TestPluginFailedRefreshRetainsLastKnownPackages(t *testing.T) {
 	a := pluginTestDesktop()

@@ -4,6 +4,7 @@ import (
 	"math"
 
 	mygoui "dsh-mygo/packages/mygo-ui"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -41,7 +42,25 @@ func (a *desktop) titleStripOn(c *ui.Context, fill ui.Color) {
 	a.titleStripFrame(c, fill, false)
 }
 
+// Windows paints these buttons separately from the UI theme. Use the
+// surface behind them even when the application appearance stays dark.
+func (a *desktop) syncTitleButtons(dark bool) {
+	theme := mygo.ThemeLight
+	if dark {
+		theme = mygo.ThemeDark
+	}
+	if a.titleButtonsTheme == theme {
+		return
+	}
+	a.titleButtonsTheme = theme
+	if a.window != nil {
+		a.window.SetWindowButtonsTheme(theme)
+	}
+}
+
 func (a *desktop) titleStripFrame(c *ui.Context, fill ui.Color, workspace bool) {
+	dark := surfaceIsDark(fill)
+	a.syncTitleButtons(dark)
 	// Windows caption controls occupy x12 and, only when collapsed, x48.
 	// SidebarRoot.module.css:52-58,94-120 fixes both at 28x28; the menubar
 	// therefore starts at 48px expanded and 84px collapsed.
@@ -64,7 +83,7 @@ func (a *desktop) titleStripFrame(c *ui.Context, fill ui.Color, workspace bool) 
 		hover:      c.Theme().SurfaceHover,
 		hoverLabel: c.Theme().Text,
 	}
-	if surfaceIsDark(fill) != c.Theme().Dark {
+	if dark != c.Theme().Dark {
 		// The strip carries the other appearance's surface (the start page's dark
 		// tint in a light theme): the theme's text and hover roles would vanish
 		// on it, so the sheet that owns the fill contributes them. Dark sheet:
@@ -72,7 +91,7 @@ func (a *desktop) titleStripFrame(c *ui.Context, fill ui.Color, workspace bool) 
 		// bluish-300, label-tertiary bluish-400 (design-platform.css L394, L411,
 		// L350). Light sheet: interactive-bg-hover rgb(38,49,72) 6%,
 		// label-primary bluish-1000, label-secondary bluish-700 (L242, L259, L69).
-		if surfaceIsDark(fill) {
+		if dark {
 			colors = titleStripColors{
 				label:      ui.Hex("#cfd3d6"),
 				muted:      ui.Hex("#adb2b8"),
@@ -168,12 +187,95 @@ func (a *desktop) titleStripFrame(c *ui.Context, fill ui.Color, workspace bool) 
 				command := edit.command
 				items = append(items, titleStripItem{label: edit.label, shortcut: edit.shortcut,
 					disabled: !services.EditingCommandEnabled(command),
+					enabled:  func() bool { return services.EditingCommandEnabled(command) },
 					action:   func() { services.PerformEditingCommand(command) }})
 			}
 			a.titleStripMenu(c, "编辑", items, colors)
 		})
+		if mygoExtras && workspace {
+			a.shelfCaption(c, colors)
+		}
 		ui.Spacer(c)
 	})
+}
+
+func (a *desktop) captureTitleMenuInput(input ui.InputEvent) bool {
+	if a.titleMenuOpen == "" || input.Kind != ui.InputKeyDown || input.Composing {
+		return false
+	}
+	if input.Key == ui.KeyTab {
+		a.titleMenuOpen = ""
+		a.titleMenuSelection = -1
+		a.titleMenuItems = nil
+		return false
+	}
+	if input.Mods != 0 {
+		return false
+	}
+	items := a.titleMenuItems
+	move := func(delta int) bool {
+		if len(items) == 0 {
+			return false
+		}
+		index := a.titleMenuSelection
+		if index < 0 {
+			if delta > 0 {
+				index = -1
+			} else {
+				index = 0
+			}
+		}
+		for range len(items) {
+			if delta > 0 {
+				index = (index + 1) % len(items)
+			} else if index < 0 {
+				index = 0
+			} else {
+				index = (index - 1 + len(items)) % len(items)
+			}
+			if !items[index].separator && !items[index].isDisabled() {
+				a.titleMenuSelection = index
+				return true
+			}
+		}
+		a.titleMenuSelection = -1
+		return false
+	}
+	close := func() {
+		a.titleMenuOpen = ""
+		a.titleMenuItems = nil
+		a.titleMenuSelection = -1
+	}
+	switch input.Key {
+	case ui.KeyDown:
+		move(1)
+		return true
+	case ui.KeyUp:
+		move(-1)
+		return true
+	case ui.KeyHome:
+		a.titleMenuSelection = -1
+		move(1)
+		return true
+	case ui.KeyEnd:
+		a.titleMenuSelection = 0
+		move(-1)
+		return true
+	case ui.KeyEnter:
+		index := a.titleMenuSelection
+		if index >= 0 && index < len(items) && !items[index].isDisabled() && !items[index].separator {
+			item := items[index]
+			close()
+			if item.action != nil {
+				item.action()
+			}
+		}
+		return true
+	case ui.KeyEscape:
+		close()
+		return true
+	}
+	return false
 }
 
 // surfaceIsDark reports whether a caption fill takes the dark sheet's label and
@@ -194,8 +296,16 @@ func surfaceIsDark(color ui.Color) bool {
 type titleStripItem struct {
 	label, shortcut string
 	action          func()
+	enabled         func() bool
 	disabled        bool
 	separator       bool
+}
+
+func (item titleStripItem) isDisabled() bool {
+	if item.enabled != nil {
+		return !item.enabled()
+	}
+	return item.disabled
 }
 
 func (a *desktop) titleStripMenu(c *ui.Context, label string, items []titleStripItem, colors titleStripColors) {
@@ -203,12 +313,10 @@ func (a *desktop) titleStripMenu(c *ui.Context, label string, items []titleStrip
 	if label == "应用" {
 		displayLabel = localizedText(c, label, "Application")
 	}
-	button := ui.ButtonBase(c).Row().Height(28).Padding(0, 10).Radius(6).AlignItems(ui.Center).
-		Label(displayLabel).Cursor(ui.CursorPointer).KeepFocus()
 	open := a.titleMenuOpen == label
-	// Idle labels are --dsw-alias-label-secondary (#cfd3d6 dark / #61666b
-	// light); an open or hovered button lifts to --dsw-alias-label-primary over
-	// --dsw-alias-interactive-bg-hover (preload-menu.ts L20-24).
+	button := ui.ButtonBase(c).Row().Height(28).Padding(0, 10).Radius(6).AlignItems(ui.Center).
+		Label(displayLabel).Cursor(ui.CursorPointer).KeepFocus().
+		Role(ui.RoleMenuButton).HasPopup(ui.PopupMenu).Expanded(open)
 	labelColor := colors.label
 	if open || button.Hovered() {
 		button.Background(colors.hover)
@@ -218,31 +326,44 @@ func (a *desktop) titleStripMenu(c *ui.Context, label string, items []titleStrip
 	if button.Clicked() {
 		if open {
 			a.titleMenuOpen = ""
+			a.titleMenuItems = nil
+			a.titleMenuSelection = -1
 		} else {
 			a.titleMenuOpen = label
+			a.titleMenuItems = items
+			a.titleMenuSelection = -1
 		}
 		open = !open
+	}
+	if open {
+		a.titleMenuItems = items
+		index := a.titleMenuSelection
+		if index >= 0 && (index >= len(items) || items[index].separator || items[index].isDisabled()) {
+			a.titleMenuSelection = -1
+		}
 	}
 	if !open {
 		return
 	}
 	ui.PopoverBase(c, button, &open, func(panel ui.Element) {
-		panel.Column().Width(240).Padding(6).Gap(2).Radius(12).KeepFocus().Background(a.adaptiveSurface(c, "#28282b")).
-			Border(.5, c.Theme().Border).Children(func() {
-			for _, item := range items {
+		panel.Column().Width(240).Padding(6).Gap(2).Radius(12).KeepFocus().
+			Background(a.adaptiveSurface(c, "#28282b")).Border(.5, c.Theme().Border).
+			Role(ui.RoleMenu).Label(displayLabel).Children(func() {
+			for index, item := range items {
 				if item.separator {
 					ui.Box(c).FillWidth().Height(1).Margin(4, 6).Background(c.Theme().Border)
 					continue
 				}
 				item := item
-				item.label = officialText(c, item.label)
+				label := officialText(c, item.label)
 				row := ui.ButtonBase(c).Row().FillWidth().Height(32).Padding(0, 10).Radius(8).AlignItems(ui.Center).
-					Justify(ui.Start).Label(item.label).Cursor(ui.CursorPointer).KeepFocus().Disabled(item.disabled)
-				if row.Hovered() {
+					Justify(ui.Start).Label(label).Cursor(ui.CursorPointer).KeepFocus().TabStop(false).Disabled(item.isDisabled()).
+					Role(ui.RoleMenuItem).AccessSelected(index == a.titleMenuSelection)
+				if index == a.titleMenuSelection || row.Hovered() {
 					row.Background(c.Theme().SurfaceHover)
 				}
 				row.Children(func() {
-					appText(c, item.label).FontSize(13).FixedLineHeight(20).Shrink(0)
+					appText(c, label).FontSize(13).FixedLineHeight(20).Shrink(0)
 					if item.shortcut != "" {
 						ui.Spacer(c)
 						appText(c, item.shortcut).FontSize(12).TextColor(c.Theme().TextMuted)
@@ -250,6 +371,9 @@ func (a *desktop) titleStripMenu(c *ui.Context, label string, items []titleStrip
 				})
 				if row.Clicked() {
 					open = false
+					a.titleMenuOpen = ""
+					a.titleMenuItems = nil
+					a.titleMenuSelection = -1
 					if item.action != nil {
 						item.action()
 					}
@@ -259,5 +383,7 @@ func (a *desktop) titleStripMenu(c *ui.Context, label string, items []titleStrip
 	})
 	if !open {
 		a.titleMenuOpen = ""
+		a.titleMenuItems = nil
+		a.titleMenuSelection = -1
 	}
 }

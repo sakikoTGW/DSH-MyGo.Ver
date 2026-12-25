@@ -14,6 +14,38 @@ func beginNativeDrag(tt *Tester) {
 	tt.Move(20, 20)
 }
 
+func TestNativeDataDropFirstMatchOnly(t *testing.T) {
+	for _, first := range []bool{false, true} {
+		var received bool
+		calls := 0
+		data := transfer.New(transfer.NewItem(
+			transfer.Lazy(transfer.Text, func() ([]byte, error) { calls++; return nil, errors.New("broken fallback") }),
+			transfer.Bytes(transfer.PNG, []byte("preferred")),
+		))
+		target := coreNewTester(func(c *context) {
+			zone := coreBox(c).Size(100, 100)
+			opts := transfer.DropOptions{Formats: []transfer.Format{transfer.FileList, transfer.PNG, transfer.Text}, FirstMatchOnly: first}
+			if drop, ok := coreDropData(zone, opts); ok {
+				raw, err := drop.Data.Read(transfer.PNG)
+				received = err == nil && string(raw) == "preferred"
+			}
+		}, 120, 120)
+		d := &platform.DataDragEvent{Offer: transfer.Offer{Formats: data.Formats(), Operations: transfer.Copy}, Data: data}
+		target.send2(platform.SurfaceEvent{Kind: platform.DataDragOver, X: 10, Y: 10, Drag: d})
+		want := []transfer.Format{transfer.PNG, transfer.Text}
+		if first {
+			want = want[:1]
+		}
+		if calls != 0 || !slices.Equal(d.Formats, want) {
+			t.Fatalf("first %t negotiated %v with %d provider calls", first, d.Formats, calls)
+		}
+		ok := target.send2(platform.SurfaceEvent{Kind: platform.DataDrop, X: 10, Y: 10, Drag: d})
+		if received != first || ok != first || (calls == 0) != first {
+			t.Fatalf("first %t accepted %t received %t calls %d", first, ok, received, calls)
+		}
+	}
+}
+
 func TestNativeDataDropNegotiatesAndReadsOnDrop(t *testing.T) {
 	var got []transfer.Drop
 	var results []transfer.Result

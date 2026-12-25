@@ -6,7 +6,7 @@ import (
 
 	"dsh-mygo/internal/core/workspace"
 	"dsh-mygo/internal/host/dsh"
-	"dsh-mygo/internal/plugins/kernel/slots"
+	"dsh-mygo/internal/plugins/shared/slots"
 	mygoui "dsh-mygo/packages/mygo-ui"
 	"github.com/egoist/mygo/ui"
 )
@@ -59,6 +59,9 @@ func commandPaletteQuery(t *testing.T, a *desktop, view *ui.Tester, query string
 // catalog, and the palette closes when a row is picked or Escape is pressed.
 func TestPluginPageCommandPaletteEntryOpensRunsAndCloses(t *testing.T) {
 	a := pluginHomeFixture()
+	a.loadClientPreferences()
+	enabled := true
+	a.settings.codeView = &enabled
 	view := ui.NewTester(a.view, 1168, 794)
 	view.SetLocale("zh-CN")
 	a.panel = "plugins"

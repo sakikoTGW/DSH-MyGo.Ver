@@ -1,11 +1,66 @@
 package app
 
 import (
+	"image/png"
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 )
+
+func TestHostDisplayThemeFollowsSystemAccessibilityPreferences(t *testing.T) {
+	render := func(prefs ui.Preferences) (*ui.Tester, ui.Theme) {
+		t.Helper()
+		a := &desktop{stateDir: t.TempDir()}
+		a.settings.theme = "dark"
+		var actual ui.Theme
+		view := ui.NewTesterWith(func(c *ui.Context) {
+			c.SetTheme(workbenchTheme)
+			a.applyClientPreferences(c)
+			a.applyHostDisplayPreferences(c)
+			actual = *c.Theme()
+			ui.Column(c).Fill().Padding(28).Gap(14).Background(c.Theme().Background).Children(func() {
+				ui.Text(c, "系统辅助功能").FontSize(c.Theme().FontSize).TextColor(c.Theme().Text)
+				ui.Text(c, "更清晰的边界与更大的文字").FontSize(c.Theme().FontSize).TextColor(c.Theme().TextMuted)
+				ui.Box(c).Width(300).Height(44).Background(c.Theme().Surface).Border(1, c.Theme().Border).Center().Children(func() {
+					ui.Text(c, "控件边界").FontSize(c.Theme().FontSize).TextColor(c.Theme().Text)
+				})
+			})
+		}, 440, 240, ui.TesterOptions{Preferences: prefs})
+		return view, actual
+	}
+	brandAccent := ui.Hex("#d61b7a")
+	_, normal := render(ui.Preferences{TextScale: 1, Accent: brandAccent})
+	accessibleView, accessible := render(ui.Preferences{HighContrast: true, TextScale: 1.5, Accent: brandAccent})
+	if accessible.FontSize <= normal.FontSize {
+		t.Errorf("system text scale did not reach the applied theme: normal=%v, accessible=%v", normal.FontSize, accessible.FontSize)
+	}
+	if accessible.Border == normal.Border || accessible.TextMuted == normal.TextMuted || accessible.Focus.A != 255 {
+		t.Fatalf("high contrast did not strengthen theme roles: normal border/muted/focus=%v/%v/%d, accessible=%v/%v/%d", normal.Border, normal.TextMuted, normal.Focus.A, accessible.Border, accessible.TextMuted, accessible.Focus.A)
+	}
+	if accessible.Accent != normal.Accent {
+		t.Fatalf("system accent replaced the explicit DSH palette accent: normal=%v accessible=%v", normal.Accent, accessible.Accent)
+	}
+	if output := os.Getenv("DSH_AUDIT_ACCESSIBILITY_THEME_SCREENSHOT"); output != "" {
+		if err := os.MkdirAll(filepath.Dir(output), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		file, err := os.Create(output)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := png.Encode(file, accessibleView.Image()); err != nil {
+			file.Close()
+			t.Fatal(err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+}
 
 func hostDisplayRelativeLuminance(color ui.Color) float64 {
 	linear := func(value uint8) float64 {

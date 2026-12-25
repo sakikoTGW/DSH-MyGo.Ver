@@ -63,11 +63,8 @@ func (c *Controller) Start() {
 	c.listLocked(c.treeRootLocked())
 }
 
-// Reload rereads every expanded directory and then folds the tree back to its
-// root, as the face's refresh does: refreshTree rereads the open nodes
-// (face.ts:154-160, directory-node.ts:105-108) and the page remounts the
-// navigator at the workspace root, so a folder is opened again before its new
-// contents show.
+// Reload rereads every expanded directory in place, preserving the user's open
+// folders as the official workspace README requires (README.md:67).
 func (c *Controller) Reload() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -84,7 +81,6 @@ func (c *Controller) Reload() {
 			c.listLocked(path)
 		}
 	}
-	c.State.Collapsed(c.Pane, tree.Root)
 }
 
 // Toggle opens or collapses one directory and lists it the first time it
@@ -106,7 +102,8 @@ func (c *Controller) Toggle(entry TreeEntry, expand bool) {
 		if c.root != nil {
 			c.root.Collapse(entry.Path)
 		}
-		c.stopWatchLocked(entry.Path)
+		// Closing a directory drops its whole active subtree (directory-node.ts:76-86,111-116).
+		c.stopSubtreeWatchesLocked(entry.Path)
 		return
 	}
 	if c.root != nil {
@@ -166,6 +163,14 @@ func (c *Controller) Snapshot() FilesPaneState {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return *c.State.Pane(c.Pane)
+}
+
+// SetShowHidden changes whether hidden entries are included in tree inputs.
+// It shares the controller lock with rendering and watch/search callbacks.
+func (c *Controller) SetShowHidden(show bool) {
+	c.mu.Lock()
+	c.ShowHidden = show
+	c.mu.Unlock()
 }
 
 // TreeInput returns the tree's input for the drawing, or nil before the tree is
@@ -316,7 +321,10 @@ func (c *Controller) listLocked(path string) {
 	c.State.Loaded(c.Pane, path, level)
 	if c.root != nil {
 		if node := c.root.Find(path); node != nil {
-			node.Reconcile(level)
+			closed, _ := node.Reconcile(level)
+			for _, closedPath := range closed {
+				c.stopSubtreeWatchesLocked(closedPath)
+			}
 		}
 	}
 	c.watchLocked(path)
@@ -347,6 +355,14 @@ func (c *Controller) stopWatchLocked(path string) {
 	}
 	delete(c.stops, path)
 	stop()
+}
+
+func (c *Controller) stopSubtreeWatchesLocked(path string) {
+	for watched := range c.stops {
+		if watched == path || hasPathPrefix(watched, path) {
+			c.stopWatchLocked(watched)
+		}
+	}
 }
 
 // changed is one directory's change notification: it rereads the directory

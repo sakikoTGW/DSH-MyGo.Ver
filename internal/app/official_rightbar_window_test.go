@@ -85,6 +85,124 @@ func TestRightbarNativeWindowTracksReplacementBrowserForDocking(t *testing.T) {
 	}
 }
 
+func TestRightbarNativeWindowGuideChoiceKeepsFloatingPane(t *testing.T) {
+	for _, kind := range []string{"browser", "files", "terminal"} {
+		t.Run(kind, func(t *testing.T) {
+			a := rightbarFixture(t)
+			owner := a.rightbarPanelOwner()
+			guide := a.openRightbarRecord("guide", "", false)
+			home, err := dockkit.FindTabPane(owner.dock.Layout(), dockkit.TabID(guide.id))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rect := dockkit.FloatRect{X: 700, Y: 120, Width: 640, Height: 480}
+			paneID, err := owner.dock.FloatTab(dockkit.TabID(guide.id), &rect)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := &rightbarNativeWindow{app: a, owner: owner, pane: paneID, tab: guide}
+			w.host = a.newRightbarWindowHost(w)
+			// Another window can own focus while this guide is being rendered.
+			mainTab := owner.tabs[2]
+			owner.selectTab(mainTab.id)
+			a.rightbar.rendering = mainTab
+			before := len(owner.tabs)
+			replacement := w.host.openRightbarRecord(kind, "", true)
+			if a.rightbarCurrentTab() != mainTab {
+				t.Fatal("floating guide choice changed the main window's current content")
+			}
+			a.rightbar.rendering = nil
+			if a.rightbarCurrentTab() != mainTab {
+				t.Fatal("main window followed the focused floating window outside a frame")
+			}
+			if replacement == nil || replacement.kind != kind {
+				t.Fatalf("guide did not open %s: %+v", kind, replacement)
+			}
+			pane, err := dockkit.FindTabPane(owner.dock.Layout(), dockkit.TabID(replacement.id))
+			if err != nil || pane.ID != paneID || pane.Host != dockkit.HostFloat || pane.Rect == nil || *pane.Rect != rect {
+				t.Fatalf("guide choice left its native window: %+v, %v", pane, err)
+			}
+			if owner.record(guide.id) != nil || len(owner.tabs) != before {
+				t.Fatal("guide was not replaced by exactly one page")
+			}
+			if err := owner.dock.DockPaneHome(paneID); err != nil {
+				t.Fatal(err)
+			}
+			pane, err = dockkit.FindTabPane(owner.dock.Layout(), dockkit.TabID(replacement.id))
+			if err != nil || pane.ID != home.ID || pane.Host != dockkit.HostDock {
+				t.Fatalf("explicit docking lost the guide's original home: %+v, %v", pane, err)
+			}
+		})
+	}
+}
+
+// TestRightbarGuideChoiceKeepsAnotherFloatingWindow reproduces the native
+// two-window flow: a Files tab is already detached, then a second detached
+// guide opens Browser. Replacing the guide must not disturb the other float.
+func TestRightbarGuideChoiceKeepsAnotherFloatingWindow(t *testing.T) {
+	a := rightbarFixture(t)
+	owner := a.rightbarPanelOwner()
+	mainPane := dockkit.FirstDockPaneID(owner.dock.Layout())
+	// First detached window: its guide becomes Files, as the native choices do.
+	firstGuide := a.openRightbarRecord("guide", "", false)
+	firstRect := dockkit.FloatRect{X: 40, Y: 60, Width: 520, Height: 420}
+	firstPane, err := owner.dock.FloatTab(dockkit.TabID(firstGuide.id), &firstRect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := &rightbarNativeWindow{app: a, owner: owner, pane: firstPane, tab: firstGuide}
+	first.host = a.newRightbarWindowHost(first)
+	owner.selectTab(owner.tabs[0].id)
+	first.host.rightbar.rendering = firstGuide
+	files := first.host.openRightbarRecord("files", "", true)
+	first.host.rightbar.rendering = nil
+	if files == nil || owner.record(firstGuide.id) != nil {
+		t.Fatalf("first guide did not become Files: %+v", files)
+	}
+	filesPane, err := dockkit.FindTabPane(owner.dock.Layout(), dockkit.TabID(files.id))
+	if err != nil || filesPane.ID != firstPane {
+		t.Fatalf("Files left its first floating window: %+v, %v", filesPane, err)
+	}
+	// Second detached window keeps the first float alive while it replaces itself.
+	if _, err := owner.dock.FocusPane(mainPane); err != nil {
+		t.Fatal(err)
+	}
+	guide := a.openRightbarRecord("guide", "", false)
+	guideRect := dockkit.FloatRect{X: 700, Y: 120, Width: 640, Height: 480}
+	guidePane, err := owner.dock.FloatTab(dockkit.TabID(guide.id), &guideRect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &rightbarNativeWindow{app: a, owner: owner, pane: guidePane, tab: guide}
+	w.host = a.newRightbarWindowHost(w)
+	// The main window keeps drawing another tab while this floating guide runs.
+	mainTab := owner.tabs[2]
+	owner.selectTab(mainTab.id)
+	a.rightbar.rendering = mainTab
+	replacement := w.host.openRightbarRecord("browser", "", true)
+	a.rightbar.rendering = nil
+	if replacement == nil || replacement.kind != "browser" {
+		t.Fatalf("guide did not open Browser: %+v", replacement)
+	}
+	if pane, err := dockkit.FindTabPane(owner.dock.Layout(), dockkit.TabID(replacement.id)); err != nil || pane.ID != guidePane {
+		t.Fatalf("Browser left the guide's floating pane: %+v, %v", pane, err)
+	}
+	pane, err := dockkit.GetPane(owner.dock.Layout(), filesPane.NodeID())
+	if err != nil || pane.Host != dockkit.HostFloat || len(pane.Tabs) != 1 || string(pane.Tabs[0]) != files.id {
+		t.Fatalf("opening Browser changed the other floating Files pane: %+v, %v", pane, err)
+	}
+	if owner.record(files.id) != files {
+		t.Fatal("opening Browser disposed the other floating Files occurrence")
+	}
+	found := false
+	for _, id := range owner.dock.Layout().Floats {
+		found = found || id == filesPane.ID
+	}
+	if !found {
+		t.Fatalf("opening Browser dropped the other float from the z-order: %v", owner.dock.Layout().Floats)
+	}
+}
+
 func TestRightbarNativeWindowScreenBoundsSurviveRestartOutsideMain(t *testing.T) {
 	dir := t.TempDir()
 	a := rightbarPersistenceDesktop(t, dir)

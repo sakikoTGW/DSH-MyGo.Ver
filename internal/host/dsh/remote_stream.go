@@ -2,7 +2,6 @@ package dsh
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"sync"
 	"time"
@@ -51,21 +50,22 @@ func (s *RemoteStream) Next(ctx context.Context) (value any, done bool, err erro
 	stop := context.AfterFunc(ctx, func() { cancel(context.Cause(ctx)) })
 	defer stop()
 	defer cancel(nil)
-	raw, err := s.client.Call(read, "remote", "streamNext", s.id)
+	decoded, err := s.client.CallValue(read, "remote", "streamNext", s.id)
 	if err != nil {
 		return nil, false, err
 	}
-	var result struct {
-		Done  bool `json:"done"`
-		Value any  `json:"value"`
+	result, ok := decoded.(map[string]any)
+	if !ok {
+		return nil, false, errors.New("dsh: invalid Remote stream result")
 	}
-	if err = json.Unmarshal(raw, &result); err != nil {
-		return nil, false, err
+	done, ok = result["done"].(bool)
+	if !ok {
+		return nil, false, errors.New("dsh: invalid Remote stream done flag")
 	}
-	if result.Done {
+	if done {
 		_ = s.Close()
 	}
-	return result.Value, result.Done, nil
+	return result["value"], done, nil
 }
 
 func (s *RemoteStream) Send(ctx context.Context, values ...any) error {

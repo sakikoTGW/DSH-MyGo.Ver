@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +22,15 @@ func sdkTestConfig(t *testing.T) (context.Context, Config) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	t.Cleanup(cancel)
 	state := t.TempDir()
-	return ctx, Config{RuntimeRoot: root, StateDir: state, ManagementStateDir: state, WorkingDirectory: t.TempDir(), Administration: true}
+	working := t.TempDir()
+	// Keep workspace-change snapshots inside this fixture rather than walking
+	// up to the surrounding development repository and its unrelated edits.
+	gitInit := exec.CommandContext(ctx, "git", "-c", "init.templateDir=", "init", "--quiet", working)
+	gitInit.SysProcAttr = hiddenChildProcess()
+	if output, err := gitInit.CombinedOutput(); err != nil {
+		t.Fatalf("initialize isolated SDK workspace: %v (%s)", err, output)
+	}
+	return ctx, Config{RuntimeRoot: root, StateDir: state, ManagementStateDir: state, WorkingDirectory: working, Administration: true}
 }
 
 func sdkTestClient(t *testing.T, ctx context.Context, cfg Config) *Client {
@@ -31,6 +40,9 @@ func sdkTestClient(t *testing.T, ctx context.Context, cfg Config) *Client {
 		t.Fatalf("start installed SDK: %v", err)
 	}
 	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("SDK stderr: %s", client.stderrSummary())
+		}
 		if err := client.Close(); err != nil {
 			t.Errorf("close installed SDK: %v", err)
 		}
@@ -159,8 +171,19 @@ func TestInstalledSDKAdministration(t *testing.T) {
 		}, "official HMR default permission propagation")
 	}
 	presets := sdkCall[struct{ Presets []struct{ ID string } }](t, ctx, project, "agentPresets", "list")
-	if len(presets.Presets) != 4 {
-		t.Fatalf("got %d official agent presets", len(presets.Presets))
+	// The installed bundle can add presets (for example chat in 0.3).
+	// native_presets.test.mjs also checks the complete ordered declaration list.
+	available := make(map[string]bool)
+	for _, p := range presets.Presets {
+		if p.ID == "" || available[p.ID] {
+			t.Fatalf("empty or duplicate agent preset ID %q", p.ID)
+		}
+		available[p.ID] = true
+	}
+	for _, id := range []string{"standard", "ptc", "minimal", "cordis"} {
+		if !available[id] {
+			t.Fatalf("missing official agent preset %q in %v", id, available)
+		}
 	}
 	preset := sdkCall[map[string]any](t, ctx, project, "agentPresets", "read", "standard")
 	if preset["agentPreset"] != "standard" {

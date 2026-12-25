@@ -78,7 +78,8 @@ func pluginCardBody(a *desktop, c *ui.Context, card actionCard, frame actionCard
 	}
 	directory := draft.PluginDirectory
 	loading := directory.State == "loading"
-	available := directory.State == "available"
+	installable := directory.State == "installable"
+	available := directory.State == "available" || installable
 	phase := draft.Decision
 	settled := phase != "" && phase != "failed" && phase != "unconfirmed"
 	offered := !settled && !(available && directory.Enabled)
@@ -150,7 +151,9 @@ func pluginCardBody(a *desktop, c *ui.Context, card actionCard, frame actionCard
 				}
 				if available || loading {
 					enableLabel := pluginCardText(c, "启用")
-					if phase != "" {
+					if installable {
+						enableLabel = pluginCardCopy(c, "安装并启用", "Install and enable")
+					} else if phase != "" {
 						enableLabel = pluginCardCopy(c, "重试启用", "Retry enabling")
 					}
 					if draft.Pending == "enable" {
@@ -211,7 +214,10 @@ func pluginCardReasonText(c *ui.Context, reason string) string {
 }
 
 func pluginCardDecisionStatus(c *ui.Context, phase string, raw json.RawMessage) string {
-	var data struct{ Application, ErrorCode string }
+	var data struct {
+		Application, ErrorCode string
+		PendingBuilds          []string
+	}
 	_ = json.Unmarshal(raw, &data)
 	switch phase {
 	case "dismissed":
@@ -224,6 +230,9 @@ func pluginCardDecisionStatus(c *ui.Context, phase string, raw json.RawMessage) 
 	case "already-enabled":
 		return pluginCardText(c, "已在插件页开启，可查看详情了解运行状态")
 	case "failed":
+		if len(data.PendingBuilds) > 0 || data.ErrorCode == "build-blocked" {
+			return pluginCardCopy(c, "安装脚本需要批准，请前往插件页确认。", "Installation scripts need approval. Review them in Plugins.")
+		}
 		if data.ErrorCode == "incompatible-version" {
 			return pluginCardCopy(c, "插件与当前 DSH 版本不兼容，请更新 DSH 后重试。", "This plugin is incompatible with this DSH version. Update DSH and retry.")
 		}

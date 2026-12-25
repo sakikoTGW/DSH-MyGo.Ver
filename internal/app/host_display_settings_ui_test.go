@@ -2,6 +2,8 @@ package app
 
 import (
 	"bytes"
+	"fmt"
+	"image/png"
 	"math"
 	"os"
 	"path/filepath"
@@ -209,5 +211,106 @@ func TestHostDisplaySettingsUIInvalidFileCannotBeOverwritten(t *testing.T) {
 	info, ok = view.AccessByRole(ui.RoleSwitch, "Terminal mode")
 	if !ok || info.Disabled || a.hostDisplayError != "" {
 		t.Fatalf("reload did not recover: %+v error=%q", info, a.hostDisplayError)
+	}
+}
+
+func TestHostDisplaySettingsFollowSystemTextScale(t *testing.T) {
+	outDir := os.Getenv("DSH_AUDIT_SCALE_OUT")
+	render := func(scale float32, palette string) (*ui.Tester, string) {
+		t.Helper()
+		a := &desktop{stateDir: t.TempDir()}
+		a.settings.theme = "dark"
+		a.hostDisplay = defaultHostDisplayPreferences()
+		a.hostDisplay.Palette = palette
+		a.hostDisplayLoaded = true
+		view := ui.NewTesterWith(func(c *ui.Context) {
+			c.SetTheme(workbenchTheme)
+			a.applyClientPreferences(c)
+			a.applyHostDisplayPreferences(c)
+			ui.Scroll(c).Fill().Children(func() {
+				ui.Column(c).FillWidth().Padding(20).Children(func() { a.hostDisplaySettingsView(c) })
+			})
+		}, 572, 560, ui.TesterOptions{Preferences: ui.Preferences{TextScale: scale}})
+		view.SetLocale("en")
+		view.Frame()
+		if outDir != "" {
+			if err := os.MkdirAll(outDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(outDir, fmt.Sprintf("display-settings-scale-%.0f.png", scale*100))
+			file, err := os.Create(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := png.Encode(file, view.Image()); err != nil {
+				file.Close()
+				t.Fatal(err)
+			}
+			if err := file.Close(); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("text scale %.0f%% screenshot: %s", scale*100, path)
+		}
+		return view, "Hide the sidebar while keeping the original fonts. Use the top-left sidebar button to reveal it."
+	}
+
+	normal, description := render(1, "github-high-contrast")
+	large, _ := render(1.5, "github-high-contrast")
+	for _, text := range []string{"Palette", "Terminal mode", "Opacity", "Zoom", description} {
+		normalBounds, normalOK := normal.Find(text)
+		largeBounds, largeOK := large.Find(text)
+		if !normalOK || !largeOK || largeBounds.H < normalBounds.H*1.45 {
+			t.Errorf("text %q did not follow 150%% system text scale: normal=%+v (found=%v), large=%+v (found=%v)", text, normalBounds, normalOK, largeBounds, largeOK)
+		}
+	}
+	normalPercent, normalPercentOK := normal.Find("100%")
+	largePercent, largePercentOK := large.Find("100%")
+	if !normalPercentOK || !largePercentOK || largePercent.H > normalPercent.H*1.8 {
+		t.Errorf("scaled percentage label wrapped: normal=%+v (found=%v), large=%+v (found=%v)", normalPercent, normalPercentOK, largePercent, largePercentOK)
+	}
+	for _, item := range []struct {
+		role ui.Role
+		name string
+	}{{ui.RolePopUpButton, "Palette"}, {ui.RoleButton, "Reload display preferences"}} {
+		normalControl, normalOK := normal.AccessByRole(item.role, item.name)
+		largeControl, largeOK := large.AccessByRole(item.role, item.name)
+		if !normalOK || !largeOK || largeControl.Bounds.H < normalControl.Bounds.H*1.45 {
+			t.Errorf("control %q did not leave room for 150%% text: normal=%+v (found=%v), large=%+v (found=%v)", item.name, normalControl.Bounds, normalOK, largeControl.Bounds, largeOK)
+		}
+	}
+	paletteNormal, paletteNormalOK := normal.AccessByRole(ui.RolePopUpButton, "Palette")
+	paletteLarge, paletteLargeOK := large.AccessByRole(ui.RolePopUpButton, "Palette")
+	if !paletteNormalOK || !paletteLargeOK || paletteLarge.Bounds.W < paletteNormal.Bounds.W*1.45 {
+		t.Errorf("palette selector did not leave room for the longest 150%% option: normal=%+v (found=%v), large=%+v (found=%v)", paletteNormal.Bounds, paletteNormalOK, paletteLarge.Bounds, paletteLargeOK)
+	}
+	for _, item := range []struct {
+		role ui.Role
+		name string
+	}{{ui.RoleSwitch, "Terminal mode"}, {ui.RoleSwitch, "Transparency"}, {ui.RoleSlider, "Opacity"}, {ui.RoleSwitch, "Blur"}, {ui.RoleSwitch, "Sidebar only"}, {ui.RoleSlider, "Zoom"}} {
+		normalControl, normalOK := normal.AccessByRole(item.role, item.name)
+		largeControl, largeOK := large.AccessByRole(item.role, item.name)
+		if !normalOK || !largeOK || math.Abs(float64(largeControl.Bounds.H-normalControl.Bounds.H)) > 0.01 {
+			t.Errorf("native control %q changed its own drawing size under text scale: normal=%+v (found=%v), large=%+v (found=%v)", item.name, normalControl.Bounds, normalOK, largeControl.Bounds, largeOK)
+		}
+	}
+	large.Scroll(286, 280, 0, 480)
+	button, ok := large.AccessByRole(ui.RoleButton, "Reload display preferences")
+	if !ok || button.Offscreen || button.Bounds.Y+button.Bounds.H > 560 {
+		t.Errorf("scaled display settings action was not reachable by scrolling: found=%v offscreen=%v bounds=%+v", ok, button.Offscreen, button.Bounds)
+	}
+	if outDir != "" {
+		path := filepath.Join(outDir, "display-settings-scale-150-bottom.png")
+		file, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := png.Encode(file, large.Image()); err != nil {
+			file.Close()
+			t.Fatal(err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("text scale 150%% scrolled screenshot: %s", path)
 	}
 }

@@ -39,6 +39,14 @@ func rightbarDockRecordContentID(tab *rightbarTabRecord) string {
 	return address
 }
 
+// A restored native panel may float a tab before its first layout pass.
+func rightbarFloatBounds(width, height float32) dockkit.FloatBounds {
+	if width <= 0 || height <= 60 {
+		width, height = 1448, 900
+	}
+	return dockkit.FloatBounds{Top: 60, Width: float64(width), Height: float64(height)}
+}
+
 func (a *desktop) rightbarDockSurface(state *rightbarPanelState) *dockkit.Surface {
 	if state.dock != nil {
 		if state.project == a.project.Path && a.nativeWorkspace.sessions[state.session] == nil {
@@ -52,7 +60,7 @@ func (a *desktop) rightbarDockSurface(state *rightbarPanelState) *dockkit.Surfac
 	if state.minter == nil {
 		state.minter = dockkit.NewIDMinter(0)
 	}
-	state.dock = dockkit.NewSurface(state.minter, nil, dockkit.ModePush, 2, dockkit.FloatBounds{Top: 60, Width: 1448, Height: 900}, dockkit.CascadePlacement)
+	state.dock = dockkit.NewSurface(state.minter, nil, dockkit.ModePush, 2, rightbarFloatBounds(0, 0), dockkit.CascadePlacement)
 	// Compatibility with an in-memory panel created before the surface was installed.
 	paneID := dockkit.FirstDockPaneID(state.dock.Layout())
 	for _, tab := range state.tabs {
@@ -173,6 +181,7 @@ func (a *desktop) rightbarApplyDockActions(c *ui.Context) {
 func (a *desktop) rightbarDrawPanel(c *ui.Context, width float32) {
 	state := a.rightbarPanel()
 	surface := a.rightbarDockSurface(state)
+	surface.SetBounds(rightbarFloatBounds(c.Size()))
 	dockedTabs := 0
 	for _, id := range dockkit.DockPaneIDs(surface.Layout()) {
 		pane, _ := dockkit.GetPane(surface.Layout(), id.NodeID())
@@ -248,8 +257,18 @@ func rightbarDockButton(c *ui.Context, key, label, icon string, disabled bool) u
 	if button.Hovered() && !disabled {
 		button = button.Background(c.Theme().SurfaceHover).TextColor(c.Theme().Text)
 	}
-	button.Children(func() { glyph(c, icon, 16) })
+	button.Children(func() {
+		if icon == "panel-left-outline-regular" {
+			glyph(c, icon, 15).Scale(-1, 1)
+			return
+		}
+		glyph(c, icon, 15)
+	})
 	return button
+}
+
+func rightbarSplitButton(c *ui.Context, label string, disabled bool) ui.Element {
+	return rightbarDockButton(c, "split", label, "rightbar-split", disabled)
 }
 
 func (a *desktop) rightbarDockStrip(c *ui.Context, state *rightbarPanelState, pane dockkit.PaneNode, chrome bool, width float32) {
@@ -264,7 +283,8 @@ func (a *desktop) rightbarDockStrip(c *ui.Context, state *rightbarPanelState, pa
 	if state.dockUI.revealed == nil {
 		state.dockUI.revealed = map[dockkit.PaneID]string{}
 	}
-	signature := fmt.Sprint(pane.Tabs) + string(pane.ActiveTabID)
+	chipLimit := min(rightbarTabChipMaxWidth, max(rightbarTabChipMinWidth, width-rightbarDockStripReserve(chrome)))
+	signature := fmt.Sprint(pane.Tabs, pane.ActiveTabID, ":", chipLimit)
 	reveal := state.dockUI.revealed[pane.ID] != signature
 	state.dockUI.revealed[pane.ID] = signature
 	hasGuide := false
@@ -289,7 +309,7 @@ func (a *desktop) rightbarDockStrip(c *ui.Context, state *rightbarPanelState, pa
 				if i > 0 {
 					rightbarTabSlot(c, pane.ActiveTabID == id || pane.ActiveTabID == pane.Tabs[i-1])
 				}
-				a.rightbarDockChip(c, state, pane, tab, i, reveal)
+				a.rightbarDockChip(c, state, pane, tab, i, reveal, chipLimit)
 			}
 		})
 		if drop, ok := ui.Drop[rightbarDockDrag](strip); ok && drop.State == state {
@@ -311,7 +331,7 @@ func (a *desktop) rightbarDockStrip(c *ui.Context, state *rightbarPanelState, pa
 		} else if narrow {
 			splitLabel = rightbarCopy(c, "面板太窄，无法分割", "Pane is too narrow to split")
 		}
-		if rightbarDockButton(c, "split", splitLabel, "panel-left-outline-regular", blocked || narrow).Clicked() {
+		if rightbarSplitButton(c, splitLabel, blocked || narrow).Clicked() {
 			a.rightbarDockSplit(c, state, pane.ID, width, chrome)
 		}
 		if chrome {
@@ -361,13 +381,19 @@ func (a *desktop) rightbarDockStrip(c *ui.Context, state *rightbarPanelState, pa
 	}
 }
 
-// Both halves must fit a minimum chip, add control, and the rightmost chrome.
-func rightbarDockSplitMinimum(chrome bool) float32 {
+// Reserve the strip's fixed controls even for a single long title, so that
+// revealing its chip also reveals the close button at its trailing edge.
+func rightbarDockStripReserve(chrome bool) float32 {
 	fixed := float32(10 + 8 + 28 + 8 + 28 + 8)
 	if chrome {
 		fixed += 64
 	}
-	return 2 * (100 + fixed)
+	return fixed
+}
+
+// Both halves must fit a minimum chip, add control, and the rightmost chrome.
+func rightbarDockSplitMinimum(chrome bool) float32 {
+	return 2 * (rightbarTabChipMinWidth + rightbarDockStripReserve(chrome))
 }
 
 func (a *desktop) rightbarDockSplit(c *ui.Context, state *rightbarPanelState, paneID dockkit.PaneID, width float32, chrome bool) {
@@ -388,7 +414,20 @@ func (a *desktop) rightbarDockSplit(c *ui.Context, state *rightbarPanelState, pa
 	}
 }
 
-func (a *desktop) rightbarDockChip(c *ui.Context, state *rightbarPanelState, pane dockkit.PaneNode, tab *rightbarTabRecord, index int, reveal bool) {
+func (a *desktop) rightbarTabIcon(c *ui.Context, tab *rightbarTabRecord) ui.Element {
+	if tab.kind == "text" {
+		path := tab.resource
+		if path == "" {
+			path = documentPreviewTitle(a)
+		}
+		if path != "" {
+			return fileTypeIcon(c, path, 16)
+		}
+	}
+	return glyph(c, rightbarTabGlyph(tab.kind), 16)
+}
+
+func (a *desktop) rightbarDockChip(c *ui.Context, state *rightbarPanelState, pane dockkit.PaneNode, tab *rightbarTabRecord, index int, reveal bool, chipLimit float32) {
 	title := a.rightbarRecordTitle(c, tab)
 	active := pane.ActiveTabID == dockkit.TabID(tab.id)
 	ink := c.Theme().TextMuted
@@ -404,7 +443,7 @@ func (a *desktop) rightbarDockChip(c *ui.Context, state *rightbarPanelState, pan
 		state.dockUI.chips[tab.id] = handle
 	}
 	chip := ui.ButtonBase(c.Key(tab.id)).Bind(handle).TabStop(active).Row().Height(rightbarTabChipHeight).Padding(0, 6, 0, 10).Gap(rightbarTabTitleGap).
-		Radius(rightbarTabChipRadius).MinWidth(rightbarTabChipMinWidth).MaxWidth(rightbarTabChipMaxWidth).Shrink(0).AlignItems(ui.Center).
+		Radius(rightbarTabChipRadius).MinWidth(rightbarTabChipMinWidth).MaxWidth(chipLimit).Shrink(0).AlignItems(ui.Center).
 		Label(title).Tooltip(title).Cursor(ui.CursorPointer).Drag(rightbarDockDrag{state, dockkit.TabID(tab.id)})
 	if chip.Hovered() {
 		chip = chip.Background(c.Theme().SurfaceHover)
@@ -413,11 +452,15 @@ func (a *desktop) rightbarDockChip(c *ui.Context, state *rightbarPanelState, pan
 	}
 	closeClicked := false
 	chip.Children(func() {
-		glyph(c, rightbarTabGlyph(tab.kind), 16).TextColor(ink)
+		a.rightbarTabIcon(c, tab).TextColor(ink)
 		if def, ok := rightbarTab(tab.kind); !ok || def.TitleBody == nil || !def.TitleBody(a, c, tab) {
 			appText(c, title).FontSize(metaSize).FixedLineHeight(18).TextColor(ink).SingleLine().Grow(1).MinWidth(0)
 		}
-		close := ui.ButtonBase(c.Key("close")).Size(20, 20).Center().Shrink(0).Radius(4).Label(officialText(c, "关闭标签页") + " · " + title).Tooltip(officialText(c, "关闭标签页")).Disabled(!rightbarDockCanClose(state, tab.id))
+		close := ui.ButtonBase(c.Key("close")).Size(24, 24).Center().Shrink(0).Radius(6).
+			Label(officialText(c, "关闭标签页") + " · " + title).Tooltip(officialText(c, "关闭标签页")).Cursor(ui.CursorPointer)
+		if close.Hovered() {
+			close.Background(c.Theme().Text.Alpha(.1)).TextColor(c.Theme().Text)
+		}
 		close.Children(func() { glyph(c, "close-fill-regular", 14) })
 		closeClicked = close.Clicked()
 	})
@@ -477,18 +520,7 @@ func (a *desktop) rightbarDockChip(c *ui.Context, state *rightbarPanelState, pan
 		if box.W > 0 && box.H > 0 && inside {
 			return
 		}
-		rect := dockkit.FloatRectAt(float64(point.X), float64(point.Y), dockkit.FloatDefaultSize)
-		if a.window != nil {
-			// A tear-out may be above/left of the main window, including another monitor.
-			rect.X = float64(point.X) - dockkit.GrabOffset.Width
-			rect.Y = float64(point.Y) - dockkit.GrabOffset.Height
-		}
-		paneID, err := state.dock.FloatTab(dockkit.TabID(tab.id), &rect)
-		if err == nil {
-			state.dock.Settle()
-			a.openRightbarNativeWindow(state, paneID, &rect)
-		}
-		a.rightbarDockResult(c, state, err)
+		a.rightbarDetachTab(c, state, tab, float64(point.X), float64(point.Y))
 	}
 	if closeClicked {
 		a.rightbarCloseTab(c, tab.id)
@@ -609,13 +641,13 @@ func (a *desktop) rightbarDrawRecord(c *ui.Context, state *rightbarPanelState, t
 		a.rightbarNote(c, officialText(c, "这类内容还没有可用的查看方式。"))
 		return
 	}
-	previous := state.rendering
-	state.rendering = tab
+	previous := a.rightbar.rendering
+	a.rightbar.rendering = tab
+	defer func() { a.rightbar.rendering = previous }()
 	if tab.kind == "terminal" {
 		tab.terminal.persist = func() { a.persistRightbarPanel(state) }
 	}
 	def.Body(a, c.Key(tab.id))
-	state.rendering = previous
 }
 
 func rightbarDockCanClose(state *rightbarPanelState, id string) bool {
@@ -641,18 +673,28 @@ func rightbarDockCanClose(state *rightbarPanelState, id string) bool {
 	return count > 1
 }
 
+func (a *desktop) rightbarDetachTab(c *ui.Context, state *rightbarPanelState, tab *rightbarTabRecord, x, y float64) {
+	rect := dockkit.FloatRectAt(x, y, dockkit.FloatDefaultSize)
+	if a.window != nil {
+		// The OS window needs room for its own title bar and tool header.
+		// Keep signed coordinates until the destination monitor is known.
+		rect.Width, rect.Height = 560, 520
+		rect.X, rect.Y = x-dockkit.GrabOffset.Width, y-dockkit.GrabOffset.Height
+	}
+	paneID, err := state.dock.FloatTab(dockkit.TabID(tab.id), &rect)
+	if err == nil {
+		state.dock.Settle()
+		a.openRightbarNativeWindow(state, paneID, &rect)
+	}
+	a.rightbarDockResult(c, state, err)
+}
+
 func (a *desktop) rightbarDockTabMenu(c *ui.Context, m *ui.Menu, state *rightbarPanelState, tab *rightbarTabRecord) {
-	if m.Item(officialText(c, "关闭标签页")).Disabled(!rightbarDockCanClose(state, tab.id)).Chosen() {
+	if m.Item(officialText(c, "关闭标签页")).Chosen() {
 		a.rightbarCloseTab(c, tab.id)
 	}
 	if m.Item(rightbarCopy(c, "在独立窗口打开", "Open in separate window")).Chosen() {
-		rect := dockkit.FloatRectAt(80, 100, dockkit.FloatDefaultSize)
-		paneID, err := state.dock.FloatTab(dockkit.TabID(tab.id), &rect)
-		if err == nil {
-			state.dock.Settle()
-			a.openRightbarNativeWindow(state, paneID, &rect)
-		}
-		a.rightbarDockResult(c, state, err)
+		a.rightbarDetachTab(c, state, tab, 80, 100)
 	}
 	// Resource actions apply to the same retained tab in either host.
 	if tab.resource != "" {
@@ -665,7 +707,8 @@ func (a *desktop) rightbarDockTabMenu(c *ui.Context, m *ui.Menu, state *rightbar
 			c.WriteClipboard(tab.browser.page.URL())
 		}
 		if m.Item(officialText(c, "刷新")).Chosen() {
-			tab.browser.page.Reload()
+			a.refreshBrowserPanel(&tab.browser)
+			c.Invalidate()
 		}
 	}
 }
@@ -682,8 +725,7 @@ func (a *desktop) rightbarFloatingOverlays(c *ui.Context) {
 	}
 	state := a.rightbarPanel()
 	surface := a.rightbarDockSurface(state)
-	frame, height := c.Size()
-	surface.SetBounds(dockkit.FloatBounds{Top: 60, Width: float64(max(1, frame)), Height: float64(max(61, height))})
+	surface.SetBounds(rightbarFloatBounds(c.Size()))
 	// Keep the single nativeWorkspace open flag projected into persisted Expanded.
 	if surface.SetExpanded(a.nativeRightbarOwnerExpanded()) {
 		a.rightbarDockCommit(state)
@@ -718,7 +760,7 @@ func (a *desktop) rightbarFloatingOverlays(c *ui.Context) {
 				ui.Row(c.Key("header")).Height(rightbarTabStripHeight).Shrink(0).FillWidth().Padding(5, 6).Gap(4).AlignItems(ui.Center).Children(func() {
 					grip := ui.Row(c.Key("grip")).Label("dock-float-grip-" + string(id)).Grow(1).MinWidth(0).Height(28).AlignItems(ui.Center).Gap(6).Cursor(ui.CursorMove)
 					grip.Children(func() {
-						glyph(c, rightbarTabGlyph(tab.kind), 16)
+						a.rightbarTabIcon(c, tab)
 						if def, ok := rightbarTab(tab.kind); !ok || def.TitleBody == nil || !def.TitleBody(a, c, tab) {
 							appText(c, a.rightbarRecordTitle(c, tab)).FontSize(13).SingleLine().Grow(1).MinWidth(0)
 						}

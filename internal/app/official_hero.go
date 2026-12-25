@@ -62,6 +62,11 @@ func (a *desktop) heroView(c *ui.Context) {
 				})
 				a.heroAgentPreset(c)
 			})
+			if a.currentAgentPreset().isBuiltinChat() {
+				ui.Row(c).FillWidth().Padding(0, 24, 0, 28).Children(func() {
+					appText(c, chatPresetCapabilities(c)).FontSize(13).FixedLineHeight(20).TextColor(c.Theme().TextMuted).Grow(1).MinWidth(0)
+				})
+			}
 			// The home uses InputBar's hero variant: the same card with the
 			// two-line 52px draft floor (InputBar.module.css:255-259).
 			a.composerCardHero(c)
@@ -77,28 +82,10 @@ func (a *desktop) heroView(c *ui.Context) {
 // the current empty Session.
 func (a *desktop) heroAgentPreset(c *ui.Context) {
 	a.loadAgentPresets()
-	current := a.sessionMeta.AgentPreset
-	if current == "" {
-		current = a.settings.selectedPreset
-	}
-	if current == "" {
-		for _, preset := range a.settings.presets {
-			if preset.IsDefault {
-				current = preset.ID
-				break
-			}
-		}
-	}
-	label, description := officialText(c, "标准模式"), ""
-	for i := range a.settings.presets {
-		preset := a.settings.presets[i]
-		if preset.ID == current {
-			label, description = agentPresetCopy(preset)
-			if preset.ID == "standard" || preset.ID == "ptc" || preset.ID == "minimal" || preset.ID == "cordis" {
-				label, description = officialText(c, label), officialText(c, description)
-			}
-			break
-		}
+	current := a.currentAgentPreset()
+	label, description := localizedAgentPresetCopy(c, current)
+	if label == "" {
+		label = officialText(c, "标准模式")
 	}
 	button := ui.ButtonBase(c.Key("hero-agent-preset")).Row().Height(28).MaxWidth(240).
 		Padding(0, 8).Gap(4).Radius(8).AlignItems(ui.Center).Label(label).Cursor(ui.CursorPointer)
@@ -125,11 +112,14 @@ func (a *desktop) heroAgentPreset(c *ui.Context) {
 		}
 		for i := range a.settings.presets {
 			preset := a.settings.presets[i]
-			name, desc := agentPresetCopy(preset)
-			if preset.ID == "standard" || preset.ID == "ptc" || preset.ID == "minimal" || preset.ID == "cordis" {
-				name, desc = officialText(c, name), officialText(c, desc)
+			name, desc := localizedAgentPresetCopy(c, preset)
+			if preset.isBuiltinChat() {
+				desc = localizedText(c, "仅搜索和阅读网页，不能操作文件或终端", "Web only. No files or commands.")
 			}
-			entry := m.Item(name).ID(preset.ID).Subtitle(desc).Checked(preset.ID == current).Disabled(preset.Broken != "")
+			if preset.Broken != "" {
+				desc = preset.Broken
+			}
+			entry := m.Item(name).ID(preset.ID).Subtitle(desc).Tooltip(desc).Checked(preset.ID == current.ID).Disabled(preset.Broken != "")
 			if entry.Chosen() {
 				a.selectAgentPreset(preset.ID)
 			}

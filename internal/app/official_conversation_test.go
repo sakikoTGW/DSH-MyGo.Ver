@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"dsh-mygo/internal/plugins/kernel/slots"
+	"dsh-mygo/internal/plugins/shared/slots"
 	"github.com/egoist/mygo/ui"
 )
 

@@ -160,20 +160,20 @@ func runDurationParts(elapsedMs int64, english bool) []runDurationPart {
 	return parts
 }
 
-// processTitle returns the official whole-Turn caption. The base outcome text
-// is processLabel's, so the "已完成 / 已停止 / 处理失败" precedence stays in one
-// place; a settled Turn with known boundaries appends "，用时 <duration>"
-// (TurnProcessNodeView.tsx:22-33).
+// A tool can fail and be retried successfully, or finish before a turn is
+// cancelled. Prefer the recorded turn outcome over the individual tool states.
 func (a *desktop) processTitle(c *ui.Context, messages []transcriptMessage) (string, []runDurationPart) {
-	label := processLabel(messages)
-	if label != "已完成" {
-		return officialText(c, label), nil
+	turn, known := a.processTurn(messages)
+	if _, closed := a.sessionMeta.turnEnds[turn]; !known || !closed {
+		return officialText(c, processLabel(messages)), nil
 	}
-	turn, ok := a.processTurn(messages)
-	if !ok {
-		return officialStreamText(c, "已完成", "Completed"), nil
+	if a.sessionMeta.turnStopped[turn] {
+		return officialStreamText(c, "已停止", "Stopped"), nil
 	}
-	if ms, ok := a.sessionMeta.turnElapsedMs(turn); ok && !a.sessionMeta.turnStopped[turn] && !a.sessionMeta.turnFailed[turn] {
+	if a.sessionMeta.turnFailed[turn] {
+		return officialStreamText(c, "处理失败", "Failed"), nil
+	}
+	if ms, ok := a.sessionMeta.turnElapsedMs(turn); ok {
 		return officialStreamText(c, "已完成，用时 ", "Completed in "),
 			runDurationParts(ms, officialLanguageID(c.Locale()) == "en")
 	}
@@ -283,15 +283,17 @@ func (a *desktop) isLatestTurn(turn int) bool {
 	}
 	latest := 0
 	for candidate := range a.sessionMeta.turnStarts {
-		if candidate > latest {
-			latest = candidate
+		if candidate > turn {
+			return false
 		}
+		latest = max(latest, candidate)
 	}
-	if latest == 0 {
-		for _, row := range a.transcript.rows {
-			if candidate, ok := a.sessionMeta.turnOfMessage(row); ok && candidate > latest {
-				latest = candidate
-			}
+	// A partial history may contain the newest response without its start.
+	// Paging an older start into view must not move the active turn back.
+	for i := len(a.transcript.rows) - 1; i >= 0; i-- {
+		if candidate, ok := a.sessionMeta.turnOfMessage(a.transcript.rows[i]); ok {
+			latest = max(latest, candidate)
+			break
 		}
 	}
 	return latest != 0 && turn == latest
@@ -337,7 +339,7 @@ func (a *desktop) turnTailView(c *ui.Context, message transcriptMessage, turn in
 			// (MessageFeedbackActions.tsx:1-8, MessageIconActions.tsx:65).
 			a.messageFeedbackActions(c, message)
 			a.messageExtraActions(c, message)
-			a.branchMessageAction(c, message, seq, turn)
+			a.branchMessageAction(c, message, turn)
 			ui.Row(c).Gap(8).Margin(8, 0, 0, 0).AlignItems(ui.Center).Shrink(0).Children(func() {
 				if usage, ok := a.sessionMeta.turnUsage(turn); ok && a.performanceUsageDetailed() {
 					a.turnUsageAction(c, message, usage)
@@ -348,14 +350,17 @@ func (a *desktop) turnTailView(c *ui.Context, message transcriptMessage, turn in
 	})
 }
 
-// branchMessageAction is TurnTailNodeView's branch control. The Host cuts at the
-// real turn/end seq the tail already carries; the action is offered only on the
-// latest completed turn (TurnTailNodeView.tsx:60-79, MessageIconActions.tsx:66-84).
-func (a *desktop) branchMessageAction(c *ui.Context, message transcriptMessage, seq string, turn int) {
-	available := a.isLatestTurn(turn) && a.client != nil && !a.opening
+// Recency only controls visibility. A historical response can fork at its
+// own turn/end when it closed the turn (TurnTailNodeView.tsx:60-79).
+func (a *desktop) branchMessageAction(c *ui.Context, message transcriptMessage, turn int) {
+	boundary, eligible := a.sessionMeta.replyForkBoundary(turn, message)
+	available := eligible && a.client != nil && !a.opening
 	label := officialText(c, "在新对话中分支")
 	if !available {
 		label = officialText(c, "仅可从已完成轮次的最后一条消息分支")
+	} else if a.forkingSession(a.sessionID) {
+		available = false
+		label = officialStreamText(c, "正在创建分支…", "Creating branch…")
 	}
 	button := ui.ButtonBase(c).Size(28, 28).Center().Shrink(0).Radius(8).
 		Label(label).Tooltip(label).Cursor(ui.CursorPointer).TextColor(labelCaption).Disabled(!available)
@@ -373,7 +378,7 @@ func (a *desktop) branchMessageAction(c *ui.Context, message transcriptMessage, 
 			attributes["parent_message_id"] = message.MessageID
 		}
 		a.trackProductEvent("branch_session_click", attributes)
-		a.forkSessionAt(a.sessionID, seq)
+		a.forkSessionAt(a.sessionID, boundary)
 	}
 }
 
@@ -403,11 +408,16 @@ func (a *desktop) turnTailContributions(c *ui.Context, turn int, seq string) {
 // MessageIconActions.tsx:65 reserves for `extraActions`. Its owner props are
 // {messageId} (ui-chat/src/client/contract/slots.ts:507-512).
 func (a *desktop) messageExtraActions(c *ui.Context, message transcriptMessage) {
+	// Anonymous partials have no durable target. A row key is an event
+	// position and must never be sent to a per-message plugin as an ID.
+	if message.MessageID == "" {
+		return
+	}
 	for _, contribution := range nativeSlots.Conversation() {
 		if contribution.Name != "conversation.chat.assistant-actions" || contribution.Render == nil {
 			continue
 		}
-		contribution.Render(c, map[string]any{"messageId": chatNodeMessageID(message)})
+		contribution.Render(c, map[string]any{"messageId": message.MessageID})
 	}
 }
 
@@ -603,18 +613,22 @@ func roundedPercentUnits(cacheReadTokens, denominator int64, decimalPlaces int) 
 
 // changedFile is one row of the Turn's changed-files card.
 type changedFile struct {
-	path    string
-	display string
-	added   int
-	removed int
-	diff    *fileDiff
+	path          string
+	display       string
+	added         int
+	removed       int
+	diff          *fileDiff
+	binary        bool
+	oversized     bool
+	originalIndex int
+	seq           int64
+	state         string
 }
 
-// turnChangedFiles folds the Turn's tool diffs into the card's summary: one row
-// per path, line counts summed. Official folds the Host's `workspace/changes`
-// declaration (ui-deliverables/src/client/turn-deliverables.ts); this build has
-// no such Host event, so the same card is derived from the recorded first-party
-// mutation results the tool rows already carry (presentation.go's fileDiff).
+// turnChangedFiles is the card's fallback when the Host announced no
+// workspace/changes summary for the Turn: one row per path from the recorded
+// tool diffs, line counts summed (presentation.go's fileDiff). A Host summary
+// wins whenever one covers the Turn (reviewChangedFiles).
 func (a *desktop) turnChangedFiles(turn int) []changedFile {
 	var files []changedFile
 	for i := range a.transcript.rows {
@@ -650,7 +664,7 @@ func (a *desktop) turnChangedFiles(turn int) []changedFile {
 				}
 				added, removed = lineChanges(oldText, diff.NewText)
 			}
-			files = append(files, changedFile{path: diff.Path, display: display, added: added, removed: removed, diff: diff})
+			files = append(files, changedFile{path: diff.Path, display: display, added: added, removed: removed, diff: diff, originalIndex: len(files)})
 		}
 	}
 	return files
@@ -661,7 +675,27 @@ func (a *desktop) turnChangedFiles(turn int) []changedFile {
 // hover), a 0.5px l2 divider, 24px file rows, and a fold control after four
 // rows (ChangedFiles.module.css:1-47, ChangedFiles.tsx:19-108).
 func (a *desktop) changedFilesCard(c *ui.Context, turn int) {
-	files := a.turnChangedFiles(turn)
+	view := a.reviewChangedFilesView(turn)
+	if view.status == changedFilesLoading {
+		return
+	}
+	if view.status == changedFilesMissing {
+		appText(c, officialStreamText(c, "改动不可用", "Changes unavailable")).
+			FontSize(12).FixedLineHeight(18).TextColor(c.Theme().TextMuted)
+		return
+	}
+	if view.status == changedFilesError {
+		ui.Row(c).FillWidth().Margin(4, 0, 0, 0).Padding(8, 10).Gap(8).
+			AlignItems(ui.Center).Children(func() {
+			appText(c, officialStreamText(c, "读取失败", "Failed to read changes")).
+				FontSize(12).FixedLineHeight(18).TextColor(c.Theme().TextMuted).Grow(1)
+			if ui.Button(c, officialStreamText(c, "重试", "Retry")).Height(28).Clicked() {
+				a.retryChangedFiles(turn)
+			}
+		})
+		return
+	}
+	files := view.files
 	if len(files) == 0 {
 		return
 	}
@@ -673,18 +707,14 @@ func (a *desktop) changedFilesCard(c *ui.Context, turn int) {
 	if foldable && !expanded {
 		rows = files[:changedCardFoldRows]
 	}
-	single := len(files) == 1
+	single := view.total == 1 && len(files) == 1
 	card := ui.Column(c).FillWidth().Margin(4, 0, 0, 0).Clip().
 		Border(0.5, officialBorderL2(dark)).Radius(changedCardRadius).
 		Background(officialCardLayer1(dark)).TextColor(c.Theme().Text)
 	if single {
 		card.BorderColor(officialBorderL1(dark))
 	}
-	added, removed := 0, 0
-	for _, file := range files {
-		added += file.added
-		removed += file.removed
-	}
+	added, removed := view.added, view.deleted
 	card.Children(func() {
 		header := ui.ButtonBase(c).Row().FillWidth().Height(changedCardHeaderHeight).
 			Padding(8, 10).Gap(10).AlignItems(ui.Center).Background(officialCardFill(dark)).
@@ -702,11 +732,14 @@ func (a *desktop) changedFilesCard(c *ui.Context, turn int) {
 				if single {
 					title = officialStreamText(c, "已编辑 "+fileBaseName(files[0].display), "Edited "+fileBaseName(files[0].display))
 				} else {
-					title = officialStreamText(c, fmt.Sprintf("已编辑 %d 个文件", len(files)), fmt.Sprintf("Edited %d files", len(files)))
+					title = officialStreamText(c, fmt.Sprintf("已编辑 %d 个文件", view.total), fmt.Sprintf("Edited %d files", view.total))
 				}
 				appText(c, title).FontSize(changedCardTitleSize).FixedLineHeight(changedCardTitleLine).
 					FontWeight(500).SingleLine().Grow(1).MinWidth(0)
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					if single {
+						changedFileStateLabels(c, files[0])
+					}
 					if header.Hovered() {
 						appText(c, officialStreamText(c, "在侧边栏预览", "Preview in sidebar")).FontSize(changedCardStatSize).
 							FixedLineHeight(changedCardStatLine).TextColor(c.Theme().TextMuted).SingleLine()
@@ -720,6 +753,8 @@ func (a *desktop) changedFilesCard(c *ui.Context, turn int) {
 			a.openReviewTab(turn, 0)
 		}
 		if single {
+			a.shelfChangedFile(c, header, files[0])
+			a.changedFileHover(c, header, turn, 0, card.Bounds().W, files[0])
 			return
 		}
 		ui.Box(c).FillWidth().Height(0.5).Shrink(0).Background(officialBorderL2(dark))
@@ -733,11 +768,14 @@ func (a *desktop) changedFilesCard(c *ui.Context, turn int) {
 			row.Children(func() {
 				appText(c, file.display).FontSize(changedCardRowPathSize).FixedLineHeight(18).
 					SingleLine().Grow(1).MinWidth(0)
+				changedFileStateLabels(c, file)
 				a.changedCounts(c, file.added, file.removed, changedCardRowCountSize, 18)
 			})
 			if row.Clicked() {
 				a.openReviewTab(turn, index)
 			}
+			a.shelfChangedFile(c, row, file)
+			a.changedFileHover(c, row, turn, index, card.Bounds().W, file)
 		}
 		if !foldable {
 			return
@@ -749,7 +787,7 @@ func (a *desktop) changedFilesCard(c *ui.Context, turn int) {
 			toggle.Background(c.Theme().SurfaceHover)
 		}
 		toggle.Children(func() {
-			text := officialStreamText(c, fmt.Sprintf("全部 %d 个文件", len(files)), fmt.Sprintf("All %d files", len(files)))
+			text := officialStreamText(c, fmt.Sprintf("全部 %d 个文件", view.total), fmt.Sprintf("All %d files", view.total))
 			if expanded {
 				text = officialStreamText(c, "收起", "Collapse")
 			}
@@ -783,6 +821,17 @@ func officialCardFillHover(dark bool) ui.Color {
 		return ui.Hex("#2a2a2c")
 	}
 	return ui.Hex("#f0f0f1")
+}
+
+func changedFileStateLabels(c *ui.Context, file changedFile) {
+	if file.binary {
+		appText(c, officialStreamText(c, "二进制", "Binary")).FontSize(11).
+			FixedLineHeight(16).TextColor(c.Theme().TextMuted).SingleLine().Shrink(0)
+	}
+	if file.oversized {
+		appText(c, officialStreamText(c, "过大", "Oversized")).FontSize(11).
+			FixedLineHeight(16).TextColor(c.Theme().TextMuted).SingleLine().Shrink(0)
+	}
 }
 
 // changedCounts draws the +N / −N pair in the card's semantic colors

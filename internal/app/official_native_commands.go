@@ -1,12 +1,11 @@
 package app
 
 import (
-	"fmt"
 	"strings"
 	"unicode/utf16"
 
-	"dsh-mygo/internal/plugins/kernel/slots"
 	"dsh-mygo/internal/plugins/nativeplugin"
+	"dsh-mygo/internal/plugins/shared/slots"
 	"dsh-mygo/internal/ui/commandui"
 	"github.com/egoist/mygo/ui"
 )
@@ -16,32 +15,11 @@ const nativeCommandPrefix = "native-command:"
 type nativeCommandCandidate struct {
 	runtime *nativeplugin.Runtime
 	command commandui.Candidate
+	owner   nativeCommandOwner
 }
 
-func (a *desktop) nativeCommandCandidates() []nativeCommandCandidate {
-	if a.sessionID == "" {
-		return nil
-	}
-	var result []nativeCommandCandidate
-	for _, runtime := range a.nativePlugins.Runtimes {
-		commands, err := runtime.Commands()
-		if err != nil {
-			continue
-		}
-		for _, command := range commands {
-			spec := command.UI
-			if command.Host {
-				spec = command.Decoration
-			}
-			if spec.Action != nil || spec.PopupSelect != nil {
-				result = append(result, nativeCommandCandidate{runtime, command})
-			}
-		}
-	}
-	return result
-}
 func (a *desktop) activateNativeCommand(candidate nativeCommandCandidate, sessionID string, segment map[string]any) {
-	if sessionID == "" || a.sessionID != sessionID {
+	if !candidate.owner.current(a, sessionID) {
 		return
 	}
 	for _, runtime := range a.nativePlugins.Runtimes {
@@ -53,7 +31,19 @@ func (a *desktop) activateNativeCommand(candidate nativeCommandCandidate, sessio
 	}
 }
 func (a *desktop) nativeCommandPaletteItems() []slots.Command {
-	candidates := a.nativeCommandCandidates()
+	candidates, err := a.nativeCommandCandidatePass(false)
+	if err != nil {
+		status := a.nativeCommandMenuFailure(err)[0]
+		owner := nativeCommandOwner{sessionID: a.sessionID, client: a.client}
+		return []slots.Command{{
+			ID: nativeCommandPrefix + "catalog-error", Label: status.name + ": " + status.description,
+			Keywords: []string{err.Error()}, Run: func() {
+				if owner.current(a, owner.sessionID) {
+					a.notice = err.Error()
+				}
+			},
+		}}
+	}
 	items := make([]slots.Command, 0, len(candidates))
 	sessionID := a.sessionID
 	for _, candidate := range candidates {
@@ -64,29 +54,34 @@ func (a *desktop) nativeCommandPaletteItems() []slots.Command {
 	return items
 }
 func (a *desktop) mergeNativeSlashCommands(items []triggerItem, query string) []triggerItem {
-	for _, candidate := range a.nativeCommandCandidates() {
+	candidates, err := a.nativeCommandCandidatePass(false)
+	if err != nil {
+		return a.nativeCommandMenuFailure(err)
+	}
+	for _, candidate := range candidates {
 		candidate := candidate
 		command := candidate.command
-		// A client UI decoration replaces the host's default run/claim row.
+		sessionID := a.sessionID
+		activate := func(segment map[string]any) { a.activateNativeCommand(candidate, sessionID, segment) }
+		if command.Host {
+			// The descriptor owns the face, leading-input visibility and claim.
+			// A decoration replaces only its menu invocation, never creates a row.
+			for i := range items {
+				if items[i].command == command.Name {
+					items[i].activate = activate
+				}
+			}
+			continue
+		}
 		for i := 0; i < len(items); i++ {
 			if items[i].command == command.Name {
 				items = append(items[:i], items[i+1:]...)
 				i--
 			}
 		}
-		if query != "" {
-			if _, ok := searchScore(triggerSearchKeys{fuzzy: []string{command.Name, command.Label}, substring: []string{command.Description}}, query); !ok {
-				continue
-			}
-		}
-		sessionID := a.sessionID
-		section := sectionNone
-		if query == "" {
-			section = sectionCommands
-		}
-		items = append(items, triggerItem{name: command.Label, alias: "/" + command.Name, description: command.Description, icon: command.Icon, command: command.Name, section: section, activate: func(segment map[string]any) { a.activateNativeCommand(candidate, sessionID, segment) }})
+		items = append(items, triggerItem{name: command.Label, alias: "/" + command.Name, description: command.Description, icon: command.Icon, command: command.Name, activate: activate})
 	}
-	return items
+	return slashCommandMenuItems(items, query)
 }
 func (a *desktop) nativeCommandSegment(start, end int) map[string]any {
 	runes := []rune(a.draft)
@@ -94,18 +89,75 @@ func (a *desktop) nativeCommandSegment(start, end int) map[string]any {
 	end = max(start, min(end, len(runes)))
 	return map[string]any{"via": "menu", "span": map[string]any{"draftRev": int64(a.composerDraftDocument().Version()), "start": len(utf16.Encode(runes[:start])), "end": len(utf16.Encode(runes[:end]))}}
 }
-func (a *desktop) submitNativeCommandLine() bool {
-	token := strings.TrimSpace(a.draft)
-	if !strings.HasPrefix(token, "/") || strings.ContainsAny(token, " \t\r\n") {
-		return false
+
+type nativeCommandSubmitOutcome uint8
+
+const (
+	nativeCommandSubmitMiss nativeCommandSubmitOutcome = iota
+	nativeCommandSubmitHandled
+	nativeCommandSubmitOrdinary
+)
+
+// The caller owns token/argument parsing. Contributions with arguments leave
+// command adjudication before directory readiness; decorations still need the
+// Host descriptor (ui-commands/src/client/service.ts:337-350).
+func (a *desktop) submitNativeCommandLine(name, args string) nativeCommandSubmitOutcome {
+	contributions, err := a.nativeCommandCandidatePass(true)
+	if err != nil {
+		a.notice = err.Error()
+		return nativeCommandSubmitHandled
 	}
-	for _, candidate := range a.nativeCommandCandidates() {
-		if token == "/"+candidate.command.Name || token == "/"+candidate.command.Label {
-			a.activateNativeCommand(candidate, a.sessionID, map[string]any{"via": "enter", "token": token})
-			return true
+	var selected *nativeCommandCandidate
+	for i := range contributions {
+		if contributions[i].command.Name != name {
+			continue
+		}
+		if args != "" {
+			return nativeCommandSubmitOrdinary
+		}
+		selected = &contributions[i]
+		break
+	}
+	if selected == nil {
+		// An argued line ignores decorations and retains the Host's input claim.
+		if args != "" {
+			return nativeCommandSubmitMiss
+		}
+		commands, failure, ready := a.hostCommandSnapshotState()
+		if failure != "" || !ready {
+			return nativeCommandSubmitMiss
+		}
+		descriptor, found := resolveHostCommandToken(commands, name)
+		if !found {
+			return nativeCommandSubmitMiss
+		}
+		candidates, err := a.nativeCommandCandidatePass(false)
+		if err != nil {
+			a.notice = err.Error()
+			return nativeCommandSubmitHandled
+		}
+		for i := range candidates {
+			if candidates[i].command.Host && candidates[i].command.Name == descriptor.Name {
+				selected = &candidates[i]
+				break
+			}
 		}
 	}
-	return false
+	if selected == nil {
+		return nativeCommandSubmitMiss
+	}
+	spec := selected.command.UI
+	if selected.command.Host {
+		spec = selected.command.Decoration
+	}
+	if len(a.composerAttachmentList()) > 0 && spec.Action == nil {
+		a.refuseCommandAttachments(name)
+		return nativeCommandSubmitHandled
+	}
+	// The consume callback still owns the draft projection and token CAS.
+	token := strings.TrimSpace(a.draft)
+	a.activateNativeCommand(*selected, a.sessionID, map[string]any{"via": "enter", "token": token})
+	return nativeCommandSubmitHandled
 }
 
 // nativeCommandPopup renders the official controller's current presentation.
@@ -140,9 +192,6 @@ func (a *desktop) nativeCommandPopup(c *ui.Context) {
 			if panel.OverlayShortcut(ui.Cmd, ui.KeyW) {
 				act("dismiss", map[string]any{"focusComposer": true})
 			}
-			if snapshot.Error != "" {
-				appText(c, snapshot.Error).TextColor(c.Theme().Danger).FontSize(13).FillWidth()
-			}
 			if option := snapshot.Confirming; option != nil {
 				confirmation := option.Confirmation
 				if confirmation == nil {
@@ -175,17 +224,11 @@ func (a *desktop) nativeCommandPopup(c *ui.Context) {
 				})
 				return
 			}
-			if snapshot.Status == "pending" {
-				appText(c, officialText(c, "加载中…")).FontSize(13)
-				return
+			if panel.Shortcut(ui.Shift, ui.KeyTab) {
+				act("dismiss", map[string]any{"focusComposer": true})
 			}
-			if snapshot.Status == "failed" {
-				retry := ui.ButtonBase(c).Label(officialText(c, "重试")).Padding(8, 12)
-				retry.Children(func() { appText(c, officialText(c, "重试")) })
-				if retry.Clicked() {
-					act("retry")
-				}
-				return
+			if snapshot.Status == "ready" && len(snapshot.Options) > 0 && panel.Shortcut(0, ui.KeyTab) {
+				act("select", snapshot.Active)
 			}
 			placeholder, empty, noResults := "搜索…", "暂无可选项", "没有匹配项"
 			if officialLanguageID(c.Locale()) == "en" {
@@ -195,7 +238,7 @@ func (a *desktop) nativeCommandPopup(c *ui.Context) {
 				placeholder, empty, noResults = labels.Placeholder, labels.Empty, labels.NoResults
 			}
 			query := snapshot.Search
-			input := ui.TextInput(c, &query).AutoFocus().FillWidth().Height(36).Label(placeholder).Placeholder(placeholder).Disabled(snapshot.Submitting)
+			input := ui.TextInput(c.Key("command-popup-search"), &query).AutoFocus().FillWidth().Height(36).Label(placeholder).Placeholder(placeholder).ReadOnly(snapshot.Submitting)
 			if input.Changed() {
 				act("setSearch", query)
 			}
@@ -207,6 +250,24 @@ func (a *desktop) nativeCommandPopup(c *ui.Context) {
 			}
 			if input.Submitted() {
 				act("select", snapshot.Active)
+			}
+			if snapshot.Error != "" {
+				ui.Row(c.Key("command-popup-error")).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+					appText(c, snapshot.Error).TextColor(c.Theme().Danger).FontSize(13).Grow(1).MinWidth(0)
+					if snapshot.Status == "failed" {
+						retry := ui.ButtonBase(c.Key("command-popup-retry")).Label(officialText(c, "重试")).Padding(8, 12)
+						retry.Children(func() { appText(c, officialText(c, "重试")) })
+						if retry.Clicked() {
+							act("retry")
+						}
+					}
+				})
+			}
+			if snapshot.Status == "pending" {
+				appText(c, officialText(c, "加载中…")).FontSize(13)
+			}
+			if snapshot.Status != "ready" {
+				return
 			}
 			if len(snapshot.Options) == 0 {
 				text := empty
@@ -224,7 +285,13 @@ func (a *desktop) nativeCommandPopup(c *ui.Context) {
 							group = option.Group.Name
 							appText(c, option.Group.Label).FontSize(11).TextColor(c.Theme().TextMuted).Padding(6, 8)
 						}
-						row := ui.ButtonBase(c.Key(fmt.Sprint(index))).Label(option.Label).Row().FillWidth().MinHeight(38).Padding(6, 10).Gap(8).Radius(10).Disabled(snapshot.Submitting)
+						row := ui.ButtonBase(c.Key(option.ID)).Label(option.Label).Row().FillWidth().MinHeight(38).Padding(6, 10).Gap(8).Radius(10).Disabled(snapshot.Submitting)
+						hovered := row.Hovered()
+						wasHovered := ui.Local(row, "popup-hovered", func() bool { return false })
+						if hovered && !*wasHovered {
+							act("highlight", index)
+						}
+						*wasHovered = hovered
 						if index == snapshot.Active {
 							row.Background(c.Theme().SurfaceHover)
 						}

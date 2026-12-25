@@ -22,6 +22,14 @@ import (
 // Verify real SDK PKCE, callback routing, wallet reads and sign-out with a
 // strictly local Platform double. No request goes to a production endpoint.
 func TestInstalledSDKDesktopAccountCallback(t *testing.T) {
+	testDesktopAccountCallback(t, false)
+}
+
+func TestUnifiedDesktopAccountCallback(t *testing.T) {
+	testDesktopAccountCallback(t, true)
+}
+
+func testDesktopAccountCallback(t *testing.T, unified bool) {
 	ctx, cfg := sdkTestConfig(t)
 	initRequests := make(chan map[string]string, 1)
 	exchanges := make(chan map[string]string, 1)
@@ -153,13 +161,39 @@ func TestInstalledSDKDesktopAccountCallback(t *testing.T) {
 	if closeErr := patch.Close(); appendErr != nil || closeErr != nil {
 		t.Fatalf("configure loopback-only SDK fixture: %v %v", appendErr, closeErr)
 	}
+	t.Setenv("DEEPSEEK_BASE_URL", platform.URL)
+	t.Setenv("DEEPSEEK_API_KEY", apiKey)
+	projectCfg := cfg
+	projectCfg.Administration = false
+	projectCfg.Unified = unified
+	projectCfg.StateDir = t.TempDir()
+	projectCfg.InheritProviderCredentials = true
+	if unified {
+		cfg = projectCfg
+	}
 	client := sdkTestClient(t, ctx, cfg)
-	state := sdkCall[map[string]any](t, ctx, client, "account", "getState")
+	accountCall := func(method string, args ...any) json.RawMessage {
+		t.Helper()
+		raw, err := client.AdminCall(ctx, "account", method, args...)
+		if err != nil {
+			t.Fatalf("account/%s: %v", method, err)
+		}
+		return raw
+	}
+	accountView := func(method string, args ...any) map[string]any {
+		t.Helper()
+		var view map[string]any
+		if err := json.Unmarshal(accountCall(method, args...), &view); err != nil {
+			t.Fatal(err)
+		}
+		return view
+	}
+	state := accountView("getState")
 	if links, ok := state["links"].(map[string]any); !ok || links["usageUrl"] != platform.URL+"/usage" {
 		t.Fatal("refusing to start sign-in: SDK is not using the local Platform fixture")
 	}
 	meta := map[string]any{"version": "0.2.1", "locale": "en-US", "timezoneOffsetSeconds": 0}
-	sdkCall[json.RawMessage](t, ctx, client, "account", "startSignIn", meta)
+	accountCall("startSignIn", meta)
 
 	waitState := func(predicate func(map[string]any) bool) {
 		t.Helper()
@@ -231,21 +265,16 @@ func TestInstalledSDKDesktopAccountCallback(t *testing.T) {
 	}
 	waitState(func(view map[string]any) bool { return view["status"] == "credential-stored" })
 	for method, field := range map[string]string{"getProfile": "Local Fixture", "getBalance": "4.20"} {
-		raw := sdkCall[json.RawMessage](t, ctx, client, "account", method, meta)
+		raw := accountCall(method, meta)
 		if !strings.Contains(string(raw), field) || strings.Contains(string(raw), fakeToken) {
 			t.Fatalf("account/%s did not return a sanitized platform view", method)
 		}
 	}
-	// The installed SDK emits its cancellation hook only within the tree that
-	// signs out. Observe both providers in a separate project runtime to prove
-	// the adapter relays the shared grant transition without a blanket stop.
-	t.Setenv("DEEPSEEK_BASE_URL", platform.URL)
-	t.Setenv("DEEPSEEK_API_KEY", apiKey)
-	projectCfg := cfg
-	projectCfg.Administration = false
-	projectCfg.StateDir = t.TempDir()
-	projectCfg.InheritProviderCredentials = true
-	project := sdkTestClient(t, ctx, projectCfg)
+	// Exercise provider isolation in the shared tree and across legacy Hosts.
+	project := client
+	if !unified {
+		project = sdkTestClient(t, ctx, projectCfg)
+	}
 	defer project.Close()
 	start := func(provider, prompt string) Session {
 		t.Helper()
@@ -302,13 +331,15 @@ func TestInstalledSDKDesktopAccountCallback(t *testing.T) {
 		t.Fatal("quiesce acknowledged before the account agent reached idle")
 	}
 	quiesce(project) // Idempotent while the unrelated provider is still running.
-	quiesce(client)  // The separate administrator has no account inference Agent.
-	if _, err := client.Create(ctx, cfg.WorkingDirectory); err == nil {
-		t.Fatal("account quiesce exception allowed administration session creation")
+	if unified {
+		_, err := client.AdminCall(ctx, "schedule", "catalog")
+		sdkRequestError(t, err, "native/wrong-runtime")
 	} else {
+		quiesce(client)
+		_, err := client.Create(ctx, cfg.WorkingDirectory)
 		sdkRequestError(t, err, "native/wrong-runtime")
 	}
-	if got := sdkCall[map[string]any](t, ctx, client, "account", "getState"); got["status"] != "credential-stored" {
+	if got := accountView("getState"); got["status"] != "credential-stored" {
 		t.Fatalf("quiesce removed the grant before frontend sign-out: %v", got["status"])
 	}
 	if logouts.Load() != 0 {
@@ -320,11 +351,13 @@ func TestInstalledSDKDesktopAccountCallback(t *testing.T) {
 	// operation/relay must still cancel it and wait, without a generic stop.
 	start("deepseek-account", accountPrompt)
 	wait(accountHolding, "new account request after quiesce")
-	if got := sdkCall[map[string]any](t, ctx, client, "account", "signOut", meta); got["status"] != "signed-out" {
+	if got := accountView("signOut", meta); got["status"] != "signed-out" {
 		t.Fatalf("account did not sign out: %v", got["status"])
 	}
-	if got := sdkCall[map[string]any](t, ctx, project, "account", "signOut", meta); got["status"] != "signed-out" {
-		t.Fatalf("managed project account did not read back signed-out: %v", got["status"])
+	if !unified {
+		if got := sdkCall[map[string]any](t, ctx, project, "account", "signOut", meta); got["status"] != "signed-out" {
+			t.Fatalf("managed project account did not read back signed-out: %v", got["status"])
+		}
 	}
 	wait(accountInterrupted, "official cancellation reaching the project account stream")
 	if sdkCall[bool](t, ctx, project, "account", "hasRunningAccountTasks") {

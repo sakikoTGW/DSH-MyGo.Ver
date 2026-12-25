@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"dsh-mygo/internal/plugins/slotsapi"
+	"dsh-mygo/internal/plugins/shared/slotsapi"
 )
 
 // slot_option.go reads the per-slot dispatch options of an IR document.

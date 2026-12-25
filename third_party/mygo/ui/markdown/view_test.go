@@ -88,6 +88,70 @@ func TestViewCopySelection(t *testing.T) {
 	}
 }
 
+func TestViewContextMenuCopy(t *testing.T) {
+	const src = "# Title\n\nSome **bold text**\n\n- one\n- two"
+	const plain = "Title\n\nSome bold text\n\none\ntwo"
+	for _, mode := range []ui.MenuPresentation{ui.SystemMenus, ui.PopoverMenus} {
+		tt := ui.NewTester(func(c *ui.Context) {
+			c.SetMenuPresentation(mode)
+			ui.Column(c).Fill().Children(func() {
+				View(c, "Previous reply", nil)
+				View(c, src, nil)
+			})
+		}, 600, 500)
+		choose := func(item string) {
+			t.Helper()
+			if err := tt.RightClick("Some bold text"); err != nil {
+				t.Fatal(err)
+			}
+			if err := tt.ChooseMenuItem(item); err != nil {
+				t.Fatalf("menu mode %v: %v", mode, err)
+			}
+		}
+		choose("Copy")
+		if got := tt.Clipboard(); got != plain {
+			t.Fatalf("menu mode %v copied %q, want just the current view's text %q", mode, got, plain)
+		}
+		// Copying the whole view must not leave Select All behind.
+		tt.SetClipboard("unchanged")
+		tt.Command("copy")
+		if got := tt.Clipboard(); got != "unchanged" {
+			t.Fatalf("menu mode %v unexpectedly selected the document: %q", mode, got)
+		}
+		choose("Copy as Markdown")
+		if got := tt.Clipboard(); got != src {
+			t.Fatalf("menu mode %v copied Markdown %q, want %q", mode, got, src)
+		}
+		choose("Select All")
+		tt.Command("copy")
+		if got := tt.Clipboard(); got != plain {
+			t.Fatalf("menu mode %v lost Select All: %q", mode, got)
+		}
+	}
+}
+
+func TestViewContextMenuCopySelection(t *testing.T) {
+	tt := ui.NewTester(func(c *ui.Context) {
+		c.SetMenuPresentation(ui.PopoverMenus)
+		View(c, "# Title\n\nSome **bold text**\n\nOther paragraph", nil)
+	}, 600, 400)
+	r, ok := tt.Find("Some bold text")
+	if !ok {
+		t.Fatal("missing paragraph")
+	}
+	y := r.Y + r.H/2
+	tt.Press(r.X+1, y)
+	tt.Move(r.X+r.W-1, y)
+	tt.Release(r.X+r.W-1, y)
+	tt.RightClickAt(r.X+20, y)
+	if err := tt.ChooseMenuItem("Copy"); err != nil {
+		t.Fatal(err)
+	}
+	if got := tt.Clipboard(); got != "Some bold text" {
+		t.Fatalf("copied %q instead of the selected paragraph", got)
+	}
+}
+
 func TestViewCopyMarkdownPartial(t *testing.T) {
 	src := "Some **bold text**"
 	tt := ui.NewTester(func(c *ui.Context) { View(c, src, nil) }, 600, 400)

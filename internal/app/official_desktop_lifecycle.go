@@ -49,6 +49,7 @@ func (a *desktop) startDesktopLifecycle() {
 		return
 	}
 	go func() { _ = pruneHostDiagnostics(a.stateDir, 10) }()
+	go pruneAppUpdateDownloads(a.stateDir, appVersion)
 	config, err := resolveAppUpdateSchedule()
 	if err != nil {
 		a.notice = err.Error()

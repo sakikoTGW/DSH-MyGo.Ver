@@ -10,7 +10,7 @@ import (
 // primitives.go is the seam between the runtime and the native implementations
 // of the official ui-primitives components (Button, Menu, Switch, ...).
 //
-// The dependency points one way: internal/nativeplugin/primitives imports this
+// The dependency points one way: internal/plugins/shared/primitives imports this
 // package and registers its implementations from init, or from the host's
 // startup. The runtime never imports the primitives package, so the runtime can
 // be loaded, tested and run without it.
@@ -245,6 +245,12 @@ func (p *PrimitiveBinding) dispatch(name string, event Event) {
 // element the primitive returns). It satisfies primitives.EventDispatcher.
 func (p *PrimitiveBinding) Dispatch(event string) {
 	p.dispatch(event, Event{})
+}
+
+// DispatchChange reports the control's typed value to the plugin's onChange
+// handler. It satisfies primitives.ChangeValueDispatcher.
+func (p *PrimitiveBinding) DispatchChange(event string, value any) {
+	p.dispatch(event, Event{Value: value})
 }
 
 // CommitField hands the text a field staged to the plugin's logic as the change

@@ -4,8 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"dsh-mygo/internal/plugins/slotsapi"
-	"dsh-mygo/internal/ui/commandui"
+	"dsh-mygo/internal/plugins/shared/slotsapi"
 	"dsh-mygo/internal/ui/contextmenus"
 	"github.com/dop251/goja"
 )
@@ -361,53 +360,10 @@ func (r *Runtime) commandUIFace(vm *goja.Runtime, binder commandCopyBinder) goja
 	face := vm.NewObject()
 	actions, _ := binder.(commandActionBinder)
 	_ = face.Set("register", func(call goja.FunctionCall) goja.Value {
-		if raw := call.Argument(0); sessionsPresent(raw) {
-			if name := ctxString(raw.ToObject(vm), "name"); r.commandRegistered(name, false) {
-				panic(vm.NewTypeError("commandUi: duplicate command %s", name))
-			}
-		}
-		contribution, err := r.commandFromValue(vm, call.Argument(0), binder, actions)
-		if err != nil {
-			panic(vm.NewGoError(err))
-		}
-		contribution, stop := r.guardVMCommand(contribution)
-		dispose, err := r.registerCommand(contribution)
-		if err != nil {
-			panic(vm.NewGoError(err))
-		}
-		forget := r.rememberCommandSpec(vm, contribution.Name, call.Argument(0))
-		return vm.ToValue(func(goja.FunctionCall) goja.Value {
-			stop()
-			dispose()
-			forget()
-			r.dismissCommandPopups(contribution.Name)
-			return goja.Undefined()
-		})
+		return r.registerVMCommand(vm, call.Argument(0), binder, actions, false)
 	})
 	_ = face.Set("decorate", func(call goja.FunctionCall) goja.Value {
-		if raw := call.Argument(0); sessionsPresent(raw) {
-			if name := ctxString(raw.ToObject(vm), "name"); r.commandRegistered(name, true) {
-				panic(vm.NewTypeError("commandUi: duplicate decoration %s", name))
-			}
-		}
-		contribution, err := r.commandFromValue(vm, call.Argument(0), binder, actions)
-		if err != nil {
-			panic(vm.NewGoError(err))
-		}
-		contribution, stop := r.guardVMCommand(contribution)
-		decoration := commandui.CommandDecoration{Name: contribution.Name, Available: contribution.Available, UI: contribution.UI}
-		dispose, err := r.decorateCommand(decoration)
-		if err != nil {
-			panic(vm.NewGoError(err))
-		}
-		forget := r.rememberCommandSpec(vm, contribution.Name, call.Argument(0))
-		return vm.ToValue(func(goja.FunctionCall) goja.Value {
-			stop()
-			dispose()
-			forget()
-			r.dismissCommandPopups(contribution.Name)
-			return goja.Undefined()
-		})
+		return r.registerVMCommand(vm, call.Argument(0), binder, actions, true)
 	})
 	_ = face.Set("popupFor", func(call goja.FunctionCall) goja.Value { return r.popupFor(vm, call.Argument(0)) })
 	_ = face.Set("dismiss", func(name string) { r.dismissCommandPopups(name); r.dismissCommand(name) })

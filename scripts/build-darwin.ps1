@@ -30,6 +30,7 @@ try {
  $env:GOOS='darwin'; $env:GOARCH=$Arch; $env:CGO_ENABLED='0'
  & $Go build -trimpath -ldflags "-s -w -X dsh-mygo/internal/app.appVersion=$Version -X dsh-mygo/internal/app.defaultAppUpdateURL=$UpdateURL -X github.com/egoist/mygo.production=1" -o (Join-Path $macos 'DSH-MyGo') ./cmd/dsh-mygo
  if ($LASTEXITCODE -ne 0) { throw "macOS build failed: $LASTEXITCODE" }
+ & (Join-Path $PSScriptRoot 'stage-genui-licenses.ps1') -Destination $resources | Out-Null
  if (-not $ShellOnly) {
   $nativeManifest=Get-Content -LiteralPath (Join-Path $root 'third_party/mygo/plugins/terminal/mygo-plugin.json') -Raw | ConvertFrom-Json
   $native=$nativeManifest.libraries[0].files."darwin-$Arch"

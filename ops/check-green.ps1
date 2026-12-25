@@ -51,12 +51,80 @@ try {
         exit 1
     }
     $architecture | ForEach-Object { Write-Host $_ }
+    $pluginHierarchyTests = & go test ./internal/app -run 'TestBundledPluginRendersSettingInsidePluginCard|TestMygoSectionListsOnlyLoadedNativePlugins|TestPluginManagementUnavailableIsNotInventedAsWritable|TestGenuiFenceWithoutActivePluginKeepsCodeBlock|TestGenuiPanelSkipsWhenPluginNotActive' -count=1 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        $pluginHierarchyTests | ForEach-Object { Write-Host "  $_" }
+        exit 1
+    }
+    $pluginHierarchyTests | ForEach-Object { Write-Host $_ }
     $build = & go build ./... 2>&1
     if ($LASTEXITCODE -ne 0) {
         Write-Host "RED build" -ForegroundColor Red
         $build | Select-Object -First 12 | ForEach-Object { Write-Host "  $_" }
         exit 1
     }
+    $devLoopTests = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $workspaceRoot 'scripts\test-dev-loop.ps1') 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        $devLoopTests | ForEach-Object { Write-Host $_ }
+        exit 1
+    }
+    $devLoopTests | ForEach-Object { Write-Host $_ }
+    $runtimeStageTests = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $workspaceRoot 'scripts\test-stage-runtime-atomic.ps1') 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        $runtimeStageTests | ForEach-Object { Write-Host "  $_" }
+        exit 1
+    }
+    $runtimeStageTests | ForEach-Object { Write-Host $_ }
+    $makeNSISPath = ''
+    $makeNSIS = Get-Command makensis.exe -ErrorAction SilentlyContinue
+    if ($makeNSIS) { $makeNSISPath = $makeNSIS.Source }
+    elseif (Test-Path -LiteralPath 'E:\nsis-dist\Bin\makensis.exe' -PathType Leaf) { $makeNSISPath = 'E:\nsis-dist\Bin\makensis.exe' }
+    if ($makeNSISPath) {
+        $installerGuardTests = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $workspaceRoot 'scripts\test-installer-directory.ps1') -MakeNSIS $makeNSISPath 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            $installerGuardTests | ForEach-Object { Write-Host "  $_" }
+            exit 1
+        }
+        $installerGuardTests | ForEach-Object { Write-Host $_ }
+    } else {
+        Write-Host 'SKIP installer junction guard test: makensis.exe is unavailable.'
+    }
+    $node = Get-Command node -ErrorAction SilentlyContinue
+    if (-not $node) {
+        Write-Host "RED update report: node is required to check updates/" -ForegroundColor Red
+        exit 1
+    }
+    $attribution = & node (Join-Path $workspaceRoot 'scripts\check-product-attribution.mjs') 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        $attribution | ForEach-Object { Write-Host "  $_" }
+        exit 1
+    }
+    $attribution | ForEach-Object { Write-Host $_ }
+    $attributionTests = & node (Join-Path $workspaceRoot 'scripts\test-product-attribution.mjs') 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        $attributionTests | ForEach-Object { Write-Host "  $_" }
+        exit 1
+    }
+    $attributionTests | ForEach-Object { Write-Host $_ }
+    # An audited sentence must not keep publishing an older image or page.
+    $promoExports = & node (Join-Path $workspaceRoot 'scripts\check-promo-exports.mjs') 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        $promoExports | ForEach-Object { Write-Host "  $_" }
+        exit 1
+    }
+    $promoExports | ForEach-Object { Write-Host $_ }
+    $promoExportTests = & node (Join-Path $workspaceRoot 'scripts\test-promo-exports.mjs') 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        $promoExportTests | ForEach-Object { Write-Host "  $_" }
+        exit 1
+    }
+    $promoExportTests | ForEach-Object { Write-Host $_ }
+    $updateReport = & node (Join-Path $workspaceRoot 'scripts\check-update-report.mjs') 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        $updateReport | Select-Object -First 16 | ForEach-Object { Write-Host "  $_" }
+        exit 1
+    }
+    $updateReport | ForEach-Object { Write-Host $_ }
     Write-Host "GREEN build" -ForegroundColor Green
 } finally {
     Pop-Location

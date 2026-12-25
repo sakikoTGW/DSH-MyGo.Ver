@@ -2,134 +2,244 @@ package app
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"dsh-mygo/internal/plugins/nativeplugin"
+	"dsh-mygo/internal/plugins/shared/slots"
 	"github.com/egoist/mygo/ui"
 )
 
-// official_plugins_native.go draws the 「原生插件」 block of the plugin
-// management page: one card per plugin the native runtime loaded and one per
-// plugin that did not load. The cards use the installed-plugin card language
-// (title row, tag chips, a chevron that expands the details), so the section
-// reads as part of the page rather than a debug dump.
-//
-// What a card reports is the contract the runtime exposes: the plugin name, the
-// slots it declares, its load state, Problems() and MissingIcons(); expanding it
-// shows every problem's code, location and message.
+// Native installations share the installed list with DSH bundles, but use
+// local instance identity and lifecycle. They never enter the Host inventory.
+func (state *nativePluginsState) hasInstalledRows(experimental bool) bool {
+	for _, r := range state.Runtimes {
+		if (r.PluginName() == isolationPluginName) == experimental {
+			return true
+		}
+	}
+	for _, info := range state.Disabled {
+		if (info.Name == isolationPluginName) == experimental {
+			return true
+		}
+	}
+	return !experimental && (len(state.Failures) > 0 || state.Error != "")
+}
 
-// nativePluginsGroup draws the whole section. It is a no-op until the launch
-// has run (a frame in a test that never started plugins shows nothing rather
-// than an empty heading).
-func (a *desktop) nativePluginsGroup(c *ui.Context) {
+func (a *desktop) nativePluginRows(c *ui.Context, experimental bool) {
 	state := &a.nativePlugins
-	if !state.Started && !state.Loaded {
+	if !experimental && state.Error != "" {
+		appText(c, state.Error).FontSize(12).TextColor(c.Theme().Danger).FillWidth().Selectable()
+	}
+	// Order by installation directory, independent of the running state.
+	rows := make(map[string]*nativeplugin.Runtime, len(state.Runtimes)+len(state.Disabled))
+	for _, runtime := range state.Runtimes {
+		rows[state.Dirs[runtime]] = runtime
+	}
+	for dir := range state.Disabled {
+		rows[dir] = nil
+	}
+	for _, dir := range slices.Sorted(maps.Keys(rows)) {
+		runtime := rows[dir]
+		info := state.Disabled[dir]
+		if runtime != nil {
+			info = nativePluginSummaryFor(runtime)
+		}
+		if (info.Name == isolationPluginName) != experimental {
+			continue
+		}
+		pluginInstalledRow(c.Key("native/"+dir), "查看 "+info.Title, info.Title, info.description(c), func() {
+			a.plugins.NativeDetail = dir
+			a.plugins.NativeScroll = ui.ScrollState{}
+		}, func() { info.artwork(c) }, func() {
+			info.tags(c, runtime)
+		}, func() { a.nativePluginSwitch(c, dir, info, runtime != nil) })
+		a.nativePluginToggleError(c, dir)
+		if info.Name == isolationPluginName && (runtime != nil) != a.isolateWorkspaces {
+			a.workspaceIsolationRestart(c)
+		}
+	}
+	if experimental {
 		return
 	}
-	ui.Column(c).FillWidth().Gap(8).Children(func() {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			appText(c, officialText(c, "原生插件")).FontSize(14).FontWeight(500).FixedLineHeight(22).Grow(1)
-			if state.Loading {
-				pluginTag(c, "读取中")
-			} else {
-				pluginTag(c, fmt.Sprintf("已加载 %d", len(state.Runtimes)))
-				if len(state.Failures) > 0 {
-					pluginTag(c, fmt.Sprintf("加载失败 %d", len(state.Failures)))
-				}
-			}
-		})
-		if state.Dir != "" {
-			small(c, "读取自 "+state.Dir).FontSize(11).SingleLine()
-		}
-		if state.Loading {
-			small(c, officialText(c, "正在读取原生插件…")).FontSize(13)
+	for _, failure := range state.Failures {
+		a.nativePluginFailureCard(c, failure)
+	}
+}
+
+func (info nativePluginSummary) description(c *ui.Context) string {
+	if info.Name == isolationPluginName {
+		return localizedText(c, "为每个工作区单独保存 DSH 会话、设置和登录凭据。", "Keep DSH sessions, settings and sign-in credentials separate for each workspace.")
+	}
+	return localizedText(c, info.Description, info.DescriptionEN)
+}
+
+func (info nativePluginSummary) tags(c *ui.Context, runtime *nativeplugin.Runtime) {
+	// Only local native packages and private extension declarations reach
+	// this point. This badge makes no claims about DSH experimental status.
+	if info.Name == isolationPluginName {
+		pluginExperimentalTag(c)
+	}
+	if info.HasSettings || strings.HasPrefix(strings.TrimSpace(info.Name), "mygo.") {
+		mygoTag(c, "MyGo")
+	}
+	if runtime == nil {
+		return
+	}
+	if n := len(runtime.Problems()); n > 0 {
+		pluginTag(c, fmt.Sprintf("错误 %d", n))
+	}
+	if n := len(runtime.MissingIcons()); n > 0 {
+		pluginTag(c, fmt.Sprintf("缺图标 %d", n))
+	}
+}
+
+func (info nativePluginSummary) artwork(c *ui.Context) {
+	if info.Icon != "" {
+		glyph(c, info.Icon, 36)
+		return
+	}
+	if info.HasSettings {
+		if artwork := mygoFeatureArtwork(); artwork != nil {
+			ui.Image(c, artwork).Size(36, 36).Fit(ui.Contain)
 			return
 		}
-		if state.Error != "" {
-			appText(c, state.Error).FontSize(12).TextColor(c.Theme().Danger).FillWidth().Selectable()
-		}
-		if len(state.Runtimes) == 0 && len(state.Failures) == 0 {
-			small(c, officialText(c, "还没有安装原生插件。把 plugin.ir.json 和 logic.js 放进上面这个目录即可。")).FontSize(13)
-		}
-		for _, runtime := range state.Runtimes {
-			a.nativePluginCard(c, runtime)
-		}
-		for _, failure := range state.Failures {
-			a.nativePluginFailureCard(c, failure)
-		}
-		sidebar, conversation, tool, root := nativeSlotCounts()
-		if sidebar+conversation+tool+root > 0 {
-			small(c, fmt.Sprintf("本版本不渲染 sidebar / conversation / tool 槽位，已登记：sidebar %d · conversation %d · tool %d · root %d",
-				sidebar, conversation, tool, root)).FontSize(11).FillWidth()
-		}
-	})
+	}
+	glyph(c, "plugin-pinwheel-outline-regular", 36)
 }
 
-// nativePluginCard is one loaded plugin. The card body is the expander, so the
-// error details are reachable without hunting for a small target; the reload
-// control is a sibling button, so pressing it reloads the directory without
-// toggling the card.
-func (a *desktop) nativePluginCard(c *ui.Context, runtime *nativeplugin.Runtime) {
+func (a *desktop) nativePluginSwitch(c *ui.Context, dir string, info nativePluginSummary, enabled bool) {
 	state := &a.nativePlugins
-	if state.Expanded == nil {
-		state.Expanded = map[string]bool{}
-	}
-	name := runtime.PluginName()
-	if name == "" {
-		name = "未命名原生插件"
-	}
-	slots := runtime.SlotNames()
-	problems := runtime.Problems()
-	missing := runtime.MissingIcons()
-	title := nativePluginDisplayTitle(runtime)
-	key := "runtime:" + name
-	open := state.Expanded[key]
-	reloadError := state.ReloadErrors[runtime]
-	ui.Column(c).FillWidth().Radius(12).Border(.5, c.Theme().Border).Background(c.Theme().SurfaceHover).Children(func() {
-		ui.Row(c).FillWidth().Padding(12).Gap(8).AlignItems(ui.Start).Children(func() {
-			button := ui.ButtonBase(c).Column().Justify(ui.Start).AlignItems(ui.Start).Grow(1).MinWidth(0).Gap(6).
-				Label(nativePluginCardLabel(name, true)).Cursor(ui.CursorPointer)
-			button.Children(func() {
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					appText(c, title).FontSize(13).FontWeight(500).SingleLine().Grow(1).MinWidth(0)
-					pluginTag(c, nativePluginStateLabel(true))
-					if len(problems) > 0 {
-						pluginTag(c, fmt.Sprintf("错误 %d", len(problems)))
-					}
-					if len(missing) > 0 {
-						pluginTag(c, fmt.Sprintf("缺图标 %d", len(missing)))
-					}
-					glyph(c, nativePluginChevron(open), 12)
-				})
-				if len(slots) > 0 {
-					small(c, "槽位 "+strings.Join(slots, " · ")).FontSize(11).SingleLine()
-				} else {
-					small(c, officialText(c, "槽位 无（插件自有页面）")).FontSize(11)
-				}
-				small(c, "引擎 "+runtime.EngineName()).FontSize(11).SingleLine()
-			})
-			if button.Clicked() {
-				state.Expanded[key] = !open
-			}
-			a.nativePluginReloadButton(c, runtime)
-		})
-		if reloadError != "" {
-			ui.Column(c).FillWidth().Padding(0, 12, 12, 12).Children(func() {
-				appText(c, "重新加载失败："+reloadError).FontSize(12).FixedLineHeight(18).FillWidth().MaxLines(2).
-					TextColor(c.Theme().Danger)
-			})
+	toggle := ui.Switch(c, &enabled).Label("启用 " + info.Title).Disabled(state.Loading || dir == "")
+	if toggle.Changed() {
+		state.ToggleErrorDir, state.ToggleError = dir, ""
+		if err := a.setNativePluginEnabled(dir, enabled); err != nil {
+			state.ToggleError = err.Error()
 		}
-		if open {
-			a.nativePluginDetails(c, problems, missing, runtime.Partials())
+		c.Invalidate()
+	}
+}
+
+func (a *desktop) nativePluginToggleError(c *ui.Context, dir string) {
+	state := &a.nativePlugins
+	if state.ToggleErrorDir == dir && state.ToggleError != "" {
+		appText(c, "无法更改插件状态："+state.ToggleError).FontSize(12).TextColor(c.Theme().Danger).FillWidth().Selectable()
+	}
+}
+
+// Select by install path so a reload, rename or toggle keeps the detail page.
+func (a *desktop) nativePluginDetail(c *ui.Context, dir string) bool {
+	state := &a.nativePlugins
+	info, found := state.Disabled[dir]
+	var runtime *nativeplugin.Runtime
+	for _, r := range state.Runtimes {
+		if state.Dirs[r] == dir {
+			runtime, info, found = r, nativePluginSummaryFor(r), true
+			break
+		}
+	}
+	if !found {
+		return false
+	}
+	ui.Column(c).FillWidth().Children(func() {
+		title, back := "插件", "返回插件"
+		if a.plugins.More {
+			title, back = "实验性插件", "返回 实验性插件"
+		}
+		if pluginDetailBack(c, title, back) {
+			a.plugins.NativeDetail = ""
+		}
+		ui.Row(c).FillWidth().Margin(32, 0, 0).Gap(16).AlignItems(ui.Center).Children(func() {
+			ui.Box(c).Size(48, 48).Shrink(0).Radius(16).Border(.5, c.Theme().Border).Center().Children(func() { info.artwork(c) })
+			ui.Spacer(c)
+			if runtime != nil {
+				a.nativePluginReloadButton(c, runtime)
+			}
+			a.nativePluginSwitch(c, dir, info, runtime != nil)
+		})
+		ui.Column(c).FillWidth().Margin(20, 0, 0).Gap(8).Children(func() {
+			ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+				appText(c, info.Title).FontSize(20).FontWeight(500).FixedLineHeight(28).Role(ui.RoleHeading).Level(3)
+				info.tags(c, runtime)
+			})
+			appText(c, info.Name).FontSize(12).FixedLineHeight(18).TextColor(c.Theme().TextMuted).Font(a.chatFonts().codeFamily).FillWidth().Selectable()
+			a.nativePluginToggleError(c, dir)
+		})
+	})
+	if info.Name == isolationPluginName {
+		a.workspaceIsolationDetail(c, runtime != nil)
+		if runtime == nil || state.Dirs[runtime] != dir {
+			return true
+		}
+	}
+	// A switch can dispose the runtime during this frame.
+	if runtime == nil || state.Dirs[runtime] != dir {
+		small(c, localizedText(c, "启用插件后可查看配置。", "Enable this plugin to view its configuration.")).FontSize(13)
+		return true
+	}
+	a.nativePluginSettings(c, runtime)
+	ui.Column(c).FillWidth().Gap(12).Children(func() {
+		var slots []string
+		for _, slot := range runtime.SlotNames() {
+			if slot != mygoFeatureSlot {
+				slots = append(slots, slot)
+			}
+		}
+		if len(slots) > 0 {
+			mygoMetadata(c, "扩展位置", strings.Join(slots, " · "))
+		}
+		mygoMetadata(c, "插件目录", dir)
+		if reloadError := state.ReloadErrors[runtime]; reloadError != "" {
+			appText(c, "重新加载失败："+reloadError).FontSize(12).FixedLineHeight(18).FillWidth().TextColor(c.Theme().Danger)
+		}
+		problems, missing, partials := runtime.Problems(), runtime.MissingIcons(), runtime.Partials()
+		if len(problems)+len(missing)+len(partials) > 0 || !info.HasSettings {
+			a.nativePluginDetails(c, problems, missing, partials)
+		}
+	})
+	return true
+}
+
+// mygoMetadata keeps package or directory identity in the expanded body rather
+// than a competing column that compresses the user-facing plugin title.
+func mygoMetadata(c *ui.Context, label, value string) {
+	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+		small(c, label).FontSize(11).FixedLineHeight(16).TextColor(c.Theme().TextMuted).Shrink(0)
+		appText(c, value).FontSize(12).FixedLineHeight(18).FillWidth().Selectable()
+	})
+}
+
+// Use the same registered settings pages as the settings dialog, plus the
+// private MyGo contributions of this instance only.
+func (a *desktop) nativePluginSettings(c *ui.Context, runtime *nativeplugin.Runtime) {
+	for _, section := range slots.SettingsSections() {
+		if strings.HasPrefix(section.ID, runtime.PluginName()+":settings.") {
+			ui.Column(c.Key(section.ID)).FillWidth().Children(func() { section.Render(c, a) })
+		}
+	}
+	var features []nativeplugin.SlotContribution
+	for _, contribution := range runtime.Slots() {
+		if contribution.Name == mygoFeatureSlot && runtime.PluginName() != isolationPluginName {
+			features = append(features, contribution)
+		}
+	}
+	if len(features) == 0 {
+		return
+	}
+	ui.Column(c).FillWidth().Gap(12).Children(func() {
+		for _, feature := range features {
+			mygoFeatureSettings(c, feature)
 		}
 	})
 }
 
-// nativePluginDisplayTitle is the name a loaded plugin's card shows. It reads
-// the same SlotContribution.Title the settings navigation uses, so card and
-// navigation never disagree (`settings-session-log`, `action-cards`). A plugin
-// without slots falls back to the same package-tail rule.
+// nativePluginDisplayTitle uses the contribution's human-readable title. The
+// package identity remains available in the expanded metadata below the settings.
 func nativePluginDisplayTitle(runtime *nativeplugin.Runtime) string {
+	if runtime.PluginName() == isolationPluginName {
+		return "工作区隔离"
+	}
 	for _, contribution := range runtime.Slots() {
 		if title := strings.TrimSpace(contribution.Title()); title != "" {
 			return title
@@ -138,11 +248,8 @@ func nativePluginDisplayTitle(runtime *nativeplugin.Runtime) string {
 	return nativePluginTitle(runtime.PluginName())
 }
 
-// nativePluginReloadButton re-reads one plugin's directory through the
-// runtime's Reload. It sits beside the expander so a click reloads rather than
-// expands; the card is rebuilt from the new document on the next frame. While a
-// reload is in flight the control is disabled and says so, so a second press
-// cannot start the same reload twice.
+// nativePluginReloadButton re-reads one plugin's directory through Reload from
+// the detail page. While in flight it refuses a second press.
 func (a *desktop) nativePluginReloadButton(c *ui.Context, runtime *nativeplugin.Runtime) {
 	title := nativePluginDisplayTitle(runtime)
 	reloading := a.nativePlugins.Reloading[runtime]
@@ -150,7 +257,7 @@ func (a *desktop) nativePluginReloadButton(c *ui.Context, runtime *nativeplugin.
 	if reloading {
 		label, text = "重新加载中… "+title, "重新加载中…"
 	}
-	button := ui.ButtonBase(c).Height(26).Padding(0, 10).Radius(8).Shrink(0).Border(.5, c.Theme().Border).
+	button := ui.ButtonBase(c).Height(30).Padding(0, 10).Radius(8).Shrink(0).Border(.5, c.Theme().Border).
 		Label(label).Tooltip("重新读取 " + runtime.PluginName()).Cursor(ui.CursorPointer).Disabled(reloading)
 	if button.Hovered() && !reloading {
 		button.Background(c.Theme().Surface)
@@ -189,11 +296,11 @@ func (a *desktop) nativePluginFailureCard(c *ui.Context, failure nativeplugin.Lo
 	}
 	ui.Column(c).FillWidth().Radius(12).Border(.5, c.Theme().Border).Background(c.Theme().SurfaceHover).Children(func() {
 		button := ui.ButtonBase(c).Column().Justify(ui.Start).AlignItems(ui.Start).FillWidth().Padding(12).Gap(6).
-			Label(nativePluginCardLabel(name, false)).Cursor(ui.CursorPointer)
+			Label("原生插件 " + nativePluginTitle(name) + ", 加载失败").Cursor(ui.CursorPointer)
 		button.Children(func() {
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 				appText(c, nativePluginTitle(name)).FontSize(13).FontWeight(500).SingleLine().Grow(1).MinWidth(0)
-				pluginTag(c, nativePluginStateLabel(false))
+				pluginTag(c, "加载失败")
 				glyph(c, nativePluginChevron(open), 12)
 			})
 			if message != "" {
@@ -250,26 +357,12 @@ func (a *desktop) nativePluginDetails(c *ui.Context, problems []nativeplugin.Pro
 	})
 }
 
-// nativePluginStateLabel is the load status a card shows.
-func nativePluginStateLabel(loaded bool) string {
-	if loaded {
-		return "已加载"
-	}
-	return "加载失败"
-}
-
 // nativePluginChevron is the expander glyph for a card's current state.
 func nativePluginChevron(open bool) string {
 	if open {
 		return "chevron-up"
 	}
 	return "chevron-down"
-}
-
-// nativePluginCardLabel is one plugin card's label, which is also its
-// accessibility name, so the page and a test name the same card.
-func nativePluginCardLabel(name string, loaded bool) string {
-	return "原生插件 " + nativePluginTitle(name) + ", " + nativePluginStateLabel(loaded)
 }
 
 // nativePluginTitle is the plugin's short display name from the runtime's own

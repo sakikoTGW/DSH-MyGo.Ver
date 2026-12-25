@@ -176,13 +176,16 @@ const server = createServer(async (req, res) => {
     finish('end_turn')
     return
   }
-  const hold = last.includes('请保持运行')
+  // A longer hold lets the native QueueDock acceptance edit and remove a
+  // queued turn before the current turn completes.
+  const queueDockHold = last.includes('队列 Dock 验收保持运行') && (payload.tools?.length ?? 0) > 0
+  const hold = last.includes('请保持运行') || queueDockHold
   emit('content_block_start', { index: 0, content_block: { type: 'text', text: '' } })
   emit('content_block_delta', { index: 0, delta: { type: 'text_delta', text: hold ? '项目尚未完成，测试正在运行。' : '我看到了这个项目。\n\n' } })
   const timer = setTimeout(() => {
     emit('content_block_delta', { index: 0, delta: { type: 'text_delta', text: '这段回复来自本机测试模型。会话由 DSH 保存。' } })
     finish('end_turn')
-  }, hold ? 45_000 : 750)
+  }, queueDockHold ? 90_000 : hold ? 45_000 : 750)
   res.on('close', () => clearTimeout(timer))
 })
 

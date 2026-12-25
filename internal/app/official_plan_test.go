@@ -48,6 +48,12 @@ func TestConversationPlanChipFrame(t *testing.T) {
 			a.planChip(c)
 		}, 400, 200)
 		view.Frame()
+		if !active {
+			if view.HasText("计划") {
+				t.Fatalf("inactive plan mode rendered a chip: %v", view.Texts())
+			}
+			continue
+		}
 		if !view.HasText("计划") {
 			t.Fatalf("active=%v: the plan chip is missing: %v", active, view.Texts())
 		}

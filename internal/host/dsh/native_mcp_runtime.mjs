@@ -1,11 +1,12 @@
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
+import { installedPackageDir } from "./native_profile.mjs";
 
 /** Resolve MCP externals from the installed SDK, including its active official profile resolver. */
 export function nativeMCPImport(runtimeRoot) {
   if (typeof runtimeRoot !== "string" || !runtimeRoot) throw new TypeError("MCP requires runtimeRoot");
-  const require = createRequire(pathToFileURL(join(runtimeRoot, "node_modules/@deepseek-ai/dsh-mcp-client/lib/index.js")));
+  const require = createRequire(pathToFileURL(join(installedPackageDir(runtimeRoot, "@deepseek-ai/dsh-mcp-client"), "lib", "index.js")));
   return (specifier) => import(pathToFileURL(require.resolve(specifier)).href);
 }
 

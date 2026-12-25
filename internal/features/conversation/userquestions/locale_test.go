@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"dsh-mygo/internal/plugins/slotsapi"
+	"dsh-mygo/internal/plugins/shared/slotsapi"
 )
 
 // TestZhDictionary checks the Simplified Chinese copy, which is the key-set

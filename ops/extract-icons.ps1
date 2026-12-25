@@ -12,7 +12,7 @@
 
     The glyph key is kept verbatim, so the sprite symbol id
     `dsw-icon-<glyph>-<weight>` maps to `assets/official/<glyph>-<weight>.svg`
-    (see internal/plugins/nativeplugin/primitives/icons.go, which also accepts the
+    (see internal/plugins/shared/primitives/icons.go, which also accepts the
     `dsh-icon-` prefix).
 
     Two artwork entries branch on the stroke weight

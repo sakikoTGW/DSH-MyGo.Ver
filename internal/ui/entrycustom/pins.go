@@ -1,6 +1,6 @@
 package entrycustom
 
-import "dsh-mygo/internal/plugins/storeapi"
+import "dsh-mygo/internal/plugins/shared/storeapi"
 
 // Pins is the in-memory pin set for panel launchers. It mirrors createPanelPins
 // (ui-sidebar/src/client/panel-pins.ts:21-35): the fixed panel is ignored,

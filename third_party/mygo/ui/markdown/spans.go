@@ -334,6 +334,7 @@ func (sb *spanBuilder) inlines(from, to int, s spanStyle) {
 			}
 			// A link of its own that keeps the code's look.
 			cs.inLink = true
+			sb.addLinkIcon(n, dest, cs, k)
 			sb.add(n.Text, a, min(a+len(n.Text), z), z-a == len(n.Text), cs, k)
 			sb.cur.dest = dest
 		case parser.Emphasis:
@@ -361,7 +362,7 @@ func (sb *spanBuilder) inlines(from, to int, s spanStyle) {
 			cs.color = Color{} // the link's
 			save := sb.linkIndex
 			sb.linkIndex = k
-			sb.addLinkIcon(n, cs, k)
+			sb.addLinkIcon(n, n.Dest, cs, k)
 			sb.inlines(k+1, n.Next, cs)
 			sb.linkIndex = save
 		case parser.Image:
@@ -414,7 +415,7 @@ const linkIconJoiner = '\u2060'
 // addLinkIcon adds the object Options.LinkIcon makes for link n, the
 // inline k of its block, in style s. It comes from no source, so that it
 // copies as nothing.
-func (sb *spanBuilder) addLinkIcon(n *parser.Inline, s spanStyle, k int) {
+func (sb *spanBuilder) addLinkIcon(n *parser.Inline, dest string, s spanStyle, k int) {
 	if sb.linkIcon == nil || n.Pending {
 		return
 	}
@@ -425,7 +426,7 @@ func (sb *spanBuilder) addLinkIcon(n *parser.Inline, s spanStyle, k int) {
 	if s.sub {
 		size *= 0.75
 	}
-	o, ok := sb.linkIcon(n.Dest, size)
+	o, ok := sb.linkIcon(dest, size)
 	if !ok || !(o.Width > 0) {
 		return
 	}

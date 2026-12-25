@@ -1,11 +1,15 @@
 package app
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
+
+	"dsh-mygo/internal/host/dsh"
 )
 
 // composerUpload is one staged file upload's answer: the receipt a prompt binds
@@ -27,23 +31,32 @@ func (a *desktop) uploadFilePath(path string) (composerUpload, error) {
 // file-uploads adapter (internal/dsh/native_profile.mjs), which mirrors the
 // official Host plugin.
 func (a *desktop) uploadPathFor(sessionID, path string) (composerUpload, error) {
-	var answer composerUpload
-	if a.client == nil || sessionID == "" {
-		return answer, fmt.Errorf("请先打开会话，等待 DSH 连接完成")
+	return uploadPathForClient(a.appContext(), a.client, sessionID, path)
+}
+
+// uploadPathForClient binds a staged upload to the project Host that owned the
+// intake. A workspace switch while the worker is queued must not redirect the
+// receipt to the newly selected project runtime.
+func uploadPathForClient(ctx context.Context, client *dsh.Client, sessionID, path string) (composerUpload, error) {
+	if client == nil || sessionID == "" {
+		return composerUpload{}, fmt.Errorf("请先打开会话，等待 DSH 连接完成")
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return answer, err
+		return composerUpload{}, err
 	}
 	encoded := base64.StdEncoding.EncodeToString(data)
-	done := make(chan error, 1)
-	a.adminCall("fileUploads", "upload", []any{sessionID, encoded, filepath.Base(path)}, func(raw json.RawMessage, callErr error) {
-		if callErr == nil {
-			callErr = json.Unmarshal(raw, &answer)
-		}
-		done <- callErr
-	})
-	if err := <-done; err != nil {
+	raw, err := client.Call(ctx, "fileUploads", "upload", sessionID, encoded, filepath.Base(path))
+	if err != nil {
+		return composerUpload{}, err
+	}
+	var answer composerUpload
+	if err := json.Unmarshal(raw, &answer); err != nil {
 		return composerUpload{}, err
 	}
 	return answer, nil

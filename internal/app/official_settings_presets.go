@@ -54,7 +54,30 @@ func settingsAgentPresetName(p agentPresetView) string {
 	if p.Name != "" {
 		return p.Name
 	}
-	return p.ID
+	name, _ := agentPresetCopy(p)
+	return name
+}
+
+// The session's selected composition wins over later changes to the default.
+// Keep the recorded ID visible even if the connected Host no longer serves it.
+func (a *desktop) currentAgentPreset() agentPresetView {
+	id := a.sessionMeta.AgentPreset
+	for _, preset := range a.settings.presets {
+		if id == preset.ID || id == "" && preset.IsDefault {
+			return preset
+		}
+	}
+	return agentPresetView{ID: id}
+}
+
+// An older installation may already have a user-defined chat preset. The
+// built-in declaration leaves its display copy to the official UI dictionaries.
+func (p agentPresetView) isBuiltinChat() bool {
+	return p.ID == "chat" && p.Name == "" && p.Description == ""
+}
+
+func chatPresetCapabilities(c *ui.Context) string {
+	return localizedText(c, "仅支持联网搜索和阅读链接，不读写文件，不运行命令。", "Web search and link reading only. No file access or commands.")
 }
 
 // agentPresetCopy returns the official built-in title and description for a
@@ -63,6 +86,10 @@ func agentPresetCopy(p agentPresetView) (string, string) {
 	switch p.ID {
 	case "standard":
 		return "标准模式", "处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。"
+	case "chat":
+		if p.isBuiltinChat() {
+			return "聊天模式", "接近 DeepSeek 网页端的对话体验。按需联网搜索、阅读链接后作答。不读写文件，也不运行命令。"
+		}
 	case "ptc":
 		return "PTC 模式", "包含标准模式的所有能力，更适合批量调用工具，并对结果进行筛选、整理、去重、统计或汇总的任务。"
 	case "minimal":
@@ -75,6 +102,20 @@ func agentPresetCopy(p agentPresetView) (string, string) {
 		name = p.ID
 	}
 	return name, p.Description
+}
+
+func localizedAgentPresetCopy(c *ui.Context, p agentPresetView) (string, string) {
+	name, description := agentPresetCopy(p)
+	switch p.ID {
+	case "standard", "ptc", "minimal", "cordis":
+		return officialText(c, name), officialText(c, description)
+	case "chat":
+		if p.isBuiltinChat() {
+			return localizedText(c, name, "Chat mode"), localizedText(c, description,
+				"A conversation close to DeepSeek Chat on the web. It searches the web and reads links as needed, and does not read or change files or run commands.")
+		}
+	}
+	return name, description
 }
 
 // agentPresetTag draws the card's capsule tag (Tag.module.css: 999px radius,
@@ -104,7 +145,7 @@ func agentPresetTag(c *ui.Context, label string, solid bool) {
 // button, and a bordered foot carries the two ghost help buttons and the
 // read-only 查看配置 icon.
 func (a *desktop) agentPresetCard(c *ui.Context, p agentPresetView, isDefault bool) {
-	name, description := agentPresetCopy(p)
+	name, description := localizedAgentPresetCopy(c, p)
 	selectionAction := officialText(c, "设为新任务默认")
 	if isDefault {
 		selectionAction = officialText(c, "新任务默认")
@@ -143,12 +184,14 @@ func (a *desktop) agentPresetCard(c *ui.Context, p agentPresetView, isDefault bo
 		ui.Row(c).FillWidth().Padding(6, 10).Gap(2).AlignItems(ui.Center).
 			BorderWidth(0.5, 0, 0, 0).BorderColor(c.Theme().Border).Children(func() {
 			ui.Row(c).Gap(4).Grow(1).Children(func() {
-				agentPresetHelpButton(c, officialText(c, "模式说明"), func() { a.openAgentPresetGuide(p, "explanation") })
-				agentPresetHelpButton(c, officialText(c, "如何使用"), func() { a.openAgentPresetGuide(p, "usage") })
+				if _, ok := agentPresetGuides[p.ID]; !ok || p.ID == "chat" && !p.isBuiltinChat() {
+					return
+				}
+				agentPresetHelpButton(c, officialText(c, "模式说明"), name, func() { a.openAgentPresetGuide(p, "explanation") })
+				agentPresetHelpButton(c, officialText(c, "如何使用"), name, func() { a.openAgentPresetGuide(p, "usage") })
 			})
 			// AgentPresetSection.tsx:150-156: the viewer trigger's accessible name
 			// is 「查看配置: <name>」, not the bare label.
-			name, _ := agentPresetCopy(p)
 			if iconButton(c, "browse-outline-regular", officialText(c, "查看配置")+": "+name).Clicked() {
 				a.openAgentPresetViewer(p)
 			}
@@ -157,9 +200,9 @@ func (a *desktop) agentPresetCard(c *ui.Context, p agentPresetView, isDefault bo
 }
 
 // agentPresetHelpButton is the card's ghost 12px help action.
-func agentPresetHelpButton(c *ui.Context, label string, action func()) {
+func agentPresetHelpButton(c *ui.Context, label, name string, action func()) {
 	button := ui.ButtonBase(c).Row().Height(28).Padding(5, 6).Radius(8).AlignItems(ui.Center).
-		Label(label).Cursor(ui.CursorPointer)
+		Label(label + ": " + name).Cursor(ui.CursorPointer)
 	color := c.Theme().TextMuted
 	if button.Hovered() {
 		color = c.Theme().Text
@@ -197,12 +240,14 @@ func (a *desktop) setAgentPresetDefault(id string) {
 	// while the document is re-read, and the namespace view still names the
 	// revision before that read. A write during that window goes unfenced, as
 	// the official card action always does (settings-store.ts:35).
-	var revision any
-	if entry, ok := a.settingsNamespace(ns); ok && a.settings.loaded && !a.settings.stale[ns] {
-		revision = entry.Revision
-	}
 	ops := []settingsPathOp{{Op: "set", Path: []string{"selectedDefault"}, Value: id}}
-	a.adminCall("settings", "mutate", []any{ns, ops, revision}, func(raw json.RawMessage, err error) {
+	args := []any{ns, ops}
+	if entry, ok := a.settingsNamespace(ns); ok && a.settings.loaded && !a.settings.stale[ns] {
+		args = append(args, entry.Revision)
+	}
+	// The SDK accepts undefined or a number. A nil positional argument is
+	// transported as JSON null and fails gateway validation.
+	a.adminCall("settings", "mutate", args, func(raw json.RawMessage, err error) {
 		a.settings.saving[ns] = false
 		failed := false
 		switch {
@@ -277,7 +322,7 @@ func (a *desktop) settingsAgentPresetDefault(c *ui.Context) {
 	label := selected
 	for _, p := range a.settings.presets {
 		if p.ID == selected {
-			label = settingsAgentPresetName(p)
+			label, _ = localizedAgentPresetCopy(c, p)
 			break
 		}
 	}
@@ -297,11 +342,11 @@ func (a *desktop) settingsAgentPresetDefault(c *ui.Context) {
 				m.MaxWidth(380)
 				for _, row := range a.settings.presets {
 					p := row
-					description := p.Description
+					name, description := localizedAgentPresetCopy(c, p)
 					if p.Broken != "" {
 						description = p.Broken
 					}
-					item := m.Item(settingsAgentPresetName(p)).ID(p.ID).Subtitle(description).Checked(p.ID == selected).Disabled(p.Broken != "" || disabled)
+					item := m.Item(name).ID(p.ID).Subtitle(description).Checked(p.ID == selected).Disabled(p.Broken != "" || disabled)
 					if item.Chosen() && p.ID != selected {
 						a.setAgentPresetDefault(p.ID)
 					}
@@ -378,7 +423,7 @@ func (a *desktop) settingsAgentPresetDetails(c *ui.Context, p agentPresetView) {
 // read-only composition viewer (AgentPresetSection.tsx:150-156). It sits beside
 // the card rather than inside it because the card itself is a button.
 func (a *desktop) agentPresetViewerTrigger(c *ui.Context, p agentPresetView) {
-	name, _ := agentPresetCopy(p)
+	name, _ := localizedAgentPresetCopy(c, p)
 	button := ui.ButtonBase(c).Row().Grow(1).Height(28).Padding(0, 10).Radius(8).
 		AlignItems(ui.Center).Label("查看配置: " + name).Cursor(ui.CursorPointer)
 	if button.Hovered() {
@@ -422,7 +467,7 @@ func (a *desktop) settingsAgentPresetViewer(c *ui.Context) {
 	name := id
 	for _, preset := range a.settings.presets {
 		if preset.ID == id {
-			name, _ = agentPresetCopy(preset)
+			name, _ = localizedAgentPresetCopy(c, preset)
 			break
 		}
 	}

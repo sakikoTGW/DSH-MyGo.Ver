@@ -56,6 +56,8 @@ type nativeSessionCatalog struct {
 	mu                  sync.Mutex
 	ctx                 context.Context
 	backend             nativeSessionsBackend
+	backendClient       *dsh.Client
+	backendGeneration   uint64
 	cwd                 string
 	active              string
 	rows                []map[string]any
@@ -71,28 +73,61 @@ func newNativeSessionCatalog(ctx context.Context, backend nativeSessionsBackend,
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	c := &nativeSessionCatalog{registry: sessionlayer.New(), ctx: ctx, backend: backend, cwd: cwd, scopes: map[string]*nativeSessionScope{}, changed: sessionstate.NewValue(nil), retention: map[string]*sessionstate.Value{}}
+	backendClient := (*dsh.Client)(nil)
+	if sdk, ok := backend.(nativeSessionsSDK); ok {
+		backendClient = sdk.client
+	}
+	c := &nativeSessionCatalog{registry: sessionlayer.New(), ctx: ctx, backend: backend, backendClient: backendClient, backendGeneration: 1, cwd: cwd, scopes: map[string]*nativeSessionScope{}, changed: sessionstate.NewValue(nil), retention: map[string]*sessionstate.Value{}}
 	c.registry.SetMaterializer(func(ctx context.Context, id string, opts sessionlayer.Options) (any, any, error) {
 		c.mu.Lock()
 		backend := c.backend
+		generation := c.backendGeneration
 		c.nextScopeGeneration++
-		generation := c.nextScopeGeneration
+		storeGeneration := c.nextScopeGeneration
 		c.mu.Unlock()
-		s := newNativeSessionScope(ctx, c, id, backend)
-		s.storeGeneration = generation
-		c.mu.Lock()
-		var opened func(*nativeSessionScope)
-		if ctx.Err() == nil {
-			c.scopes[id] = s
-			opened = c.scopeOpened
-		}
-		c.mu.Unlock()
-		if opened != nil {
-			opened(s)
-		}
+		s := newNativeSessionScope(ctx, c, id, backend, generation)
+		s.storeGeneration = storeGeneration
+		c.registerMaterializedScope(s, generation)
 		return s, map[string]any{"sessionId": id}, nil
 	})
 	return c
+}
+
+// registerMaterializedScope closes the gap between taking the backend snapshot
+// and making a new scope visible to updateBackend. A concurrently replaced
+// backend is applied before Retain can deliver the first reference.
+func (c *nativeSessionCatalog) registerMaterializedScope(s *nativeSessionScope, generation uint64) {
+	c.mu.Lock()
+	backend, currentGeneration := c.backend, c.backendGeneration
+	if s.ctx.Err() == nil {
+		c.scopes[s.id] = s
+	}
+	c.mu.Unlock()
+	if currentGeneration > generation {
+		s.rebindBackend(backend, currentGeneration)
+	}
+}
+
+// updateBackend is the catalog's generation boundary. It publishes the new
+// owner before asking scopes to cancel old work; it never waits for SDK I/O.
+func (c *nativeSessionCatalog) updateBackend(client *dsh.Client, backend nativeSessionsBackend) {
+	c.mu.Lock()
+	if c.backendClient == client {
+		c.mu.Unlock()
+		return
+	}
+	c.backendClient = client
+	c.backend = backend
+	c.backendGeneration++
+	generation := c.backendGeneration
+	scopes := make([]*nativeSessionScope, 0, len(c.scopes))
+	for _, scope := range c.scopes {
+		scopes = append(scopes, scope)
+	}
+	c.mu.Unlock()
+	for _, scope := range scopes {
+		scope.rebindBackend(backend, generation)
+	}
 }
 
 func (a *desktop) sessionsCatalog() *nativeSessionCatalog {
@@ -126,17 +161,19 @@ func (a *desktop) refreshNativeSessionCatalog() {
 		if title == "" {
 			title = session.ID
 		}
-		rows = append(rows, map[string]any{"id": session.ID, "title": session.Title, "displayTitle": title, "cwd": session.CWD, "origin": session.Origin, "running": session.State == "running", "blank": session.Blank, "updatedAt": session.UpdatedAt})
+		rows = append(rows, map[string]any{"id": session.ID, "title": session.Title, "displayTitle": title, "cwd": session.CWD, "origin": session.Origin, "running": a.sessionRowRunning(session), "blank": session.Blank, "updatedAt": session.UpdatedAt})
+	}
+	client := a.client
+	var backend nativeSessionsBackend
+	if client != nil {
+		backend = nativeSessionsSDK{client}
 	}
 	c.mu.Lock()
 	c.cwd = a.project.Path
 	c.active = a.sessionID
-	c.backend = nil
-	if a.client != nil {
-		c.backend = nativeSessionsSDK{a.client}
-	}
 	c.rows = rows
 	c.mu.Unlock()
+	c.updateBackend(client, backend)
 	c.notifyCatalog()
 }
 func (c *nativeSessionCatalog) notifyCatalog() { c.changed.Set(nil) }

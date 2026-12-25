@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -21,6 +22,21 @@ type browserPage interface {
 	CanGoBack() bool
 	CanGoForward() bool
 	URL() string
+	FindInPage(text string, opts mygo.FindOptions) (mygo.FindResult, error)
+	StopFindInPage()
+	SetZoomFactor(float64)
+}
+
+type browserPageFactory func(*desktop, string) (*mygo.WebView, browserPage, error)
+
+type browserPageEventSource interface {
+	OnWillNavigate(func(*mygo.NavigateEvent)) func()
+	OnDidNavigate(func(string)) func()
+	OnPageTitleUpdated(func(*mygo.TitleEvent)) func()
+	OnDidFinishLoad(func()) func()
+	OnDidFailLoad(func(*mygo.LoadError)) func()
+	OnRenderProcessGone(func(string)) func()
+	SetWindowOpenHandler(func(mygo.WindowOpenRequest) *mygo.WindowOptions)
 }
 
 // browserPanelState is one browser tab occurrence's live navigation. The
@@ -49,10 +65,116 @@ type browserPanelState struct {
 	storageReady   bool
 	storageWaiting bool
 	storageTarget  string
+	pageOff        []func()
+	pageGeneration uint64
+	newPage        browserPageFactory
 	off            []func()
 	// persist writes this tab's checkpoint into the layout snapshot when the
 	// address or title moves; the owning panel is captured at construction.
 	persist func()
+	// zoom is the page's zoom factor; find is the in-page find bar's state.
+	zoom        float32
+	findOpen    bool
+	findQuery   string
+	findApplied string
+	findMatches int
+	findActive  int
+}
+
+func (s *browserPanelState) beginNavigation() {
+	if s.closed {
+		return
+	}
+	s.loading = true
+	s.clearNotice()
+}
+
+func (s *browserPanelState) handleWillNavigate(event *mygo.NavigateEvent) bool {
+	if event == nil || s.closed {
+		return false
+	}
+	if _, failure := browserPanelAddress(event.URL); failure != "" {
+		event.PreventDefault()
+		s.failAddress(failure)
+		return false
+	}
+	s.beginNavigation()
+	return true
+}
+
+func (s *browserPanelState) clearFind() {
+	if s.page != nil {
+		s.page.StopFindInPage()
+	}
+	s.findQuery, s.findApplied = "", ""
+	s.findMatches, s.findActive = 0, 0
+}
+
+func (s *browserPanelState) applyFindQuery() {
+	query := s.findQuery
+	s.findApplied = query
+	if query == "" || s.page == nil {
+		if query == "" && s.page != nil {
+			s.page.StopFindInPage()
+		}
+		s.findMatches, s.findActive = 0, 0
+		return
+	}
+	res, err := s.page.FindInPage(query, mygo.FindOptions{})
+	if err != nil {
+		s.page.StopFindInPage()
+		s.findMatches, s.findActive = 0, 0
+		return
+	}
+	s.findMatches, s.findActive = res.Matches, res.Active
+}
+
+func (s *browserPanelState) handleFindTextKey(key ui.TextKey) bool {
+	switch {
+	case key.Key == ui.KeyEscape && key.Mods == 0:
+		s.findOpen = false
+		s.clearFind()
+		return true
+	case key.Key != ui.KeyEnter || key.Mods != 0 && key.Mods != ui.Shift:
+		return false
+	}
+	if s.page == nil {
+		return true
+	}
+	s.findQuery = key.Text()
+	if s.findQuery != s.findApplied {
+		s.applyFindQuery()
+	}
+	if s.findQuery == "" {
+		return true
+	}
+	result, err := s.page.FindInPage(s.findQuery, mygo.FindOptions{FindNext: true, Backward: key.Mods == ui.Shift})
+	if err != nil {
+		s.page.StopFindInPage()
+		s.findMatches, s.findActive = 0, 0
+	} else {
+		s.findMatches, s.findActive = result.Matches, result.Active
+	}
+	return true
+}
+
+func browserZoomStep(zoom float32, delta int) float32 {
+	steps := int(zoom*10 + 0.5)
+	if steps < 5 {
+		steps = 10
+	}
+	steps += delta
+	if steps < 5 {
+		steps = 5
+	}
+	if steps > 30 {
+		steps = 30
+	}
+	return float32(steps) / 10
+}
+
+func browserZoomPercent(zoom float32) int {
+	return int(zoom*100 + 0.5)
 }
 
 // setHost changes only the native carrier. The occurrence keeps the Session
@@ -118,9 +240,9 @@ const (
 	browserFailureCredentials browserAddressFailure = "credentials"
 )
 
-// browserNotice is what the tab's notice line says: an address refusal or a
-// load failure in the official copy (locales.ts error.* and load.failed*).
-// message carries a carrier-level problem the official surface never reaches.
+// browserNotice keeps address refusals and load failures independently, matching
+// BrowserController.ts:159-160 and BrowserBody.tsx:112-115. The copy comes from
+// locales.ts error.* and load.failed*; message is a carrier-level problem.
 type browserNotice struct {
 	address         browserAddressFailure
 	load            bool
@@ -156,11 +278,12 @@ func (n browserNotice) line(c *ui.Context) string {
 }
 
 func (s *browserPanelState) failAddress(reason browserAddressFailure) {
-	s.notice = browserNotice{address: reason}
+	s.notice.address, s.notice.message = reason, ""
 }
 
 func (s *browserPanelState) failLoad(code int, description string) {
-	s.notice = browserNotice{load: true, loadCode: code, loadDescription: description}
+	s.notice.load, s.notice.loadCode, s.notice.loadDescription = true, code, description
+	s.notice.message = ""
 }
 
 func (s *browserPanelState) clearNotice() { s.notice = browserNotice{} }
@@ -171,21 +294,156 @@ func (s *browserPanelState) checkpointChanged() {
 	}
 }
 
+func (s *browserPanelState) releaseCurrentGuest() (*mygo.WebView, bool) {
+	if s.view == nil && s.page == nil {
+		return nil, false
+	}
+	view := s.view
+	s.view, s.page = nil, nil
+	s.pageGeneration++
+	for _, off := range s.pageOff {
+		off()
+	}
+	s.pageOff = nil
+	s.findApplied = ""
+	s.findMatches, s.findActive = 0, 0
+	return view, true
+}
+
+func (s *browserPanelState) handleGuestCrash(generation uint64) (*mygo.WebView, bool) {
+	if s.closed || generation != s.pageGeneration {
+		return nil, false
+	}
+	view, released := s.releaseCurrentGuest()
+	if !released {
+		return nil, false
+	}
+	s.loading = false
+	s.failLoad(0, "")
+	return view, true
+}
+
+func destroyBrowserViewLater(view *mygo.WebView) {
+	if view == nil {
+		return
+	}
+	go mygo.RunOnMain(func() {
+		if !view.IsDestroyed() {
+			view.Destroy()
+		}
+	})
+}
+
+func (s *browserPanelState) bindGuestEvents(view *mygo.WebView, page browserPage, generation uint64) {
+	events, ok := page.(browserPageEventSource)
+	if !ok {
+		return
+	}
+	changed := func() {
+		if !s.closed && s.currentHost != nil {
+			s.currentHost.updateRightbarUI(func() {})
+		}
+	}
+	current := func() bool { return !s.closed && s.view == view && s.pageGeneration == generation }
+	addOff := func(off func()) { s.pageOff = append(s.pageOff, off) }
+	addOff(events.OnWillNavigate(func(event *mygo.NavigateEvent) {
+		if !current() {
+			return
+		}
+		s.handleWillNavigate(event)
+		changed()
+	}))
+	addOff(events.OnDidNavigate(func(target string) {
+		if !current() || target == "about:blank" {
+			return
+		}
+		normalized, failure := browserPanelAddress(target)
+		if failure != "" {
+			s.failAddress(failure)
+			changed()
+			return
+		}
+		s.target, s.address = normalized, normalized
+		s.clearNotice()
+		s.observeAddress(normalized)
+		s.checkpointChanged()
+		changed()
+	}))
+	addOff(events.OnPageTitleUpdated(func(event *mygo.TitleEvent) {
+		// The app window keeps its own title; the observed page title belongs
+		// to the tab chip (BrowserTitle.tsx:13-16, ElectronWebViewImpl.ts:219-223).
+		event.PreventDefault()
+		if current() && s.adoptTitle(event.Title) {
+			s.checkpointChanged()
+			changed()
+		}
+	}))
+	addOff(events.OnDidFinishLoad(func() {
+		if current() {
+			s.loading = false
+			changed()
+		}
+	}))
+	addOff(events.OnDidFailLoad(func(err *mygo.LoadError) {
+		if !current() {
+			return
+		}
+		// A newer navigation cancels the previous one; that is not a failure
+		// (ElectronWebViewImpl.ts:178-182 ignores ERR_ABORTED).
+		if err.Code == -3 || err.Code == -999 {
+			return
+		}
+		s.loading = false
+		s.failLoad(err.Code, err.Description)
+		changed()
+	}))
+	addOff(events.OnRenderProcessGone(func(string) {
+		view, released := s.handleGuestCrash(generation)
+		if !released {
+			return
+		}
+		changed()
+		destroyBrowserViewLater(view)
+	}))
+	events.SetWindowOpenHandler(func(request mygo.WindowOpenRequest) *mygo.WindowOptions {
+		if !current() {
+			return nil
+		}
+		// An approved popup becomes its own Sidebar tab, never a native
+		// window (README.zh.md:110; BrowserController.ts:54-59).
+		s.openPopup(request.URL)
+		changed()
+		return nil
+	})
+}
+
+// dispose releases a tab occurrence; renderer failure uses releaseCurrentGuest
+// without closing the retained checkpoint or workspace storage owner.
 func (s *browserPanelState) dispose() {
 	s.closed = true
 	for _, off := range s.off {
 		off()
 	}
 	s.off = nil
-	if s.view != nil {
-		s.view.Destroy()
+	s.storageTarget = ""
+	s.storageWaiting = false
+	s.newPage = nil
+	view, _ := s.releaseCurrentGuest()
+	if view != nil && !view.IsDestroyed() {
+		view.Destroy()
 	}
-	s.view, s.page, s.session, s.persist = nil, nil, nil, nil
+	s.session, s.persist = nil, nil
 	s.currentHost = nil
 }
 
 // browserPanelBody is the tab body: the toolbar, the notice line, then the page,
 // the saved-address card, or the start copy.
+func browserPanelFindShortcut(c *ui.Context, state *browserPanelState) {
+	if state.page != nil && c.Shortcut(ui.Cmd, ui.KeyF) {
+		state.findOpen = true
+	}
+}
+
 func browserPanelBody(a *desktop, c *ui.Context) {
 	tab := a.rightbarCurrentTab()
 	if tab == nil {
@@ -193,6 +451,7 @@ func browserPanelBody(a *desktop, c *ui.Context) {
 	}
 	state := &tab.browser
 	state.setHost(a)
+	browserPanelFindShortcut(c, state)
 	// A restored checkpoint names the chip and fills the address bar, as
 	// BrowserBody's draft and BrowserTitle read the saved target before a page
 	// is requested (BrowserBody.tsx:58-60, BrowserTitle.tsx:15-16). The strip
@@ -210,9 +469,25 @@ func browserPanelBody(a *desktop, c *ui.Context) {
 	}
 	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
 		browserPanelToolbar(a, c, state)
-		if line := state.notice.line(c); line != "" {
-			appText(c, line).FillWidth().Shrink(0).Padding(6, 12).FontSize(11).FixedLineHeight(16).
-				TextColor(c.Theme().Danger).Background(c.Theme().Danger.Alpha(.08)).Wrap()
+		if state.loading {
+			// A thin progress line under the toolbar while the page loads, the
+			// desktop counterpart of the official busy state (BrowserBody.tsx:112-129).
+			ui.Box(c).Height(2).FillWidth().Shrink(0).Background(c.Theme().Accent.Alpha(.65))
+		}
+		if state.findOpen {
+			browserPanelFind(c, state)
+		}
+		for _, notice := range []struct {
+			value browserNotice
+			role  ui.Role
+		}{
+			{browserNotice{load: state.notice.load, loadCode: state.notice.loadCode, loadDescription: state.notice.loadDescription}, ui.RoleStatus},
+			{browserNotice{address: state.notice.address, message: state.notice.message}, ui.RoleAlert},
+		} {
+			if line := notice.value.line(c); line != "" {
+				appText(c, line).Role(notice.role).FillWidth().Shrink(0).Padding(6, 12).FontSize(11).FixedLineHeight(16).
+					TextColor(c.Theme().Danger).Background(c.Theme().Danger.Alpha(.08)).Wrap()
+			}
 		}
 		switch {
 		case state.view != nil && !state.view.IsDestroyed():
@@ -240,7 +515,7 @@ func browserPanelRestore(a *desktop, c *ui.Context, state *browserPanelState) {
 		}
 		appText(c, title).FontSize(13).FixedLineHeight(20).TextColor(c.Theme().Text).Wrap().MaxWidth(360).TextAlign(ui.Center)
 		appText(c, state.restoreURL).FontSize(12).FixedLineHeight(17).TextColor(c.Theme().TextMuted).
-			Wrap().MaxWidth(360).TextAlign(ui.Center)
+			Wrap().MaxWidth(360).TextAlign(ui.Center).MaxLines(2).Tooltip(state.restoreURL)
 		button := ui.Button(c, officialText(c, "恢复页面")).Height(28).Padding(0, 12).
 			Background(c.Theme().Accent).TextColor(c.Theme().AccentText)
 		if button.Clicked() {
@@ -258,25 +533,46 @@ func browserPanelToolbar(a *desktop, c *ui.Context, state *browserPanelState) {
 	reloadable := state.target != "" || state.restoreURL != ""
 	ui.Row(c).Height(38).FillWidth().Shrink(0).Padding(5, 6).Gap(4).AlignItems(ui.Center).
 		BorderWidth(0, 0, .5, 0).BorderColor(c.Theme().Border).Children(func() {
-		tools := []struct {
+		type tool struct {
 			icon, label string
 			enabled     bool
 			run         func()
-		}{
-			{"chevron-left-outline-regular", "后退", state.page != nil && state.page.CanGoBack(), func() { state.page.GoBack() }},
-			{"chevron-right-outline-regular", "前进", state.page != nil && state.page.CanGoForward(), func() { state.page.GoForward() }},
-			{"refresh-outline-regular", "刷新", reloadable, func() {
-				if state.page != nil {
-					state.loading, state.notice = true, browserNotice{}
-					state.page.Reload()
+		}
+		tools := []tool{
+			{"chevron-left-outline-regular", "后退", state.page != nil && state.page.CanGoBack(), func() {
+				if state.page == nil || !state.page.CanGoBack() {
 					return
 				}
-				state.navigate(a, state.restoreURL)
+				state.beginNavigation()
+				state.address = state.target
+				state.page.GoBack()
+			}},
+			{"chevron-right-outline-regular", "前进", state.page != nil && state.page.CanGoForward(), func() {
+				if state.page == nil || !state.page.CanGoForward() {
+					return
+				}
+				state.beginNavigation()
+				state.address = state.target
+				state.page.GoForward()
+			}},
+			{"refresh-outline-regular", "刷新", reloadable, func() {
+				a.refreshBrowserPanel(state)
 			}},
 		}
 		for _, tool := range tools {
+			tooltip := officialText(c, tool.label)
+			if tool.label == "刷新" {
+				// BrowserBody.tsx:84-86 names the reload shortcut beside the
+				// control, in its tooltip and aria-keyshortcuts.
+				tooltip = a.shortcutHint(c, tool.label, "page.refresh")
+			}
 			button := ui.ButtonBase(c.Key(tool.label)).Size(28, 28).Center().Radius(sessionPanelRowRadius).
-				Label(officialText(c, tool.label)).Tooltip(officialText(c, tool.label)).Disabled(!tool.enabled).TextColor(c.Theme().TextMuted)
+				Label(officialText(c, tool.label)).Tooltip(tooltip).Disabled(!tool.enabled).TextColor(c.Theme().TextMuted)
+			if tool.label == "刷新" {
+				if mods, key, ok := a.shortcutKeyShortcuts("page.refresh"); ok {
+					button = button.KeyShortcuts(mods, key)
+				}
+			}
 			if button.Hovered() && tool.enabled {
 				button = button.Background(c.Theme().SurfaceHover).TextColor(c.Theme().Text)
 			}
@@ -296,16 +592,108 @@ func browserPanelToolbar(a *desktop, c *ui.Context, state *browserPanelState) {
 			state.navigate(a, state.address)
 			c.Invalidate()
 		}
+		if state.page != nil {
+			// Zoom and find controls. The zoom factor persists per tab; the
+			// find bar is the in-page search (FindInPage).
+			zoom := state.zoom
+			if zoom == 0 {
+				zoom = 1
+			}
+			zoomStep := browserZoomStep(zoom, -1)
+			zoomOut := ui.ButtonBase(c.Key("browser-zoom-out")).Size(28, 28).Center().Radius(sessionPanelRowRadius).
+				Label(officialText(c, "缩小")).Tooltip(strconv.Itoa(browserZoomPercent(zoom)) + "%").Disabled(zoomStep == zoom).TextColor(c.Theme().TextMuted)
+			if zoomOut.Hovered() {
+				zoomOut = zoomOut.Background(c.Theme().SurfaceHover).TextColor(c.Theme().Text)
+			}
+			// The official sprite has a plus but no corresponding minus glyph.
+			zoomOut.Children(func() { appText(c, "−").FontSize(16).SingleLine() })
+			if zoomOut.Clicked() && zoomStep != zoom {
+				state.zoom = zoomStep
+				state.page.SetZoomFactor(float64(state.zoom))
+				c.Invalidate()
+			}
+			zoomInStep := browserZoomStep(zoom, 1)
+			zoomIn := ui.ButtonBase(c.Key("browser-zoom-in")).Size(28, 28).Center().Radius(sessionPanelRowRadius).
+				Label(officialText(c, "放大")).Tooltip(strconv.Itoa(browserZoomPercent(zoom)) + "%").Disabled(zoomInStep == zoom).TextColor(c.Theme().TextMuted)
+			if zoomIn.Hovered() {
+				zoomIn = zoomIn.Background(c.Theme().SurfaceHover).TextColor(c.Theme().Text)
+			}
+			zoomIn.Children(func() { glyph(c, "plus-outline-regular", 14) })
+			if zoomIn.Clicked() && zoomInStep != zoom {
+				state.zoom = zoomInStep
+				state.page.SetZoomFactor(float64(state.zoom))
+				c.Invalidate()
+			}
+			find := ui.ButtonBase(c.Key("browser-find")).Size(28, 28).Center().Radius(sessionPanelRowRadius).
+				Label(officialText(c, "在页面中查找")).Tooltip(officialText(c, "在页面中查找")).TextColor(c.Theme().TextMuted)
+			if state.findOpen {
+				find = find.Background(c.Theme().SurfaceHover).TextColor(c.Theme().Text)
+			}
+			find.Children(func() { glyph(c, "search-outline-regular", 16) })
+			if find.Clicked() {
+				state.findOpen = !state.findOpen
+				if !state.findOpen {
+					state.clearFind()
+				}
+				c.Invalidate()
+			}
+		}
 		external := ui.ButtonBase(c).Size(28, 28).Center().Radius(sessionPanelRowRadius).
 			Label(officialText(c, "在系统浏览器中打开")).Tooltip(officialText(c, "在系统浏览器中打开")).
 			Disabled(externalURL == "").TextColor(c.Theme().TextMuted)
 		external.Children(func() { glyph(c, "right-up-outline-regular", 14) })
+		a.shelfBrowserLink(c, external, externalURL)
 		if external.Clicked() {
 			if err := openExternalURL(externalURL); err != nil {
 				state.notice = browserNotice{message: err.Error()}
 			} else {
 				state.clearNotice()
 			}
+			c.Invalidate()
+		}
+	})
+}
+
+// browserPanelFind is the in-page find bar: the query, the match count, the
+// previous/next controls and close. Typing searches as it goes, as the native
+// FindInPage does.
+func browserPanelFind(c *ui.Context, state *browserPanelState) {
+	ui.Row(c).Height(36).FillWidth().Shrink(0).Padding(4, 8).Gap(4).AlignItems(ui.Center).
+		BorderWidth(0, 0, .5, 0).BorderColor(c.Theme().Border).Children(func() {
+		ui.TextInput(c, &state.findQuery).Label(officialText(c, "在页面中查找")).
+			Placeholder(officialText(c, "在页面中查找")).Height(26).Grow(1).MinWidth(0).AutoFocus().OnTextKey(state.handleFindTextKey)
+		if state.findQuery != state.findApplied {
+			state.applyFindQuery()
+			c.Invalidate()
+		}
+		if state.findQuery != "" {
+			count := strconv.Itoa(state.findActive) + "/" + strconv.Itoa(state.findMatches)
+			appText(c, count).FontSize(12).FixedLineHeight(17).TextColor(c.Theme().TextMuted).Shrink(0)
+		}
+		step := func(label, icon string, opts mygo.FindOptions) {
+			button := ui.ButtonBase(c).Size(26, 26).Center().Radius(sessionPanelRowRadius).KeepFocus().
+				Label(officialText(c, label)).Tooltip(officialText(c, label)).TextColor(c.Theme().TextMuted)
+			if button.Hovered() {
+				button = button.Background(c.Theme().SurfaceHover).TextColor(c.Theme().Text)
+			}
+			button.Children(func() { glyph(c, icon, 14) })
+			if button.Clicked() && state.page != nil && state.findQuery != "" {
+				if res, err := state.page.FindInPage(state.findQuery, opts); err == nil {
+					state.findMatches, state.findActive = res.Matches, res.Active
+				} else {
+					state.findMatches, state.findActive = 0, 0
+				}
+				c.Invalidate()
+			}
+		}
+		step("上一个", "chevron-up-outline-regular", mygo.FindOptions{FindNext: true, Backward: true})
+		step("下一个", "chevron-down-outline-regular", mygo.FindOptions{FindNext: true})
+		closeButton := ui.ButtonBase(c).Size(26, 26).Center().Radius(sessionPanelRowRadius).
+			Label(officialText(c, "关闭查找")).Tooltip(officialText(c, "关闭查找")).TextColor(c.Theme().TextMuted)
+		closeButton.Children(func() { glyph(c, "close-outline-regular", 14) })
+		if closeButton.Clicked() {
+			state.findOpen = false
+			state.clearFind()
 			c.Invalidate()
 		}
 	})
@@ -341,12 +729,14 @@ func (s *browserPanelState) navigate(a *desktop, raw string) {
 				return
 			}
 			s.storageWaiting = false
+			target := s.storageTarget
+			s.storageTarget = ""
 			if err != nil {
 				s.loading = false
 				s.failLoad(0, "")
 			} else {
 				s.storageReady = true
-				s.navigate(s.currentHost, s.storageTarget)
+				s.navigate(s.currentHost, target)
 			}
 			if host := s.currentHost; host != nil {
 				host.invalidateRightbarNativeWindows()
@@ -357,7 +747,7 @@ func (s *browserPanelState) navigate(a *desktop, raw string) {
 	}
 	created := s.page == nil
 	if created {
-		if a.window == nil {
+		if a.window == nil && s.newPage == nil {
 			// The native carrier is missing (unit tests and previews only).
 			s.notice = browserNotice{message: "浏览器尚未连接，请重试。"}
 			return
@@ -365,88 +755,28 @@ func (s *browserPanelState) navigate(a *desktop, raw string) {
 		if s.session == nil {
 			s.session = a.browserSession()
 		}
-		view, err := a.window.NewWebView(mygo.WebViewOptions{URL: target, Page: mygo.PageOptions{Untrusted: true, Session: s.session}})
-		if err != nil {
+		var view *mygo.WebView
+		var page browserPage
+		var err error
+		if s.newPage != nil {
+			view, page, err = s.newPage(a, target)
+		} else {
+			view, err = a.window.NewWebView(mygo.WebViewOptions{URL: target, Page: mygo.PageOptions{Untrusted: true, Session: s.session}})
+			if err == nil {
+				page = view.Page()
+			}
+		}
+		if err != nil || page == nil {
+			if view != nil && !view.IsDestroyed() {
+				view.Destroy()
+			}
+			s.loading = false
 			s.failLoad(0, "")
 			return
 		}
-		s.view, s.page = view, view.Page()
-		page := view.Page()
-		changed := func() {
-			if !s.closed && s.currentHost != nil {
-				s.currentHost.updateRightbarUI(func() {})
-			}
-		}
-		addOff := func(off func()) { s.off = append(s.off, off) }
-		addOff(page.OnWillNavigate(func(event *mygo.NavigateEvent) {
-			if _, failure := browserPanelAddress(event.URL); failure != "" {
-				event.PreventDefault()
-				// Keep the current page and its address; the refusal is shown
-				// above it (BrowserBody.tsx:115 shows addressFailure).
-				s.failAddress(failure)
-				changed()
-			}
-		}))
-		addOff(page.OnDidNavigate(func(target string) {
-			if s.closed || target == "about:blank" {
-				return
-			}
-			normalized, failure := browserPanelAddress(target)
-			if failure != "" {
-				s.failAddress(failure)
-				changed()
-				return
-			}
-			s.target, s.address = normalized, normalized
-			s.clearNotice()
-			s.observeAddress(normalized)
-			s.checkpointChanged()
-			changed()
-		}))
-		addOff(page.OnPageTitleUpdated(func(event *mygo.TitleEvent) {
-			// The app window keeps its own title; the observed page title belongs
-			// to the tab chip (BrowserTitle.tsx:13-16, ElectronWebViewImpl.ts:219-223).
-			event.PreventDefault()
-			if s.adoptTitle(event.Title) {
-				s.checkpointChanged()
-				changed()
-			}
-		}))
-		addOff(page.OnDidFinishLoad(func() {
-			if !s.closed {
-				s.loading = false
-				changed()
-			}
-		}))
-		addOff(page.OnDidFailLoad(func(err *mygo.LoadError) {
-			if s.closed {
-				return
-			}
-			// A newer navigation cancels the previous one; that is not a failure
-			// (ElectronWebViewImpl.ts:178-182 ignores ERR_ABORTED).
-			if err.Code == -3 || err.Code == -999 {
-				return
-			}
-			s.loading = false
-			s.failLoad(err.Code, err.Description)
-			changed()
-		}))
-		addOff(page.OnRenderProcessGone(func(reason string) {
-			if !s.closed {
-				// The official surface reports a lost guest as a generic load
-				// failure (ElectronWebViewImpl.ts:184-186, 240-245).
-				s.loading = false
-				s.failLoad(0, "")
-				changed()
-			}
-		}))
-		page.SetWindowOpenHandler(func(request mygo.WindowOpenRequest) *mygo.WindowOptions {
-			// An approved popup becomes its own Sidebar tab, never a native
-			// window (README.zh.md:110; BrowserController.ts:54-59).
-			s.openPopup(request.URL)
-			changed()
-			return nil
-		})
+		s.view, s.page = view, page
+		s.pageGeneration++
+		s.bindGuestEvents(view, page, s.pageGeneration)
 	}
 	s.target, s.address, s.loading = target, target, true
 	s.clearNotice()
@@ -467,16 +797,19 @@ func (s *browserPanelState) navigate(a *desktop, raw string) {
 func (s *browserPanelState) observeAddress(target string) {
 	s.restoreURL = target
 	s.title = browserHostName(target)
-	if s.restoreTitle == "" {
-		s.restoreTitle = s.title
-	}
+	s.restoreTitle = s.title
 }
 
-// adoptTitle takes the observed document title for the chip and the checkpoint
-// (BrowserTitle.tsx:15-16). It reports whether anything changed.
+// adoptTitle uses the current document title or its hostname, including when a
+// page clears its title (alpha.2 ElectronWebViewImpl.ts:219-231).
 func (s *browserPanelState) adoptTitle(title string) bool {
-	title = strings.TrimSpace(title)
-	if title == "" || s.closed || s.title == title {
+	if s.closed {
+		return false
+	}
+	if title == "" {
+		title = browserHostName(s.restoreURL)
+	}
+	if s.title == title && (s.restoreURL == "" || s.restoreTitle == title) {
 		return false
 	}
 	s.title = title
@@ -503,8 +836,13 @@ func (a *desktop) browserSession() *mygo.Session {
 // browserHostName is the provisional title: the target's host, as BrowserTitle
 // falls back to the navigation target's title (url.ts:53).
 func browserHostName(target string) string {
-	if u, err := url.Parse(target); err == nil {
-		return u.Hostname()
+	base, _ := browserPanelSplitSuffix(target)
+	if u, err := url.Parse(base); err == nil {
+		host := u.Hostname()
+		if strings.Contains(host, ":") {
+			return "[" + host + "]"
+		}
+		return host
 	}
 	return ""
 }
@@ -517,17 +855,30 @@ var (
 	browserPortOnly     = regexp.MustCompile("^\\d+([/?#]|$)")
 )
 
-// browserPanelAddress implements url.ts:44-58: HTTP(S) only, no credentials,
-// 16 KiB bound, a bare host completes to HTTPS, and a numeric :port stays part
-// of the host. The official application-origin refusal has no equivalent here
-// because this build's own pages are not served from an HTTP origin.
+// browserPanelAddress follows alpha.2 url.ts:25-44's HTTP(S) allowlist,
+// nonempty credentials refusal and bare-host/port handling. HTTP(S) separators,
+// dot segments, root paths, ports and query/fragment encoding match the pinned
+// href, including domain-to-ASCII and special-IP normalization. This native
+// build has no HTTP application origin, so the application-origin rule does not
+// apply.
 func browserPanelAddress(raw string) (string, browserAddressFailure) {
-	value := strings.TrimSpace(raw)
+	return browserPanelParseAddress(raw, true)
+}
+
+// Only persistence's exact canonical comparison may omit the input length gate.
+func browserPanelParseAddress(raw string, enforceInputLimit bool) (string, browserAddressFailure) {
+	value := strings.TrimFunc(raw, browserAddressTrimSpace)
 	if value == "" {
 		return "", browserFailureEmpty
 	}
-	if len(value) > 16*1024 {
-		return "", browserFailureInvalid
+	if enforceInputLimit {
+		units := 0
+		for _, r := range value {
+			units += utf16.RuneLen(r)
+			if units > 16*1024 {
+				return "", browserFailureInvalid
+			}
+		}
 	}
 	explicit := false
 	if prefix := browserSchemePrefix.FindStringIndex(value); prefix != nil {
@@ -536,12 +887,24 @@ func browserPanelAddress(raw string) (string, browserAddressFailure) {
 	if !explicit {
 		value = "https://" + value
 	}
-	parsed, err := url.Parse(value)
+	base, suffix := browserPanelSplitSuffix(value)
+	normalizedHost, validHost := browserPanelNormalizeHostInput(browserPanelHTTPSeparators(base))
+	if !validHost {
+		return "", browserFailureInvalid
+	}
+	parsed, err := url.Parse(normalizedHost)
 	if err != nil {
 		return "", browserFailureInvalid
 	}
+	if !browserPanelNormalizePort(parsed) {
+		return "", browserFailureInvalid
+	}
 	if parsed.User != nil {
-		return "", browserFailureCredentials
+		password, _ := parsed.User.Password()
+		if parsed.User.Username() != "" || password != "" {
+			return "", browserFailureCredentials
+		}
+		parsed.User = nil
 	}
 	scheme := strings.ToLower(parsed.Scheme)
 	if scheme != "https" && scheme != "http" {
@@ -554,7 +917,42 @@ func browserPanelAddress(raw string) (string, browserAddressFailure) {
 	// url.href); the path keeps its case.
 	parsed.Scheme = scheme
 	parsed.Host = strings.ToLower(parsed.Host)
-	return parsed.String(), ""
+	if !browserPanelNormalizePath(parsed) {
+		return "", browserFailureInvalid
+	}
+	if parsed.Path == "" {
+		parsed.Path = "/"
+	}
+	return suffix.appendTo(parsed.String()), ""
+}
+
+// browserAddressTrimSpace shares the composer's ECMAScript whitespace class.
+func browserAddressTrimSpace(r rune) bool {
+	return composerWhitespace(r)
+}
+
+// browserPanelNormalizePort matches HTTP(S) URL.href's decimal port encoding.
+// It changes only Host; existing path, query, fragment and userinfo stay intact.
+func browserPanelNormalizePort(target *url.URL) bool {
+	if target.Scheme != "http" && target.Scheme != "https" {
+		return true
+	}
+	port := target.Port()
+	if port == "" {
+		target.Host = strings.TrimSuffix(target.Host, ":")
+		return true
+	}
+	number, err := strconv.ParseUint(port, 10, 16)
+	if err != nil {
+		return false
+	}
+	host := strings.TrimSuffix(target.Host, ":"+port)
+	if target.Scheme == "http" && number == 80 || target.Scheme == "https" && number == 443 {
+		target.Host = host
+	} else {
+		target.Host = host + ":" + strconv.FormatUint(number, 10)
+	}
+	return true
 }
 
 // browserPanelURL keeps the earlier address entry point for callers that only

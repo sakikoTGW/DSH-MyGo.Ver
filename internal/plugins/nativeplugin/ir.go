@@ -178,14 +178,32 @@ type SlotDecl struct {
 	// still keyed by plugin and slot name.
 	ID    string `json:"id"`
 	Title string `json:"title"`
-	Icon  string `json:"icon"`
-	Order int    `json:"order"`
+	// TitleEN, Description and DescriptionEN carry bilingual copy for the
+	// MyGo-owned `plugins.features` extension. The host places that setting
+	// inside the declaring plugin's expanded card; DSH Plugin Manager does not
+	// declare this slot.
+	TitleEN       string `json:"titleEn"`
+	Description   string `json:"description"`
+	DescriptionEN string `json:"descriptionEn"`
+	// Disabled records the declaration's unavailable state. Even when false,
+	// the MyGo host keeps this placeholder switch disabled until it has a
+	// persisted value and a write path.
+	Disabled bool `json:"disabled"`
+	// Tooltip and TooltipEN explain a dimmed switch.
+	Tooltip   string `json:"tooltip"`
+	TooltipEN string `json:"tooltipEn"`
+	Icon      string `json:"icon"`
+	Order     int    `json:"order"`
 	// Key is the keyed dispatch key of this contribution (official
 	// KindOptions for keyed slots, ui-slots/src/index.ts:807-811): the owner
 	// dispatch renders only the entries registered under its entry key, plus
 	// wildcard entries registered without one. Empty means "not a keyed entry
 	// or a wildcard".
 	Key string `json:"key"`
+	// KeyExpr is the logic expression id (`eN`) of a keyed dispatch key the
+	// plugin computes at registration time (`key: id`): the runtime evaluates it
+	// when it seats the registration, so the key never has to be a literal.
+	KeyExpr string `json:"keyExpr"`
 	// Priority is the cell shadowing rank (official KindOptions for every kind,
 	// ui-slots/src/index.ts:788-800, 840-846): ascending, default 0, the lowest
 	// renders in one cell. Zero is a meaningful rank, so JSON absence and 0 are
@@ -787,6 +805,9 @@ func slotOptionString(raw json.RawMessage) (string, bool, error) {
 func (s SlotDecl) validateOptions(where string) error {
 	if strings.TrimSpace(s.Key) != s.Key {
 		return irError(CodeSlotOption, where+".key", "keyed dispatch key %q has surrounding whitespace", s.Key)
+	}
+	if strings.TrimSpace(s.KeyExpr) != "" && !isSlotLogicID(s.KeyExpr) {
+		return irError(CodeSlotOption, where+".keyExpr", "keyExpr must be a logic expression id (eN), got %q", s.KeyExpr)
 	}
 	if strings.TrimSpace(s.LabelExpr) != "" && !isSlotLogicID(s.LabelExpr) {
 		return irError(CodeSlotOption, where+".labelExpr", "labelExpr must be a logic expression id (eN), got %q", s.LabelExpr)

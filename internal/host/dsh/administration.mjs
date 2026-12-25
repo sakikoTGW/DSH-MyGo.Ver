@@ -1,14 +1,17 @@
 import { randomUUID } from "node:crypto";
+import { AsyncResource } from "node:async_hooks";
 import * as fs from "node:fs/promises";
 import { createWriteStream } from "node:fs";
-import { isAbsolute } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
-import { officialModule } from "./native_profile.mjs";
+import { officialModule, prepareNativeHostReload, refreshNativeHostProfile } from "./native_profile.mjs";
+import { loadAccountHelpers } from "./native_compat.mjs";
 import { formatSessionMarkdown } from "./session_markdown.mjs";
 import { TerminalAttachment, deliverTerminalFrame, terminalUplink } from "./terminal_stream.mjs";
 import { createNativeAccountNotices } from "./native_account_notices.mjs";
-import { createNativeRemotion } from "./native_remotion.mjs";
+import { remoteArgumentDescription, projectRemoteArguments } from "./remote_arguments.mjs";
+import { createNativeOptionalTransport } from "./native_optional_transport.mjs";
 
 const routes = new Map(Object.entries({
   "settings/describe": [],
@@ -20,7 +23,7 @@ const routes = new Map(Object.entries({
   "credentials/set": ["ref", "value"],
   "credentials/unset": ["ref"],
   "pluginInventory/list": [],
-  "pluginManager/listBundles": [],
+  "pluginManager/listBundles": ["options?"],
   "pluginManager/listPlugins": [],
   "pluginManager/registries": [],
   "pluginManager/inspect": ["spec", "options?"],
@@ -75,11 +78,13 @@ const routes = new Map(Object.entries({
   "agentPresets/list": [],
   "agentPresets/read": ["agentPreset"],
   "agentPresets/select": ["agentId", "agentPreset"],
+  // rc.5 tasks belong to this project Host, independently of their delivery
+  // target; none of these requests requires a live target Session.
   "schedule/catalog": [],
-  "schedule/create": ["sessionId", "request"],
+  "schedule/create": ["request"],
   "schedule/list": ["request"],
-  "schedule/update": ["request"],
-  "schedule/delete": ["request"],
+  "schedule/view": ["request"],
+  "schedule/edit": ["request"],
   "schedule/history": ["request"],
   "subagents/listChildren": ["parentSessionId"],
   // Session-owned terminals. The official Host mounts these operations as the
@@ -119,6 +124,9 @@ const routes = new Map(Object.entries({
   "job/list": ["request"],
   "job/kill": ["request"],
   "job/follow": ["request"],
+  // The Files navigator sends one complete request; the project Host resolves
+  // its workspace from sessionId and delegates ignore handling to ripgrep.
+  "workspaceFiles/search": ["request"],
   // Turn deliverables. `workspace/changes` is a Session event, not a Remote;
   // the summary and comparison stay on the Host service the Web client reaches
   // through its `/api/changes.summary` and `/api/changes.diff` routes. The
@@ -132,9 +140,7 @@ const routes = new Map(Object.entries({
   // (packages/client/ui-session-status/src/index.ts:33-146.)
   "sessionStatus/snapshot": [],
   "sessionStatus/mark": ["sessionId", "action"],
-  // Action-card decisions. The installed runtime ships no action-cards Host
-  // package, so the native service owns the same record/act semantics
-  // (packages/interaction/action-cards/src/index.ts:253-338).
+  // Official action-card services, with a native fallback on older SDKs.
   "actionCards/view": ["sessionId"],
   "actionCards/act": ["sessionId", "cardId", "verb", "payload?"],
   // Plugin recommendations read the real bundle catalog for one logged card
@@ -144,9 +150,6 @@ const routes = new Map(Object.entries({
   // events; the two commands are unary (ui-connector-account/src/index.ts:105-160).
   "connectorAccounts/start": ["key", "operation"],
   "connectorAccounts/cancel": ["key", "operationId"],
-  "remotionWorkbench/request": ["request"],
-  "remotionWorkbench/upload": ["request"],
-  "remotionWorkbench/download": ["request"],
 }));
 
 // Services this adapter mounts itself (internal/dsh/native_services.mjs). The
@@ -163,7 +166,7 @@ function methodsArgs(params, values) {
   for (let i = 0; i < params.length; i++) {
     const required = !params[i].endsWith("?");
     const val = values[i];
-    if (val === undefined || (!required && val === null)) {
+    if (val === undefined) {
       if (required) fail(`missing ${params[i]}`);
     } else args[required ? params[i] : params[i].slice(0, -1)] = val;
   }
@@ -551,13 +554,77 @@ async function createAccountTrace(root, runtimeRoot, administration) {
   }
 }
 
-export async function createAdministration(root, { runtimeRoot, administration, managed, managedHome, assertSession, emitEvent, emitStream = () => {} }) {
+export async function createNativeHostRefresh(root, { runtimeRoot, signal, emitEvent = () => {} }) {
+  const profile = root.get("profileContext");
+  if (typeof profile?.dir !== "string") return undefined;
+  const [{ withFileLock }, { readProfilePatches, reconcileProfilePatches }] = await Promise.all([
+    import(officialModule(runtimeRoot, "dsh-atomic-write")),
+    import(officialModule(runtimeRoot, "dsh-app-boot")),
+  ]);
+  // The event is emitted while PluginManager still owns its file lock. The
+  // listener must return immediately, and its queued task must not inherit an
+  // active HMR AsyncLocalStorage transaction from the emitter.
+  const outside = new AsyncResource("mygo-native-host-refresh");
+  let pending = Promise.resolve(), revision = 0, closed = false;
+  function schedule(force = false) {
+    return outside.runInAsyncScope(() => {
+      if (closed || signal?.aborted) return pending;
+      revision++;
+      const task = pending.catch(() => {}).then(() => withFileLock(join(profile.dir, "package.json"), async () => {
+        if (closed || signal?.aborted) return;
+        const hmr = root.get("hmr");
+        const apply = async () => {
+          if (closed || signal?.aborted) return;
+          const plan = await refreshNativeHostProfile(runtimeRoot, profile.dir);
+          if (closed || signal?.aborted) return;
+          if (hmr !== undefined && !plan.changed && !force) return;
+          await prepareNativeHostReload(root, plan);
+          let result;
+          if (hmr !== undefined) {
+            result = await root.pluginManager.reload();
+          } else {
+            // The official manager's no-HMR reload only validates composition.
+            // Use the same public root-Include reconciliation as ConfigEditor.
+            result = { warnings: await reconcileProfilePatches(root, readProfilePatches("dsh-mygo", profile), "dsh-mygo") };
+          }
+          emitEvent({ type: "native/host-services-refreshed", raw: {
+            features: plan.features, warnings: result.warnings ?? [],
+            ...(result.restartReason === undefined ? {} : { restartReason: result.restartReason }),
+          } });
+          return result;
+        };
+        // Match PluginManager's file-lock -> HMR-lock ordering.
+        return hmr === undefined ? apply() : hmr.runExclusive(apply);
+      }));
+      pending = task;
+      task.catch(error => {
+        if (!closed && !signal?.aborted) emitEvent({ type: "native/host-services-error", raw: {
+          code: error?.code ?? "native/host-refresh-failed", message: error instanceof Error ? error.message : String(error),
+        } });
+      });
+      return task;
+    });
+  }
+  const release = root.on("plugin-manager/changed", () => { void schedule(); });
+  return {
+    get revision() { return revision; },
+    schedule,
+    async flush() {
+      for (;;) {
+        const observed = pending;
+        const result = await observed;
+        if (observed === pending) return result;
+      }
+    },
+    async close() { closed = true; release(); await pending.catch(() => {}); outside.emitDestroy(); },
+  };
+}
+
+export async function createAdministration(root, { runtimeRoot, administration, managed, assertSession, emitEvent, emitStream = () => {} }) {
   const { createScope } = await import(officialModule(runtimeRoot, "dsh-scope"));
-  const { isRunningAccountTask } = await import(officialModule(runtimeRoot, "dsh-deepseek-account"));
+  const { isRunningAccountTask } = await loadAccountHelpers(runtimeRoot);
   const trace = process.env.DSH_MYGO_ACCOUNT_TRACE_DIR ? await createAccountTrace(root, runtimeRoot, administration) : undefined;
   const lifetime = new AbortController();
-  const remotion = administration ? createNativeRemotion({ managedHome, signal: lifetime.signal }) : undefined;
-  if (remotion) root.on("dispose", () => remotion.close());
   const peer = {
     id: randomUUID(), principal: Object.freeze({ kind: "owner" }), interactions: "none",
     signal: lifetime.signal,
@@ -565,6 +632,8 @@ export async function createAdministration(root, { runtimeRoot, administration, 
   };
   const scope = createScope(root, peer);
   peer.ctx = scope.ctx;
+  const optional = createNativeOptionalTransport(root, { peer, signal: lifetime.signal, runtimeRoot });
+  const hostRefresh = managed ? await createNativeHostRefresh(root, { runtimeRoot, signal: lifetime.signal, emitEvent }) : undefined;
   // One official terminal/attach generation per native rightbar terminal.
   const terminalStreams = new Map();
   function terminalFailure(error) {
@@ -603,7 +672,10 @@ export async function createAdministration(root, { runtimeRoot, administration, 
   }
 
   async function invoke(namespace, method, args, signal = lifetime.signal) {
-    return (await root.typertGateway.invoke({ namespace, method, args, peer, signal })) ?? null;
+    const revision = hostRefresh?.revision;
+    const value = await root.typertGateway.invoke({ namespace, method, args, peer, signal });
+    if (hostRefresh && hostRefresh.revision !== revision) await hostRefresh.flush();
+    return value;
   }
 
   function remoteFailureEnvelope(error) {
@@ -623,19 +695,7 @@ export async function createAdministration(root, { runtimeRoot, administration, 
     }
     const { namespace, method } = request;
     const descriptor = root.typertGateway.resolveDescriptor(namespace, method, `${namespace}/${method}`);
-    const context = descriptor.invocation.kind === "context"
-      ? descriptor.invocation.context
-      : descriptor.scope?.context;
-    const contextParameterIndex = descriptor.invocation.kind === "context" || descriptor.scope === undefined
-      ? -1
-      : descriptor.parameters.findIndex((parameter) => parameter.source === "lookup" &&
-          parameter.lookup === descriptor.scope.context && parameter.wire === descriptor.scope.wire);
-    return {
-      context: context ?? null,
-      mode: descriptor.mode ?? null,
-      argumentCount: descriptor.parameters.length - (contextParameterIndex < 0 ? 0 : 1),
-      cancellation: descriptor.cancellation !== undefined,
-    };
+    return remoteArgumentDescription(descriptor);
   }
 
   function positionalRemote(envelope, stream = false) {
@@ -645,32 +705,7 @@ export async function createAdministration(root, { runtimeRoot, administration, 
     }
     const { namespace, method, args } = envelope;
     const descriptor = root.typertGateway.resolveDescriptor(namespace, method, `${namespace}/${method}`);
-    if ((descriptor.mode !== undefined) !== stream) throw requestError("gateway/signature-invalid", `Remote ${namespace}/${method} requires its declared carrier`);
-    const projection = descriptor.invocation.kind === "context"
-      ? { name: descriptor.invocation.context, wire: descriptor.invocation.wire, parameter: undefined }
-      : descriptor.scope === undefined ? undefined : { name: descriptor.scope.context, wire: descriptor.scope.wire, parameter: descriptor.scope.wire };
-    let identity;
-    if (projection !== undefined) {
-      if (envelope.context?.name !== projection.name || envelope.context.identity === undefined) {
-        throw requestError("gateway/context-unavailable", `Remote method ${namespace}/${method} requires Context ${projection.name}`);
-      }
-      identity = envelope.context.identity;
-    } else if (envelope.context !== undefined) {
-      throw requestError("gateway/signature-invalid", `Remote method ${namespace}/${method} does not accept a Context identity`);
-    }
-    const wireArgs = Object.create(null);
-    let valueIndex = 0;
-    for (const parameter of descriptor.parameters) {
-      if (projection?.parameter === parameter.wire) {
-        wireArgs[parameter.wire] = identity;
-        continue;
-      }
-      const value = args[valueIndex++];
-      if (value !== undefined) wireArgs[parameter.wire] = value;
-    }
-    if (valueIndex !== args.length) throw requestError("gateway/arguments-invalid", `Remote method ${namespace}/${method} received unexpected arguments`);
-    if (descriptor.invocation.kind === "context") wireArgs[descriptor.invocation.wire] = identity;
-    return { namespace, method, args: wireArgs };
+    return projectRemoteArguments(descriptor, envelope, stream);
   }
 
   function invokePositional(envelope, signal = lifetime.signal) {
@@ -1060,21 +1095,35 @@ export async function createAdministration(root, { runtimeRoot, administration, 
       }
       terminalStreams.clear();
       lifetime.abort();
+      await hostRefresh?.close();
+      await optional.dispose();
       await accountNotices?.done;
       trace?.closing();
-      try { await remotion?.close(); }
-      finally {
-        try { await peer.dispose(); }
-        finally { trace?.close(); }
-      }
+      try { await peer.dispose(); }
+      finally { trace?.close(); }
     },
-    async call(service, method, values, signal = lifetime.signal) {
+    // Keep the role local to this request. Concurrent session operations and
+    // management writes share one profile, never a mutable permission flag.
+    async call(service, method, values, signal = lifetime.signal, asAdmin = administration) {
       if (typeof service !== "string" || typeof method !== "string" || service.includes("/") || method.includes("/")) fail("invalid service or method");
+      if (service === "nativeOptional") {
+        if (lifetime.signal.aborted) throw requestError("native/closed", "The native Host is closed");
+        signal?.throwIfAborted();
+        if (method === "refresh") {
+          methodsArgs([], values ?? []);
+          if (hostRefresh === undefined) throw requestError("native/unavailable", "The project Host does not own a managed profile");
+          const result = await hostRefresh.schedule(true);
+          if (result?.restartReason !== undefined) throw requestError("native/restart-required", String(result.restartReason));
+          return { refreshed: true, warnings: result?.warnings ?? [] };
+        }
+        const args = methodsArgs(["request"], values ?? []);
+        return optional.handle(method, args.request, signal);
+      }
       const endpoint = `${service}/${method}`;
       const params = routes.get(endpoint);
       if (!params) throw requestError("native/method-not-allowed", "This SDK operation is not available in the native adapter");
       const args = methodsArgs(params, values ?? []);
-      if (managed && !administration) {
+      if (managed && !asAdmin) {
         // The administrator owns global writes, not an arbitrary project's Go
         // caller. The installed model selector still owns its SDK-side default.
         if (["settings", "llm", "pluginManager", "pluginMarket"].includes(service) ||
@@ -1083,13 +1132,13 @@ export async function createAdministration(root, { runtimeRoot, administration, 
           throw requestError("native/wrong-runtime", "Use the application administration runtime for this operation");
         }
       }
-      if (administration && (service === "schedule" || service === "subagents" || service === "terminal" || ["session/selectModel", "permissionPresets/select", "agentPresets/select"].includes(endpoint))) {
+      if (asAdmin && (service === "schedule" || service === "subagents" || service === "terminal" || ["session/selectModel", "permissionPresets/select", "agentPresets/select"].includes(endpoint))) {
         throw requestError("native/wrong-runtime", "Use the owning project runtime for this operation");
       }
-      if (administration && ["job/list", "job/kill", "job/follow", "workspaceChanges/summary", "workspaceChanges/diff"].includes(endpoint)) {
+      if (asAdmin && ["job/list", "job/kill", "job/follow", "workspaceChanges/summary", "workspaceChanges/diff"].includes(endpoint)) {
         throw requestError("native/wrong-runtime", "Use the owning project runtime for this operation");
       }
-      if (administration && service === "fileUploads") {
+      if (asAdmin && service === "fileUploads") {
         throw requestError("native/wrong-runtime", "Use the owning project runtime for this operation");
       }
       if (endpoint.startsWith("terminal/")) {
@@ -1097,22 +1146,30 @@ export async function createAdministration(root, { runtimeRoot, administration, 
         if (typeof id !== "string" || !id) fail("sessionId is required");
         await assertSession(id);
       }
-      if (endpoint === "schedule/create" || endpoint === "permissionPresets/select" || endpoint === "agentPresets/select" || endpoint === "subagents/listChildren" ||
+      if (endpoint === "permissionPresets/select" || endpoint === "agentPresets/select" || endpoint === "subagents/listChildren" ||
           endpoint === "session/selectModel" || endpoint === "commands/list" || endpoint === "commands/execute" || endpoint === "sessionFeedback/record" ||
           endpoint.startsWith("messageFeedback/") || endpoint === "job/list" || endpoint === "job/kill" || endpoint === "job/follow" ||
-          endpoint.startsWith("workspaceChanges/") || endpoint === "fileUploads/upload" || endpoint === "fileUploads/uploadImage" ||
-          (service === "schedule" && method !== "catalog")) {
+          endpoint.startsWith("workspaceChanges/") || endpoint === "workspaceFiles/search" || endpoint === "fileUploads/upload" || endpoint === "fileUploads/uploadImage") {
         const id = args.sessionId ?? args.agentId ?? args.parentSessionId ?? args.request?.sessionId;
         if (typeof id !== "string" || !id) fail("sessionId is required");
         // assertSession resolves the recorded direct-parent address itself, so a
         // child Session stays readable through its validated open-subagent path.
         await assertSession(id);
       }
-      if (service === "remotionWorkbench") {
-        if (!administration) throw requestError("native/wrong-runtime", "Use the application administration runtime for Remotion");
-        return remotion[method](args.request, signal);
-      }
       switch (endpoint) {
+        case "session/modelCatalog":
+        case "session/initializeDefaultModel": {
+          // 0.3 moved both methods to the settings controller. Resolve the
+          // route before invoking it, never retry a failed write as a fallback.
+          const moved = method === "modelCatalog" ? "catalog" : method;
+          try {
+            root.typertGateway.resolveDescriptor("models", moved, "models/" + moved);
+          } catch (error) {
+            if (error?.code !== "gateway/invocation-unavailable") throw error;
+            return invoke(service, method, args, signal);
+          }
+          return invoke("models", moved, args, signal);
+        }
         case "remote/describe":
           return describeRemote(args.request);
         case "remote/invoke":
@@ -1139,7 +1196,7 @@ export async function createAdministration(root, { runtimeRoot, administration, 
           return accountNotices.call(method, params.map(name => args[name]));
         }
         case "session/fork": {
-          if (administration) throw requestError("native/wrong-runtime", "Use the owning project runtime for this operation");
+          if (asAdmin) throw requestError("native/wrong-runtime", "Use the owning project runtime for this operation");
           const request = args.request;
           if (!request || typeof request !== "object" || Array.isArray(request)) fail("session/fork requires a request object");
           if (typeof request.sessionId !== "string" || !request.sessionId) fail("sessionId is required");
@@ -1161,7 +1218,7 @@ export async function createAdministration(root, { runtimeRoot, administration, 
           return result?.value ?? result;
         }
         case "session/search": {
-          if (administration) throw requestError("native/wrong-runtime", "Use the owning project runtime for this operation");
+          if (asAdmin) throw requestError("native/wrong-runtime", "Use the owning project runtime for this operation");
           const request = args.request;
           if (!request || typeof request !== "object" || Array.isArray(request)) fail("session/search requires a request object");
           if (typeof request.query !== "string" || !request.query.trim()) fail("query is required");
@@ -1170,6 +1227,18 @@ export async function createAdministration(root, { runtimeRoot, administration, 
             throw requestError(result.error?.code ?? "session/search-failed", result.error?.message ?? "Session search failed");
           }
           return result?.value ?? result ?? { items: [], hasMore: false };
+        }
+        case "workspaceFiles/search": {
+          if (asAdmin) throw requestError("native/wrong-runtime", "Use the owning project runtime for this operation");
+          const request = args.request;
+          if (!request || typeof request !== "object" || Array.isArray(request)) fail("workspaceFiles/search requires a request object");
+          if (typeof request.sessionId !== "string" || !request.sessionId) fail("sessionId is required");
+          if (typeof request.query !== "string" || !request.query.trim()) fail("query is required");
+          if (!Array.isArray(request.excludedPaths) || request.excludedPaths.some(path => typeof path !== "string")) fail("excludedPaths must be an array of strings");
+          if (typeof request.includeHidden !== "boolean") fail("includeHidden must be a boolean");
+          if (typeof request.respectGitignore !== "boolean") fail("respectGitignore must be a boolean");
+          const { sessionId, ...searchRequest } = request;
+          return invoke("workspaceFiles", "search", { workspaceFileScopeId: sessionId, request: searchRequest }, signal);
         }
         case "account/signOut":
           // The installed operation revokes the shared grant immediately and
@@ -1183,7 +1252,7 @@ export async function createAdministration(root, { runtimeRoot, administration, 
           return invoke(service, method, args, AbortSignal.any([lifetime.signal, AbortSignal.timeout(20_000)]));
         }
         case "account/startSignIn":
-          if (!administration) throw requestError("native/wrong-runtime", "Open the app account settings to sign in");
+          if (!asAdmin) throw requestError("native/wrong-runtime", "Open the app account settings to sign in");
           args.callbackOrigin = await callbackOrigin();
           args.loginSource = "desktop";
           break;
@@ -1194,6 +1263,7 @@ export async function createAdministration(root, { runtimeRoot, administration, 
             sessionId: args.sessionId,
             ...(args.name === undefined ? {} : { name: args.name }),
             data: { async *[Symbol.asyncIterator]() { yield bytes; } },
+            signal,
           });
         }
         case "fileUploads/uploadImage": {
@@ -1205,6 +1275,7 @@ export async function createAdministration(root, { runtimeRoot, administration, 
             mediaType: args.mediaType,
             ...(args.name === undefined ? {} : { name: args.name }),
             data: { async *[Symbol.asyncIterator]() { yield bytes; } },
+            signal,
           });
         }
         case "pluginManager/setPluginEnabled": {
@@ -1218,12 +1289,6 @@ export async function createAdministration(root, { runtimeRoot, administration, 
         case "pluginManager/removeBundle":
           if (args.name === "@deepseek-ai/dsh-base" && args.enabled !== true) throw requestError("plugin/required", "The official base bundle is required");
           break;
-        case "schedule/create": {
-          // The official Web management page does not expose creation. Use the
-          // same typed Host operation its schedule_create tool already calls.
-          if (!args.request || typeof args.request !== "object" || Array.isArray(args.request)) fail("a schedule request is required");
-          return root.schedule.create(args.sessionId, args.request, lifetime.signal);
-        }
         case "permissionPresets/select": {
           const presets = root.permissionPresets;
           if (!presets.names.includes(args.preset)) fail("unknown permission preset");
@@ -1266,9 +1331,39 @@ export async function createAdministration(root, { runtimeRoot, administration, 
         default:
           break;
       }
+      if (endpoint === "actionCards/act" || endpoint === "actionCards/view" || endpoint === "pluginRecommendations/describe") {
+        if (asAdmin) throw requestError("native/wrong-runtime", "Use the owning project runtime for this operation");
+        await assertSession(args.sessionId);
+        // The official service expects an Agent, while the legacy native
+        // fallback expects a Session id. The Gateway owns that lookup. Keep
+        // the card's Host-view identity opaque: rc.5 uses a propose_action
+        // ToolCallId, while alpha.2+ uses the assistant message's ActionCardId.
+        // The descriptor chooses the wire name; it does not convert identities.
+        let official = false;
+        try {
+          const remote = method === "view" ? "act" : method;
+          root.typertGateway.resolveDescriptor(service, remote, service + "/" + remote);
+          official = true;
+        } catch (error) {
+          if (error?.code !== "gateway/invocation-unavailable") throw error;
+        }
+        if (official) {
+          if (method === "view") {
+            // `view` is an in-process projection read, not a Remote method.
+            // Its official receiver takes a prepared Session, never an id.
+            const resolved = await root.sessionController.resolveAgent(args.sessionId);
+            if (resolved.error) throw resolved.error;
+            return root.get("actionCards").view(resolved.agent.session);
+          }
+          const positional = method === "describe" ? [args.cardId] : [args.cardId, args.verb];
+          if (Object.hasOwn(args, "payload")) positional.push(args.payload);
+          return invokePositional({ namespace: service, method,
+            context: { name: "agent", identity: args.sessionId }, args: positional }, signal);
+        }
+      }
       if (nativeServices.has(service)) {
         const administrationOnly = service === "connectorAccounts";
-        if (administration !== administrationOnly) {
+        if (asAdmin !== administrationOnly) {
           throw requestError("native/wrong-runtime", "Use the owning project runtime for this operation");
         }
         const mounted = root.get(service);
@@ -1279,7 +1374,10 @@ export async function createAdministration(root, { runtimeRoot, administration, 
         // plain JavaScript and takes the same values positionally.
         const positional = params.map((name) => args[name.replace(/\?$/, "")]);
         while (positional.length > 0 && positional[positional.length - 1] === undefined) positional.pop();
-        return mounted[method](...positional);
+        const revision = hostRefresh?.revision;
+        const value = await mounted[method](...positional);
+        if (hostRefresh && hostRefresh.revision !== revision) await hostRefresh.flush();
+        return value;
       }
       // Same dispatcher, descriptor validation and context bindings as the
       // official client. The peer is in-process and reachable only by stdin.

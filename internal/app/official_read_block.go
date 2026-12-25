@@ -219,6 +219,7 @@ type readCardModel struct {
 	Lines      []readCardLine
 	TotalLines int
 	Lang       string
+	tool       *toolRecord
 }
 
 // readCardFileEnvelope is the model-facing read envelope presentResult matches
@@ -331,6 +332,7 @@ func (a *desktop) readToolDetails(c *ui.Context, tool *toolRecord) bool {
 	if !ok {
 		return false
 	}
+	model.tool = tool
 	a.readCardBody(c, model)
 	return true
 }
@@ -359,6 +361,13 @@ func (a *desktop) readCardBody(c *ui.Context, model readCardModel) {
 	spans := highlight.lines(model, c.Theme().Dark)
 	expanded := ui.Local(root, "read-expanded", func() bool { return false })
 	wrapped := ui.Local(root, "read-wrapped", func() bool { return false })
+	hidden := len(model.Lines) - readCardMaxLines
+	capped := hidden > 0 && !*expanded
+	head, tailStart := len(model.Lines), len(model.Lines)
+	if capped {
+		head = (readCardMaxLines + 1) / 2
+		tailStart = len(model.Lines) - (readCardMaxLines - head)
+	}
 	root.Children(func() {
 		ui.Row(c).FillWidth().
 			Padding(readCardHeaderPadTop, readCardHeaderPadRight, readCardHeaderPadBottom, readCardHeaderPadLeft).
@@ -366,9 +375,21 @@ func (a *desktop) readCardBody(c *ui.Context, model readCardModel) {
 			ui.Row(c).Grow(1).MinWidth(0).Gap(12).AlignItems(ui.Baseline).Children(func() {
 				appText(c, language).Font(fonts.codeFamily).FontSize(readCardHeaderSize).
 					FixedLineHeight(readCardHeaderLine).TextColor(toolCardTertiary(dark)).Shrink(0)
-				appText(c, label).Font(fonts.textFamily).FontSize(readCardHeaderSize).
-					FixedLineHeight(readCardHeaderLine).TextColor(toolCardTertiary(dark)).
-					SingleLine().Grow(1).MinWidth(0).Tooltip(model.Path)
+				// ToolRow.tsx:235-241 makes the path open the file; the read card
+				// carries the same affordance.
+				pathLabel := ui.ButtonBase(c).Row().Grow(1).MinWidth(0).Justify(ui.Start).Padding(0).
+					Height(readCardHeaderLine).Label(model.Path).Tooltip(model.Path).Cursor(ui.CursorPointer)
+				pathLabel.Children(func() {
+					appText(c, label).Font(fonts.textFamily).FontSize(readCardHeaderSize).
+						FixedLineHeight(readCardHeaderLine).TextColor(toolCardTertiary(dark)).
+						SingleLine().Grow(1).MinWidth(0).Underline()
+				})
+				if pathLabel.Clicked() {
+					a.openConversationFile(c, model.Path)
+				}
+				if a.stateDir != "" && model.Path != "" {
+					a.mountFileActionMenu(c, pathLabel, fileActionSource{Path: model.Path})
+				}
 			})
 			ui.Row(c).Shrink(0).Gap(readCardActionGap).AlignItems(ui.Center).Children(func() {
 				// CodeToolbar's status: the "showing N of M lines" note only when
@@ -387,7 +408,9 @@ func (a *desktop) readCardBody(c *ui.Context, model readCardModel) {
 					for i, entry := range model.Lines {
 						texts[i] = entry.Text
 					}
-					a.toolCardCopyIconButton(c, strings.Join(texts, "\n"))
+					text := strings.Join(texts, "\n")
+					a.toolCardCopyIconButton(c, text)
+					a.shelfReadToolAction(c, root, model.tool, text, len(texts), head, tailStart)
 				}
 			})
 		})
@@ -404,14 +427,6 @@ func (a *desktop) readCardBody(c *ui.Context, model readCardModel) {
 				column.FillWidth().MinWidth(0)
 			}
 			column.Children(func() {
-				hidden := len(model.Lines) - readCardMaxLines
-				capped := hidden > 0 && !*expanded
-				head := len(model.Lines)
-				tailStart := 0
-				if capped {
-					head = (readCardMaxLines + 1) / 2
-					tailStart = len(model.Lines) - (readCardMaxLines - head)
-				}
 				for i := 0; i < head; i++ {
 					a.readCardRow(c, model.Lines[i], spans[i], fonts, line, gutterWidth, dark, *wrapped)
 				}

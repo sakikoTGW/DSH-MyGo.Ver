@@ -2404,12 +2404,9 @@ func (h *windowHandler) LoadFailed(url string, code int, desc string) {
 }
 
 func (h *windowHandler) TitleChanged(title string) {
-	if title == "" {
-		return
-	}
 	e := &TitleEvent{Title: title}
 	fire1(&h.w.onPageTitleUpdated, e)
-	if !e.prevented && h.w.native != nil {
+	if title != "" && !e.prevented && h.w.native != nil {
 		h.w.title = title
 		h.w.applyTitle(h.w.native)
 	}

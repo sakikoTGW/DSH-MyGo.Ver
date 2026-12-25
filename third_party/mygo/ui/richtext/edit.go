@@ -181,6 +181,7 @@ func (v *view) commitCompose() {
 	}
 	v.composeCaret, v.composeSelected = 0, ui.TextInputRange{}
 	v.composing = false
+	v.notifyCompose()
 }
 
 // special reports whether a paragraph of style st is more than a body

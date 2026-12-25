@@ -60,19 +60,24 @@ func (a *desktop) workspaceRowActions(c *ui.Context, row ui.Element, project wor
 }
 
 func (a *desktop) newSessionInWorkspace(path string) {
+	if a.client != nil && path != a.project.Path {
+		a.showConversationPage()
+		a.openSessionTargetWithPreset(path, "", "", nil, nil, nil)
+		return
+	}
 	if path == a.project.Path {
-		if a.client != nil {
-			a.panel, a.activeTab = "", ""
-			a.newSession()
-		}
+		a.newSession()
 		return
 	}
 	if a.store == nil {
 		return
 	}
+	state := &a.nativeWorkspace.sidebar
+	previousCreateIn := state.createIn
+	state.createIn = path
 	a.selectProject(path)
-	if a.project.Path == path {
-		a.nativeWorkspace.sidebar.createIn = path
+	if a.project.Path != path && state.createIn == path {
+		state.createIn = previousCreateIn
 	}
 }
 

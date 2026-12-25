@@ -1,0 +1,1 @@
+{"\\b(v-bind)\\s*\\(":{"pattern":"\\b(v-bind)\\p{space}*\\x28","flags":"dgu"},"\\)":{"pattern":"\\x29","flags":"dgu"},"([\"'])":{"pattern":"([\"'])","flags":"dgu"},"(\\1)":{"pattern":"((?!))","flags":"dgu"}}

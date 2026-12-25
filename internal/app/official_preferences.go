@@ -49,7 +49,39 @@ func (a *desktop) setSettingsFieldError(ns string, path []string, message string
 		a.settings.fieldErrors[key] = message
 	}
 }
+
+// Only a confirmed setting may change trajectory visibility. The cached value
+// covers startup before the lazy settings Host connects. Older preferences
+// only have developerTools, which still controls interactive HTML separately.
+func (a *desktop) codeViewEnabled() bool {
+	if a.settings.codeView != nil {
+		return *a.settings.codeView
+	}
+	return a.settings.developerTools
+}
+
+func (a *desktop) showTrajectoryOrSettings(focus string) {
+	if !a.codeViewEnabled() {
+		a.openSettings("general")
+		a.settings.revealCodeView = true
+		return
+	}
+	a.activeTab, a.trajectoryFocus = "trajectory", focus
+}
+
 func (a *desktop) syncOfficialClientPreferences() {
+	a.loadClientPreferences()
+	if entry, ok := a.settingsNamespace("ui-settings"); ok {
+		var saved struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if json.Unmarshal(entry.Value, &saved) == nil && saved.Enabled != nil {
+			a.settings.codeView = saved.Enabled
+			if !*saved.Enabled && a.activeTab == "trajectory" {
+				a.activeTab, a.trajectoryFocus = "", ""
+			}
+		}
+	}
 	if cfg := a.settings.drafts["locale"]; cfg != nil {
 		if locale, ok := cfg["preference"].(string); ok && locale != "" {
 			a.settings.locale = locale

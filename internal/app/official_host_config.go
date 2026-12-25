@@ -103,13 +103,15 @@ func (a *desktop) runtimeConfigPanel(c *ui.Context) {
 	}
 	switch a.runtimeConfigTab {
 	case "application":
-		a.hostConfigValue(c, "连接状态", a.connectionDescription())
+		hostSettingRow(c, hostConfigText(c, "连接状态"), a.connectionDescription(), nil)
 		if entry, ok := a.settingsNamespace("locale"); ok {
-			a.settingsLanguageRow(c, entry)
+			hostSettingRow(c, hostConfigText(c, "界面语言"), "", func() { a.settingsLanguageRow(c, entry) })
 		}
-		if ui.Button(c, hostConfigText(c, "重启当前核心")).Height(34).Clicked() {
-			a.restartHostRuntime()
-		}
+		hostSettingRow(c, hostConfigText(c, "当前核心"), "", func() {
+			if ui.Button(c, hostConfigText(c, "重启核心")).Height(32).Clicked() {
+				a.restartHostRuntime()
+			}
+		})
 		a.hostApplicationSettingsView(c)
 	case "appearance":
 		a.settingsGeneral(c)
@@ -163,6 +165,26 @@ func (a *desktop) runtimeConfigPanel(c *ui.Context) {
 	}
 }
 
+// hostSettingRow draws one settings row the way the official settings pages do
+// (DeveloperToolsRow / DesktopChannelRow): 16px vertical padding, a 14px title,
+// an optional 12px description underneath, the control on the right with a 24px
+// gap, and a hairline after the row. Callers pass nil for a row that is just a
+// label and a value.
+func hostSettingRow(c *ui.Context, title, description string, control func()) {
+	ui.Row(c).FillWidth().Padding(16, 0).Gap(24).AlignItems(ui.Center).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+			appText(c, title).FontSize(14).LineHeight(22.0 / 14.0)
+			if description != "" {
+				small(c, description).FontSize(12).LineHeight(18.0 / 12.0).TextColor(c.Theme().TextMuted)
+			}
+		})
+		if control != nil {
+			control()
+		}
+	})
+	horizontalRule(c)
+}
+
 func (a *desktop) hostConfigValue(c *ui.Context, name, value string) {
 	ui.Column(c).FillWidth().Gap(6).Children(func() {
 		small(c, hostConfigText(c, name)).FontSize(12)
@@ -171,7 +193,7 @@ func (a *desktop) hostConfigValue(c *ui.Context, name, value string) {
 }
 
 func (a *desktop) nativeHostProfilePath() string {
-	return filepath.Join(a.stateDir, "admin", "profiles", "native-desktop", "cordis.patch.yml")
+	return filepath.Join(a.workspaceAdminHome(a.project.Path), "profiles", "native-desktop", "cordis.patch.yml")
 }
 
 func readHostCoreVersion(root string) (string, error) {
@@ -246,8 +268,15 @@ func (a *desktop) restartHostRuntime() {
 		return
 	}
 	// Remove ownership before Close so the old follower cannot reset a new client.
-	delete(a.runtimes, path)
+	for _, runtime := range a.runtimes {
+		if runtime != nil && runtime.client == client {
+			a.detachProjectRuntime(runtime)
+			break
+		}
+	}
 	a.client = nil
+	a.draftSession = nil
+	a.detachAdministration(client)
 	a.connecting = true
 	go func() {
 		err := client.Close()

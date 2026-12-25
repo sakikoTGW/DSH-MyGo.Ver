@@ -5,6 +5,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -52,9 +53,72 @@ func TestApprovalCardRendersOfficialDecision(t *testing.T) {
 	}
 }
 
-// TestQuestionCardPagesAndSkip follows QuestionComposer: one question at a
-// time, numbered single-choice rows, an inline custom answer, and the pager /
-// skip / next footer.
+func TestApprovalCardLongCommandScrollKeepsDecisionRowReachable(t *testing.T) {
+	a := &desktop{sessionID: "approval-long"}
+	lines := make([]string, 0, 40)
+	for i := 0; i < 39; i++ {
+		lines = append(lines, "line-"+strconv.Itoa(i)+" — command output that must remain readable")
+	}
+	lines = append(lines, "approval-command-tail-marker")
+	command := strings.Join(lines, "\n")
+	args, err := json.Marshal(map[string]string{"command": command})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.transcript.rows = []transcriptMessage{{
+		ID: "tool:call-long", Role: "tool", Kind: "tool",
+		Tool: &toolRecord{CallID: "call-long", Name: "pwsh", Status: "running", Args: args},
+	}}
+	pending := &interaction{
+		ID: "call-long", Label: "DSH 请求授权 · pwsh", ToolName: "pwsh",
+		Text:    "长命令需要授权",
+		Choices: []interactionChoice{{"rejected", "拒绝"}, {"allowed-once", "允许一次"}},
+	}
+	var decisions []string
+	view := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(workbenchTheme)
+		ui.Column(c).Fill().Padding(24).Children(func() {
+			a.approvalDecisionCardView(c, pending, func(id string) { decisions = append(decisions, id) })
+		})
+	}, 900, 700)
+	view.SetLocale("zh-CN")
+	view.Frame()
+	footer, ok := view.Find("允许一次")
+	if !ok || footer.Y+footer.H > 700 {
+		t.Fatalf("approval footer is not reachable before scrolling: %#v", footer)
+	}
+	if !view.HasText("line-0") || !view.HasText("approval-command-tail-marker") {
+		t.Fatalf("long approval command was not retained in the accessible text: %v", view.Texts())
+	}
+	commandBounds, ok := view.Find(command)
+	if !ok {
+		t.Fatal("long approval command has no rendered text node")
+	}
+	saveInteractionParityImage(t, "approval-long-command-top.png", view)
+	view.Scroll(400, 220, 0, 10000)
+	view.Frame()
+	commandAfter, ok := view.Find(command)
+	if !ok || commandAfter.Y >= commandBounds.Y {
+		t.Fatalf("long command did not scroll: before=%#v after=%#v", commandBounds, commandAfter)
+	}
+	footer, ok = view.Find("允许一次")
+	if !ok || footer.Y+footer.H > 700 {
+		t.Fatalf("approval footer became unreachable after scrolling: %#v", footer)
+	}
+	saveInteractionParityImage(t, "approval-long-command-bottom.png", view)
+	if err := view.Click("审批命令详情"); err != nil {
+		t.Fatal(err)
+	}
+	if !view.Focused("审批命令详情") {
+		t.Fatal("approval command scroll body did not accept keyboard focus")
+	}
+	view.Key(0, ui.KeyEnter)
+	view.Key(0, ui.KeyEscape)
+	if len(decisions) != 2 || decisions[0] != "allowed-once" || decisions[1] != "rejected" {
+		t.Fatalf("keyboard decisions from the scroll body = %v", decisions)
+	}
+}
+
 // TestApprovalCardShowsCorrelatedCommand pins conversation.approval.detail: the
 // command comes from the tool call correlated by call id, not from the reason.
 func TestApprovalCardShowsCorrelatedCommand(t *testing.T) {
@@ -108,8 +172,8 @@ func TestQuestionCardCountdownAndTakenTime(t *testing.T) {
 	}
 	a.questionCountdownExpired(pending)
 	view.Frame()
-	if !pending.Continued || !view.HasText("已继续工作，仍可回答") {
-		t.Fatalf("expiry did not continue the wait: %q continued=%v", view.Texts(), pending.Continued)
+	if pending.Continued || !view.HasText("会一直等你回答") {
+		t.Fatalf("held wait accepted a stale expiry: %q continued=%v", view.Texts(), pending.Continued)
 	}
 }
 
@@ -117,9 +181,11 @@ func TestQuestionCardCountdownAndTakenTime(t *testing.T) {
 // only the title strip, and the close action hides the panel so the tool row can
 // reopen it (QuestionComposer nav.minimize / nav.close).
 func TestQuestionCardMinimizeAndHide(t *testing.T) {
-	a := &desktop{sessionID: "minimize"}
+	client, _ := questionDismissalParityBridge(t, "keyed")
+	updates := make(chan func(), 1)
+	a := &desktop{sessionID: "question-dismissal-parity", client: client, ctx: t.Context(), runtimeUI: func(update func()) { updates <- update }}
 	pending := &interaction{
-		ID: "q-min", Questions: []questionForm{{
+		ID: "official-call-id", Questions: []questionForm{{
 			ID: "first", Header: "范围", Question: "先跑哪一组测试？",
 			Options: []struct {
 				Label       string `json:"label"`
@@ -128,6 +194,7 @@ func TestQuestionCardMinimizeAndHide(t *testing.T) {
 			}{{Label: "全量"}, {Label: "右栏"}},
 		}},
 	}
+	a.enqueueInteraction(a.sessionID, pending)
 	view := interactionCardView(a, pending, 900, 420)
 	view.SetLocale("zh-CN")
 	view.Frame()
@@ -141,8 +208,12 @@ func TestQuestionCardMinimizeAndHide(t *testing.T) {
 	if err := view.Click("收起问题面板"); err != nil {
 		t.Fatal(err)
 	}
+	if pending.Hidden {
+		t.Fatal("close hid the panel before Host acknowledgement")
+	}
+	applyQuestionDismissalParityUpdate(t, updates)
 	if !pending.Hidden {
-		t.Fatal("close did not hide the question panel")
+		t.Fatal("confirmed keyed close did not hide the question panel")
 	}
 }
 

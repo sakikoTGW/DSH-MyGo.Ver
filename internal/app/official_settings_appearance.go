@@ -33,7 +33,7 @@ func (a *desktop) settingsAppearanceRow(c *ui.Context, entry settingsNamespaceVi
 			} {
 				active := preference == option.id
 				label := settingsPageText(c, option.label)
-				cube := ui.ButtonBase(c.Key("theme-"+option.id)).Column().Width(180).Height(84).Gap(6).
+				cube := ui.ButtonBase(c.Key("theme-"+option.id)).Column().Width(180).Grow(1).Shrink(1).MinWidth(0).Height(84).Gap(6).
 					Justify(ui.Center).AlignItems(ui.Center).Radius(12).Border(.75, border).
 					Role(ui.RoleToggleButton).Checked(active).Label(label).
 					Cursor(ui.CursorPointer).Disabled(disabled)
@@ -83,7 +83,7 @@ func settingsTypographyRow(c *ui.Context, title, description string, controls fu
 	title = officialTextFrom(c, settingsThemeLocale, title)
 	description = officialTextFrom(c, settingsThemeLocale, description)
 	ui.Row(c).FillWidth().Padding(16, 0).Gap(8).AlignItems(ui.Center).BorderWidth(0, 0, .5, 0).BorderColor(c.Theme().Border).Children(func() {
-		ui.Column(c).Grow(1).MinWidth(0).Padding(0, 48, 0, 0).Gap(4).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Padding(0, 12, 0, 0).Gap(4).Children(func() {
 			appText(c, title).FontSize(14).FixedLineHeight(22).FillWidth()
 			small(c, description).FontSize(12).FixedLineHeight(18).FillWidth()
 		})

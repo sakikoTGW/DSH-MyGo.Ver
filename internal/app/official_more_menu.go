@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -37,35 +39,10 @@ func (a *desktop) ensureContextMenus() {
 		{ID: "download-log", Label: officialTextForLocale("下载 Session 日志"), IconKey: "download", Disabled: !exportAvailable,
 			Run: func(contextmenus.Session) { a.runSessionMenuAction("download-log") }},
 	}})
-	// The open-in-app submenu is capability data: the bridge lists the detected
-	// applications (host route pair or the local detector), and the folder entry
-	// stays as the always-available fallback.
+	// Only register the permanent fallback. The submenu reads the file
+	// header's live catalog on demand, without rebuilding this registry.
 	submenu := []contextmenus.Item{{ID: "reveal-folder", Label: officialTextForLocale("在文件夹中显示"),
 		Run: func(contextmenus.Session) { a.runSessionMenuAction("reveal-folder") }}}
-	// The local open-in-app detector runs registry commands. It must never hold
-	// the frame on a child that cannot answer: bound the capability read and keep
-	// the always-available folder entry when it times out.
-	listCtx, cancelList := context.WithTimeout(a.appContext(), 2*time.Second)
-	apps, listErr := a.bridge.OpenIn.List(listCtx)
-	cancelList()
-	if listErr == nil {
-		for _, app := range apps {
-			app := app
-			icon := a.openAppIcons[app.ID]
-			if icon == nil {
-				a.loadOpenAppIcon(app.ID)
-			}
-			submenu = append(submenu, contextmenus.Item{
-				ID:    "open:" + app.ID,
-				Label: app.Label,
-				Icon:  icon,
-				Run: func(contextmenus.Session) {
-					source := fileActionSource{Path: a.project.Path, DirectoryTarget: true, SessionID: a.sessionID, ProjectPath: a.project.Path}
-					a.fileLaunchDirectory(source, app, a.fileHeaderDirectoryApplications(), officialTextForLocale("打开失败，请重试"), true)
-				},
-			})
-		}
-	}
 	_, _ = registry.Register(contextmenus.Menu{Scope: contextmenus.ScopeSession, Items: []contextmenus.Item{
 		{ID: "open-in-app", Label: officialTextForLocale("在应用中打开"), IconKey: "right-up-outline-regular", Submenu: submenu},
 		{ID: "feedback", Label: officialTextForLocale("反馈"), IconKey: "paper-plane", SeparatorBefore: true,
@@ -80,13 +57,13 @@ func officialTextForLocale(zh string) string { return zh }
 // conversationMoreActions renders the session header's trailing more button and
 // the popover built from the registry.
 func (a *desktop) conversationMoreActions(c *ui.Context) {
-	a.ensureContextMenus()
 	button := iconButton(c, "ellipsis-outline-medium", "更多操作")
 	if button.Clicked() {
 		a.moreMenuOpen = !a.moreMenuOpen
 		a.moreSubmenu = ""
 	}
 	ui.PopoverBase(c, button, &a.moreMenuOpen, func(panel ui.Element) {
+		a.ensureContextMenus()
 		panel.Column().Width(220).Padding(6).Gap(2).Radius(12).
 			Background(a.adaptiveSurface(c, "#28282b")).Border(.5, c.Theme().Border).Children(func() {
 			items := a.contextMenus.Items(contextmenus.ScopeSession)
@@ -98,6 +75,9 @@ func (a *desktop) conversationMoreActions(c *ui.Context) {
 				for _, item := range items {
 					if item.ID == a.moreSubmenu {
 						visible = item.Submenu
+						if item.ID == "open-in-app" {
+							visible = a.sessionDirectoryItems(c, visible)
+						}
 						break
 					}
 				}
@@ -131,7 +111,11 @@ func (a *desktop) conversationMoreActions(c *ui.Context) {
 				if row.Clicked() {
 					switch {
 					case len(item.Submenu) > 0:
+						if item.ID == "open-in-app" {
+							a.retryDirectoryDiscovery()
+						}
 						a.moreSubmenu = item.ID
+						c.Invalidate()
 					case item.Run != nil:
 						a.moreMenuOpen = false
 						item.Run(nil)
@@ -142,34 +126,69 @@ func (a *desktop) conversationMoreActions(c *ui.Context) {
 	})
 }
 
-// loadOpenAppIcon fetches one application icon in the background. A successful
-// load invalidates the menu registry so the next frame carries the image.
+// A fresh gesture retries failures. Rendering a pending or failed answer never
+// issues another request, even when icons complete on different frames.
+func (a *desktop) retryDirectoryDiscovery() {
+	if state := a.fileActions.directories; state != nil && state.ready && state.apps == nil {
+		state.ready = false
+	}
+	for id, icon := range a.openAppIcons {
+		if icon == nil {
+			delete(a.openAppIcons, id)
+		}
+	}
+}
+
+func (a *desktop) sessionDirectoryItems(c *ui.Context, fallback []contextmenus.Item) []contextmenus.Item {
+	state := a.fileHeaderDirectoryApplications()
+	if state.pending {
+		return append(fallback, contextmenus.Item{ID: "loading-apps", Label: localizedText(c, "正在查找应用…", "Finding applications…"), Disabled: true})
+	}
+	for _, app := range state.apps {
+		a.loadOpenAppIcon(app.ID)
+		fallback = append(fallback, contextmenus.Item{
+			ID: "open:" + app.ID, Label: app.Label, Icon: a.openAppIcons[app.ID], IconKey: "right-up-outline-regular",
+			Disabled: state.busy,
+			Run: func(contextmenus.Session) {
+				source := fileActionSource{Path: a.project.Path, DirectoryTarget: true, SessionID: a.sessionID, ProjectPath: a.project.Path}
+				a.fileLaunchDirectory(source, app, state, officialTextForLocale("打开失败，请重试"), true)
+			},
+		})
+	}
+	return fallback
+}
+
 func (a *desktop) loadOpenAppIcon(id string) {
-	if id == "" || a.bridge == nil || a.openAppIcons[id] != nil || a.openAppIconLoading[id] {
+	if _, cached := a.openAppIcons[id]; cached || id == "" || a.openAppIconLoading[id] || a.bridge == nil || a.bridge.OpenIn == nil {
+		return
+	}
+	opener, win, parent := a.bridge.OpenIn, a.window, a.appContext()
+	if win == nil || win.IsDestroyed() || parent.Err() != nil {
 		return
 	}
 	if a.openAppIconLoading == nil {
 		a.openAppIconLoading = make(map[string]bool)
 	}
 	a.openAppIconLoading[id] = true
-	bridge := a.bridge.OpenIn
 	go func() {
-		ctx, cancel := context.WithTimeout(a.appContext(), 5*time.Second)
-		defer cancel()
-		icon, err := bridge.Icon(ctx, id)
-		if a.window == nil {
+		ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+		icon, err := opener.Icon(ctx, id)
+		cancel()
+		if parent.Err() != nil || win.IsDestroyed() {
 			return
 		}
-		a.window.Update(func() {
+		a.updateRuntimeUI(func() {
 			delete(a.openAppIconLoading, id)
-			if err != nil || icon == nil {
+			if parent.Err() != nil || a.window != win || win.IsDestroyed() {
 				return
 			}
 			if a.openAppIcons == nil {
 				a.openAppIcons = make(map[string]ui.ImageSource)
 			}
+			if err != nil {
+				icon = nil
+			}
 			a.openAppIcons[id] = icon
-			a.contextMenus = nil
 		})
 	}()
 }
@@ -255,13 +274,20 @@ func (a *desktop) downloadSessionLog(ctx context.Context) {
 			downloadErr = closeErr
 		}
 		if downloadErr != nil {
-			_ = os.Remove(stagedPath)
+			removeStagedSessionExport(stagedPath, "")
 			a.window.Update(func() { a.notice = "下载 Session 日志失败：" + downloadErr.Error() })
 			return
 		}
+		saved, saveErr := mygo.Dialog.Save(mygo.SaveDialogOptions{DefaultPath: name})
+		if saveErr == nil && saved != "" {
+			saveErr = saveExportAtomically(stagedPath, saved, io.Copy, replaceOfficialShortcutFile)
+		}
+		preservedPath := saved
+		if saveErr != nil {
+			preservedPath = ""
+		}
+		removeStagedSessionExport(stagedPath, preservedPath)
 		a.window.Update(func() {
-			saved, saveErr := mygo.Dialog.SaveCopy(stagedPath, name)
-			_ = os.Remove(stagedPath)
 			switch {
 			case saveErr != nil:
 				a.notice = "保存 Session 日志失败：" + saveErr.Error()
@@ -272,6 +298,69 @@ func (a *desktop) downloadSessionLog(ctx context.Context) {
 			}
 		})
 	}()
+}
+
+// saveExportAtomically copies an already-complete export beside its
+// destination, then replaces the chosen path only after the copy is flushed and
+// closed. A failed copy or replacement leaves the user's previous file intact.
+func saveExportAtomically(source, destination string, copyContents func(io.Writer, io.Reader) (int64, error), replace func(string, string) error) error {
+	sourceInfo, err := os.Stat(source)
+	if err != nil {
+		return fmt.Errorf("检查导出源文件：%w", err)
+	}
+	if destinationInfo, statErr := os.Stat(destination); statErr == nil && os.SameFile(sourceInfo, destinationInfo) {
+		return nil
+	}
+	sourceFile, err := os.Open(source)
+	if err != nil {
+		return fmt.Errorf("打开导出源文件：%w", err)
+	}
+	defer sourceFile.Close()
+
+	temporary, err := os.CreateTemp(filepath.Dir(destination), ".dsh-export-*.tmp")
+	if err != nil {
+		return fmt.Errorf("创建目标临时文件：%w", err)
+	}
+	temporaryPath := temporary.Name()
+	defer os.Remove(temporaryPath)
+
+	if err := preserveExportDestinationDACL(temporaryPath, destination); err != nil {
+		_ = temporary.Close()
+		return fmt.Errorf("保留目标文件访问权限：%w", err)
+	}
+	if _, err := copyContents(temporary, sourceFile); err != nil {
+		_ = temporary.Close()
+		return fmt.Errorf("写入目标临时文件：%w", err)
+	}
+	if err := temporary.Sync(); err != nil {
+		_ = temporary.Close()
+		return fmt.Errorf("刷新目标临时文件：%w", err)
+	}
+	if err := temporary.Close(); err != nil {
+		return fmt.Errorf("关闭目标临时文件：%w", err)
+	}
+	if err := replace(temporaryPath, destination); err != nil {
+		return fmt.Errorf("替换目标文件：%w", err)
+	}
+	return nil
+}
+
+// removeStagedSessionExport removes the private download after the save dialog
+// unless the user chose that exact filesystem object as the destination. The
+// app-level copy permits a same-file destination, so deleting it would erase
+// the successful save.
+func removeStagedSessionExport(stagedPath, savedPath string) {
+	if stagedPath == "" {
+		return
+	}
+	if savedPath != "" {
+		staged, stagedErr := os.Stat(stagedPath)
+		saved, savedErr := os.Stat(savedPath)
+		if stagedErr == nil && savedErr == nil && os.SameFile(staged, saved) {
+			return
+		}
+	}
+	_ = os.Remove(stagedPath)
 }
 
 // saveExportFile writes one export next to the state directory, keeping the

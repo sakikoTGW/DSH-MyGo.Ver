@@ -102,38 +102,7 @@ LangString InstallFailed ${LANG_GERMAN} "Installation fehlgeschlagen. Schritt: $
 LangString InstallFailed ${LANG_RUSSIAN} "Установка не завершена. Этап: $InstallStep. Путь: $INSTDIR. Существующие файлы сохранены."
 LangString InstallFailed ${LANG_PORTUGUESE} "Instalação incompleta. Etapa: $InstallStep. Destino: $INSTDIR. Os arquivos existentes foram mantidos."
 
-; A replaced payload directory may be a user junction. Do not follow it while
-; deleting known names, and do not remove the junction itself as an empty dir.
-!macro IsOwnedDirectorySafe Prefix
-Function ${Prefix}IsOwnedDirectorySafe
- Exch $0
- Push $1
- Push $2
- owned_directory_parent:
- System::Call 'kernel32::GetFileAttributesW(w r0) i.r1'
- IntCmp $1 -1 owned_directory_next
- IntOp $1 $1 & 0x400
- IntCmp $1 0 owned_directory_next owned_directory_unsafe owned_directory_unsafe
- owned_directory_next:
- ClearErrors
- GetFullPathName $2 "$0\.."
- IfErrors owned_directory_unsafe
- StrCmp $0 $2 owned_directory_safe
- StrCpy $0 $2
- Goto owned_directory_parent
- owned_directory_safe:
- StrCpy $0 1
- Goto owned_directory_result
- owned_directory_unsafe:
- StrCpy $0 0
- owned_directory_result:
- Pop $2
- Pop $1
- Exch $0
-FunctionEnd
-!macroend
-!insertmacro IsOwnedDirectorySafe ""
-!insertmacro IsOwnedDirectorySafe "un."
+!include "installer-directory.nsh"
 
 ; Return 1 only after reading the actual .lnk target, never from its filename.
 ; Do not Resolve: shell link tracking must not retarget another installation.
@@ -290,98 +259,7 @@ Function ApplyDesktopShortcutChoice
  CreateShortcut "$DESKTOP\DSH-MyGo.lnk" "$INSTDIR\DSH-MyGo.exe"
 FunctionEnd
 
-; Reject roots, protected directories and their ancestors before touching files
-; or HKCU. Descendant app directories under LocalAppData/Programs remain valid.
-!macro ValidateInstallDirectory Prefix
-Function ${Prefix}ValidateInstallDirectory
- StrCpy $0 $INSTDIR
- ; Only fully qualified local drive paths are supported (no UNC/device aliases).
- StrCpy $1 $0 1 1
- StrCmp $1 ":" 0 invalid_directory
- StrCpy $1 $0 1 2
- StrCmp $1 "\" 0 invalid_directory
- ClearErrors
- GetFullPathName $0 "$0"
- IfErrors invalid_directory
- trim_directory:
- StrLen $1 $0
- IntCmp $1 3 invalid_directory invalid_directory
- StrCpy $1 $0 1 -1
- StrCmp $1 "\" 0 directory_trimmed
- StrCpy $0 $0 -1
- Goto trim_directory
- directory_trimmed:
- ; Reject Win32 trailing-dot/space aliases before comparing protected paths.
- StrCpy $4 3
- StrCpy $5 ""
- directory_component_loop:
- StrCpy $1 $0 1 $4
- StrCmp $1 "" directory_component_end
- StrCmp $1 "\" 0 directory_component_next
- StrCmp $5 "." invalid_directory
- StrCmp $5 " " invalid_directory
- directory_component_next:
- StrCpy $5 $1
- IntOp $4 $4 + 1
- Goto directory_component_loop
- directory_component_end:
- StrCmp $5 "." invalid_directory
- StrCmp $5 " " invalid_directory
- Push $0
- Call ${Prefix}IsOwnedDirectorySafe
- Pop $1
- StrCmp $1 "1" 0 invalid_directory
- ; All of Windows is protected, including System32 and other descendants.
- GetFullPathName $1 "$WINDIR"
- StrCpy $1 "$1\"
- StrLen $2 $1
- StrCpy $3 "$0\" $2
- StrCmp $3 $1 invalid_directory
- ; Compare separator-terminated paths, so C:\App does not match C:\Apple.
- StrCpy $2 "$0\"
- StrLen $3 $2
- ReadEnvStr $1 "ProgramW6432"
- Push $1
- ReadEnvStr $1 "ProgramFiles(x86)"
- Push $1
- ReadEnvStr $1 "ProgramData"
- Push $1
- Push "$WINDIR"
- Push "$PROGRAMFILES"
- Push "$COMMONFILES"
- Push "$PROFILE"
- Push "$LOCALAPPDATA"
- Push "$LOCALAPPDATA\Programs"
- Push "$APPDATA"
- Push "$DESKTOP"
- Push "$DOCUMENTS"
- Push "$SMPROGRAMS"
- Push "$TEMP"
- StrCpy $4 14
- protected_directory_loop:
- Pop $1
- StrCmp $1 "" next_protected_directory
- GetFullPathName $1 "$1"
- StrCpy $1 "$1\"
- StrCpy $5 $1 $3
- StrCmp $5 $2 invalid_directory
- next_protected_directory:
- IntOp $4 $4 - 1
- IntCmp $4 0 directory_valid protected_directory_loop protected_directory_loop
- directory_valid:
- StrCpy $INSTDIR $0
- Return
- invalid_directory:
- DetailPrint "Unsafe installation directory. Stage: $InstallStep. Target: $INSTDIR"
- IfSilent directory_abort
- MessageBox MB_OK|MB_ICONSTOP "Unsafe installation directory. Stage: $InstallStep. Target: $INSTDIR"
- directory_abort:
- SetErrorLevel 3
- Quit
-FunctionEnd
-!macroend
-!insertmacro ValidateInstallDirectory ""
-!insertmacro ValidateInstallDirectory "un."
+
 
 !macro EnsureApplicationClosed Prefix
 Function ${Prefix}EnsureApplicationClosed

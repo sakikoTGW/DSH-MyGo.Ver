@@ -3,12 +3,14 @@ package app
 import (
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf16"
+
+	"dsh-mygo/internal/features/conversation/attachmentdrop"
+	"dsh-mygo/internal/features/genui"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -21,9 +23,16 @@ import (
 // content; an ordinary reply or user message ends the process group. The
 // trajectory view keeps each node independently inspectable.
 type flowRow struct {
-	key      string
-	messages []transcriptMessage
-	process  bool
+	key          string
+	messages     []transcriptMessage
+	process      bool
+	turnHeader   bool
+	open         bool
+	turnBody     bool
+	contextGroup bool
+	stepGroup    bool
+	stepClosed   bool
+	stepFlat     bool
 	// response marks an Assistant answer row (ChatView.module.css:89-98 keeps
 	// its `data-chat-group-part="response"` gap at 12px; every other flow row
 	// takes the 4px default, and the Turn header keeps 16px).
@@ -32,13 +41,15 @@ type flowRow struct {
 
 func chatFlow(messages []transcriptMessage, trajectory bool) []flowRow {
 	var rows []flowRow
-	for _, m := range messages {
-		process := !trajectory && (m.Kind == "reasoning" || m.Kind == "tool" || m.Role == "tool")
-		if process && len(rows) > 0 && rows[len(rows)-1].process {
-			rows[len(rows)-1].messages = append(rows[len(rows)-1].messages, m)
-		} else {
-			rows = append(rows, flowRow{key: m.ID, messages: []transcriptMessage{m}, process: process, response: !process && m.Role == "assistant"})
+	stackRows := assistantStackContent(messages)
+	if trajectory {
+		stackRows = make([]assistantStackRow, len(messages))
+		for i, message := range messages {
+			stackRows[i] = assistantStackRow{key: message.ID, message: message}
 		}
+	}
+	for _, stackRow := range stackRows {
+		rows = appendChatRow(rows, stackRow, !trajectory && isProcessMessage(stackRow.message), false)
 	}
 	return rows
 }
@@ -60,55 +71,108 @@ func (a *desktop) timelineView(c *ui.Context) {
 		a.reviewTabView(c)
 		return
 	}
-	if a.activeTab == "trajectory" && !a.settings.developerTools {
+	if a.activeTab == "trajectory" && !a.codeViewEnabled() {
 		// A persisted or already-open trajectory view must fall back when the
-		// developer-only setting is disabled outside the settings toggle frame.
-		a.activeTab = ""
+		// code view is disabled outside the settings toggle frame.
+		a.activeTab, a.trajectoryFocus = "", ""
 	}
-	if a.activeTab == "trajectory" && a.settings.developerTools {
+	if a.activeTab == "trajectory" && a.codeViewEnabled() {
 		a.trajectoryView(c)
 		return
 	}
-	trajectory := a.activeTab == "trajectory"
-	rows := chatFlow(a.transcript.rows, trajectory || a.chatTranscriptMode() == "verbose")
-	if len(rows) == 0 {
+	if a.shelf != nil && a.shelf.jump != nil {
+		a.shelfHistoryFrame(c)
+	} else {
+		a.loadOlderHistoryAtTop()
+	}
+	rows := a.chatRows()
+	steers := a.pendingSteering()
+	marks := a.transcript.chat.marks
+	a.updateChatTailNotice()
+	if len(rows)+len(steers) == 0 {
 		ui.Column(c).Grow(1).FillWidth().MinHeight(0).Center().Gap(12).Children(func() {
+			if a.hasOlderHistory() {
+				a.earlierHistoryButton(c)
+				return
+			}
 			appText(c, officialText(c, "从这个项目开始")).FontSize(26).Bold()
 			small(c, officialText(c, "描述任务、提出问题，或继续上次的工作。"))
 		})
 		return
 	}
-	a.timeline.Key = func(i int) any { return rows[i].key }
+	a.timeline.Key = func(i int) any {
+		if i >= len(rows) {
+			return "steer:" + steers[i-len(rows)].ID
+		}
+		return rows[i].key
+	}
 	a.timeline.FollowEnd = true
+	a.chatLaidOut = true
 	if gaps := chatNodeSeatGap(); len(gaps) > 0 {
 		a.chatNodeSeatDiagnostics(c, gaps)
 	}
 	area := ui.Column(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch)
+	if a.sessionPanel.overlay {
+		area.Margin(0, a.sessionPanelLayout(c).inset, 0, 0)
+	}
 	area.Children(func() {
-		ui.List(c, &a.timeline, len(rows), func(i int) {
-			row := rows[i]
-			ui.Column(c).FillWidth().MaxWidth(a.conversationWidth(c)).AlignSelf(ui.Center).Gap(6).
-				Margin(conversationRowGap(rows, i), 0, 0, 0).Children(func() {
-				if row.process {
-					_, explicit := a.expanded["process:"+row.key]
-					if !explicit && a.chatTranscriptMode() == "detailed" && a.chatDetailOpen("process:"+row.key, row.messages) {
-						for _, message := range row.messages {
-							a.messageView(c, message, false)
-						}
-					} else {
-						a.processView(c, row)
-					}
-					return
+		// Keep a stable gutter at the narrow end, even while following the
+		// tail. Toggling the button must not rewrap the visible messages.
+		rightPad := float32(32)
+		if w := area.Bounds().W; w > 0 {
+			clearance := chatBottomInset(w) + chatBottomSize + 16
+			if w-a.conversationWidth(c) < 2*clearance {
+				rightPad = clearance
+			}
+		}
+		ui.List(c, &a.timeline, len(rows)+len(steers), func(i int) {
+			if i >= len(rows) {
+				item := steers[i-len(rows)]
+				m := transcriptMessage{ID: "steer:" + item.ID, Role: "user", Kind: "steering", Text: item.Text, Attachments: item.Attachments}
+				if len(m.Attachments) == 0 {
+					m.Text = item.preview(c)
 				}
-				for _, m := range row.messages {
-					a.messageView(c, m, trajectory)
+				m.Label = localizedText(c, "等待下一步处理", "Waiting for the next step")
+				if item.Pending {
+					m.Label = localizedText(c, "发送中…", "Sending…")
+				}
+				ui.Column(c).FillWidth().MaxWidth(a.conversationWidth(c)).AlignSelf(ui.Center).Margin(12, 0, 0, 0).
+					Children(func() { a.userNodeView(c, m) })
+				return
+			}
+			row := rows[i]
+			box := ui.Column(c).FillWidth().MaxWidth(a.conversationWidth(c)).AlignSelf(ui.Center).Gap(6).
+				Margin(conversationRowGap(rows, i), 0, 0, 0)
+			a.markShelfOrigin(c, box, row)
+			box.Children(func() {
+				if i == 0 && a.hasOlderHistory() {
+					a.earlierHistoryButton(c)
+				}
+				switch {
+				case row.stepGroup:
+					a.chatStepGroupView(c, row)
+				case row.turnHeader:
+					a.renderChatNode(c, chatNode{Kind: ChatNodeTurnProcess, Row: row, Open: row.open})
+				case row.stepFlat:
+					for _, m := range row.messages {
+						a.messageView(c, m, false)
+					}
+				case row.turnBody:
+					a.chatStepGroupView(c, row)
+				case row.process:
+					a.processView(c, row)
+				default:
+					for _, m := range row.messages {
+						a.messageView(c, m, false)
+					}
 				}
 			})
-		}).Grow(1).MinHeight(0).Padding(16, 32, 16, 32).Label(officialText(c, "会话内容"))
+		}).Grow(1).MinHeight(0).Padding(16, rightPad, 16, 32).Label(officialText(c, "会话内容"))
 		// The turn rail rides the transcript's trailing edge rather than the
 		// start edge the newer upstream CSS uses: the requested reference puts
 		// the ticks beside the scrollbar, out of the reading column's way.
-		a.turnNavigator(c, rows)
+		a.turnNavigator(c, rows, marks, area.Bounds())
+		a.returnToBottom(c, area.Bounds())
 	})
 }
 
@@ -137,6 +201,20 @@ func conversationRowGap(rows []flowRow, index int) float32 {
 // stays in this file; the seat owns which renderer draws a row kind, so a plugin
 // contribution can replace a built-in kind without a branch here.
 func (a *desktop) messageView(c *ui.Context, m transcriptMessage, trajectory bool) {
+	// Official ToolCallTree draws a call and its subcalls as one tree: a child is
+	// rendered under its parent, never again at the flow's top level
+	// (ToolCallTree.tsx:62-103). The trajectory keeps the flat list.
+	if m.Tool != nil && !trajectory {
+		if m.Tool.ParentCallID != "" {
+			return
+		}
+		if a.transcript.toolParents[m.Tool.CallID] > 0 {
+			if root := a.toolTreeRootFor(m); root != nil {
+				a.toolTreeView(c, root, 0)
+				return
+			}
+		}
+	}
 	node := a.nodeForMessage(m, trajectory, false)
 	if !a.renderChatNode(c, node) {
 		a.unknownNodeView(c, "")
@@ -150,25 +228,29 @@ func (a *desktop) userNodeView(c *ui.Context, m transcriptMessage) {
 	// attachments, bubble width min(chatWidth * .702, 82%)
 	// (MessageItem.module.css:3-21, UserMessageBubble.module.css:1-11).
 	row := ui.Column(c).FillWidth().AlignItems(ui.End).Gap(6)
-	hovered := row.Hovered()
-	latest := a.isLastUserMessage(m)
 	row.Children(func() {
 		// The stack takes the row width so a short bubble still measures its own
 		// text instead of collapsing to one glyph per line.
 		ui.Column(c).FillWidth().AlignItems(ui.End).Gap(8).Children(func() {
+			// UserContent.tsx:22-52 orders the stack attachments, then the
+			// bubble: a sent image sits above the text it came with.
+			a.attachmentsView(c, m.Attachments, ui.End)
 			if m.Text != "" {
 				ui.Box(c).MaxWidth(a.conversationWidth(c)*.702).MaxWidthPercent(82).Padding(10, 16).Radius(20).Background(userBubbleBackground(c)).Children(func() {
-					a.secretTextView(c, m)
+					a.userTextView(c, m)
 				})
 			}
-			for _, att := range m.Attachments {
-				a.attachmentView(c, att)
-			}
+			// UserContent.tsx:53-57 names the references under the bubble.
+			a.referenceSummaryView(c, m)
 		})
-		// Every durable user row keeps its actions row; earlier rows reveal it
-		// on hover only (MessageIconActions.module.css:39-61).
+		if m.Kind == "steering" {
+			small(c, m.Label).FontSize(12).FixedLineHeight(28).TextColor(c.Theme().TextMuted)
+			return
+		}
+		// Opacity preserves the 28px row and its Tab stop while earlier
+		// messages await hover or focus within (MessageIconActions.module.css:39-61).
 		actions := a.userActionsRow(c, m)
-		if !latest && !hovered {
+		if !a.isLastUserMessage(m) && !row.Hovered() && !row.FocusWithin() {
 			actions.Opacity(0)
 		}
 	})
@@ -184,25 +266,28 @@ func (a *desktop) assistantNodeView(c *ui.Context, m transcriptMessage, trajecto
 	// 12px; the Turn tail's own 4px action offset then adds up to the official
 	// 16px between the reply body and its icon row.
 	body := ui.Column(c).FillWidth().Gap(12)
-	hovered := body.Hovered()
+	reveal := body.Hovered() || body.FocusWithin()
 	body.Children(func() {
 		if m.Text != "" {
+			cached := ui.Local(body, "image-stack-markdown", func() assistantStackMarkdownCache { return assistantStackMarkdownCache{} })
+			if cached.input != m.Text {
+				cached.input, cached.output = m.Text, assistantStackMarkdown(m.Text)
+			}
+			source := cached.output
 			if m.Live {
-				markdown.Stream(c, m.Text, a.markdownStyle())
+				a.renderAssistantMarkdown(c, m, source, true)
 			} else {
-				ui.Column(c).FillWidth().Children(func() { markdown.View(c, m.Text, a.markdownStyle()) })
+				ui.Column(c).FillWidth().Children(func() { a.renderAssistantMarkdown(c, m, source, false) })
 			}
 		}
-		for _, att := range m.Attachments {
-			a.attachmentView(c, att)
-		}
+		a.attachmentsView(c, m.Attachments, ui.Start)
 		// A Turn's footer is its own chat node after the closing reply and only
 		// once the Turn ended (conversation-nodes/turn-tail.ts:63-101). The
-		// latest Turn keeps it visible; earlier Turns reveal it on hover
-		// (TurnTailNodeView.tsx:36-42, :61).
+		// latest Turn keeps its actions visible. Earlier Turns reserve the
+		// same space and reveal on hover or focus within (TurnTailNodeView.tsx:61).
 		if turn, ok := a.turnTailTurn(m); ok {
 			a.renderChatNode(c, chatNode{Kind: ChatNodeTurnTail, Message: m, Turn: turn,
-				Open: a.isLatestTurn(turn) || hovered})
+				Open: a.isLatestTurn(turn) || reveal})
 		}
 	})
 }
@@ -223,6 +308,10 @@ func (a *desktop) userActionsRow(c *ui.Context, m transcriptMessage) ui.Element 
 // row with a 10px error state dot, the 13px/20px copy, and an optional code.
 // Title and message share the line; the title is the error tone and 600 weight.
 func (a *desktop) turnErrorView(c *ui.Context, m transcriptMessage) {
+	if m.Label == "已停止" && m.Text == m.Label {
+		appText(c, officialStreamText(c, "已停止", "Stopped")).FontSize(13).FixedLineHeight(24).TextColor(c.Theme().TextMuted)
+		return
+	}
 	ui.Row(c).FillWidth().Padding(2, 0).Gap(8).AlignItems(ui.Start).Children(func() {
 		ui.Box(c).Size(10, 10).Shrink(0).Radius(5).Margin(5, 0, 0, 0).Background(c.Theme().Danger)
 		ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Start).Children(func() {
@@ -237,16 +326,35 @@ func (a *desktop) turnErrorView(c *ui.Context, m transcriptMessage) {
 				appText(c, title).FontSize(13).FixedLineHeight(20).FontWeight(600).
 					TextColor(c.Theme().Danger).Margin(0, 6, 0, 0).Shrink(0)
 			}
-			appText(c, failureMessageText(m.Text)).FontSize(13).FixedLineHeight(20).
+			appText(c, failureMessageText(c, m)).FontSize(13).FixedLineHeight(20).
 				TextColor(labelSecondary).Grow(1).MinWidth(0).Selectable()
+			// MessageItem.tsx:132-146 carries the runtime error code beside the
+			// message, in the code family at the caption size.
+			if m.ErrorCode != "" && m.ErrorCode != "INTERRUPTED" {
+				appText(c, m.ErrorCode).Font(a.chatFonts().codeFamily).FontSize(11).
+					FixedLineHeight(20).TextColor(c.Theme().TextMuted).Shrink(0).Margin(8, 0, 0, 0)
+			}
 		})
 	})
 }
 
-// failureMessageText maps the bridge's failure text to the official failure
-// dictionary where the codes are known (MessageItem.tsx:52-62). The bridge does
-// not forward the code, so only the messages it already localizes pass through.
-func failureMessageText(text string) string { return text }
+// Keep diagnostics on the transcript, but use ui-chat's failure dictionary
+// for the user-facing message (MessageItem.tsx, failureMessage).
+func failureMessageText(c *ui.Context, m transcriptMessage) string {
+	switch m.ErrorCode {
+	case "QUOTA", "ACCOUNT_QUOTA":
+		return quotaMessage(c)
+	case "AUTH":
+		return officialTextFrom(c, "dsh-client-ui-chat", "API 密钥无效")
+	case "ACCOUNT_SIGNED_OUT":
+		return officialTextFrom(c, "dsh-client-ui-chat", "任务已因退出 DeepSeek 登录而停止。")
+	case "ACCOUNT_SIGN_IN_REQUIRED":
+		return officialTextFrom(c, "dsh-client-ui-chat", "请先登录 DeepSeek，并确认请求地址支持账号认证。")
+	case "INTERRUPTED":
+		return officialTextFrom(c, "dsh-client-ui-chat", "DSH 进程在本轮完成前退出（例如被强制结束、崩溃或关闭超时），重新启动后本轮已中止。未完成的工具调用结果未知。")
+	}
+	return m.Text
+}
 
 // messageActions draws the official IconActions row under a message: 28px tall,
 // 8px gap, one 28x28 button with 8px corners (MessageIconActions.module.css:5-94).
@@ -275,8 +383,12 @@ func (a *desktop) copyMessageAction(c *ui.Context, m transcriptMessage, glyphSiz
 	label := officialText(c, "复制")
 	button := ui.ButtonBase(c).Size(28, 28).Center().Shrink(0).Radius(8).
 		Label(label).Tooltip(label).Cursor(ui.CursorPointer).TextColor(labelCaption)
-	flash := ui.Local(button, "copy-flash", func() copyFlash { return copyFlash{} })
+	flash := ui.Local(button, "copy-flash:"+a.sessionID+":"+m.ID, func() copyFlash { return copyFlash{} })
 	copied := flash != nil && time.Now().Before(flash.until)
+	if copied {
+		label = officialText(c, "已复制")
+		button.Label(label).Tooltip(label)
+	}
 	if button.Hovered() {
 		button.Background(c.Theme().SurfaceHover).TextColor(labelSecondary)
 	}
@@ -288,13 +400,18 @@ func (a *desktop) copyMessageAction(c *ui.Context, m transcriptMessage, glyphSiz
 		}
 	})
 	if button.Clicked() {
-		c.WriteClipboardThen(m.Text, func(err error) {
+		text := m.Text
+		if m.replyCopy != "" {
+			text = m.replyCopy
+		}
+		c.WriteClipboardThen(text, func(err error) {
 			if err == nil && flash != nil {
 				flash.until = time.Now().Add(copyFeedbackDuration)
 			}
 		})
 		a.repaintAfter(copyFeedbackDuration)
 	}
+	a.shelfMessageAction(c, button, m)
 }
 
 // repaintAfter rebuilds the window when transient feedback ends.
@@ -339,24 +456,36 @@ func (a *desktop) setExpanded(key string, open bool) {
 	a.expanded[key] = open
 }
 
+// Apply the changed row height in the click frame. Holding the list one
+// frame earlier would let follow-end move the header out from under the mouse.
+func (a *desktop) toggleChatDetail(key string, open bool) bool {
+	if !open {
+		a.timeline.HoldPlace()
+	}
+	a.setExpanded(key, !open)
+	return !open
+}
+
 func (a *desktop) processView(c *ui.Context, row flowRow) {
 	// A running Turn has no process control (TurnProcessNodeView.tsx:18
 	// returns null until the Turn closes): its closed step rows stay in the
 	// flow, each its own initially collapsed disclosure. Only the settled Turn
 	// folds them behind the control.
-	if processRowRunning(row) {
+	key := "process:" + row.key
+	open := a.chatDetailOpen(key, row.messages)
+	_, explicit := a.expanded[key]
+	turn, _ := a.processTurn(row.messages)
+	showSteps := open && !explicit && !a.sessionMeta.turnStopped[turn] && !a.sessionMeta.turnFailed[turn]
+	if showSteps || a.processRowRunning(row) {
 		for _, message := range row.messages {
 			a.messageView(c, message, false)
 		}
 		return
 	}
-	// The Turn's process control always renders, even when the Turn produced a
-	// single process row (TurnProcessNodeView.tsx:1-50); its children appear
-	// only once the control is open.
-	key := "process:" + row.key
-	open := a.chatDetailOpen(key, row.messages)
+	// A closed process keeps its header even if the detailed view defaults
+	// to expanded, so a failed or stopped turn never loses its outcome.
 	a.renderChatNode(c, chatNode{Kind: ChatNodeTurnProcess, Row: row, Open: open})
-	if !open {
+	if !a.chatDetailOpen(key, row.messages) {
 		return
 	}
 	ui.Column(c).FillWidth().Gap(4).Padding(4, 0, 8, 0).Children(func() {
@@ -366,13 +495,17 @@ func (a *desktop) processView(c *ui.Context, row flowRow) {
 	})
 }
 
-// processHeader is TurnProcessNodeView: the 33px row over a hairline, a
-// 14px/24px tertiary label, and a 14px chevron 4px after it, pointing up while
-// open (ui-chat/src/client/chat/TurnProcessNodeView.module.css:1-50).
-// processRowRunning reports whether any row under the process fold still
-// belongs to an open Turn: a live reasoning or assistant row, or a tool that
-// has not settled.
-func processRowRunning(row flowRow) bool {
+// A gap between a tool result and the next step still belongs to the open
+// turn. Older completed turns stay collapsed while a later one is running.
+func (a *desktop) processRowRunning(row flowRow) bool {
+	if turn, known := a.processTurn(row.messages); known {
+		if _, ended := a.sessionMeta.turnEnds[turn]; ended {
+			return false
+		}
+		if a.isRunning() && a.isLatestTurn(turn) {
+			return true
+		}
+	}
 	for _, message := range row.messages {
 		if message.Live {
 			return true
@@ -403,7 +536,7 @@ func (a *desktop) processHeader(c *ui.Context, row flowRow, open bool) {
 		}
 	})
 	if button.Clicked() {
-		a.setExpanded(key, !open)
+		a.toggleChatDetail(key, open)
 	}
 }
 
@@ -522,7 +655,7 @@ func (a *desktop) reasoningView(c *ui.Context, m transcriptMessage) {
 			}
 		})
 		if row.Clicked() {
-			a.setExpanded(key, !open)
+			open = a.toggleChatDetail(key, open)
 		}
 		if open {
 			// .thinkBody indents under the title: padding 4px 0 4px 22px.
@@ -562,10 +695,14 @@ func (a *desktop) toolView(c *ui.Context, m transcriptMessage) {
 	case "ask_user_question":
 		verb = "提问"
 		icon = "question-outline-regular"
+	case "office_render", "office_convert", "office_recalculate":
+		verb = "Office"
+		icon = "browse-outline-regular"
 	}
 	askPending := a.pendingQuestionFor(tool.CallID)
 	status := tool.Status
 	isError := status == "error"
+	stopped := status == "stopped"
 	running := status == "running" || status == "preparing"
 	key := "tool:" + m.ID
 	// ToolRow starts collapsed too (ui-tool ToolRow.tsx useDisclosure); the
@@ -585,9 +722,23 @@ func (a *desktop) toolView(c *ui.Context, m transcriptMessage) {
 		disclosureTitle(c, verb, color)
 		disclosureDot(c)
 		if tool.Path != "" {
-			appText(c, a.displayToolPath(tool.Path)).FontSize(disclosureTitleSize).
-				FixedLineHeight(disclosureRowHeight).TextColor(color).SingleLine().
-				Grow(1).MinWidth(0).Underline().Tooltip(tool.Path)
+			// ToolRow.tsx:235-241 turns the collapsed path into a control that
+			// opens the file; here it opens the same preview the file cards use.
+			path := a.resolveToolPath(tool.Path)
+			pathButton := ui.ButtonBase(c).Height(disclosureRowHeight).Grow(1).MinWidth(0).
+				Justify(ui.Start).Padding(0).Label(tool.Path).Tooltip(path).Cursor(ui.CursorPointer)
+			pathColor := color
+			if pathButton.Hovered() {
+				pathColor = c.Theme().Text
+			}
+			pathButton.Children(func() {
+				appText(c, a.displayToolPath(tool.Path)).FontSize(disclosureTitleSize).
+					FixedLineHeight(disclosureRowHeight).TextColor(pathColor).SingleLine().
+					Grow(1).MinWidth(0).Underline()
+			})
+			if pathButton.Clicked() {
+				a.openConversationFile(c, path)
+			}
 		} else {
 			detail := tool.Summary
 			if detail == "" && isTerminalTool(tool.Name) {
@@ -605,12 +756,39 @@ func (a *desktop) toolView(c *ui.Context, m transcriptMessage) {
 				} else {
 					detail = "等待回答"
 				}
+			} else if summary := askedSummary(c, tool); summary != "" {
+				// A settled question set keeps its recorded answers visible.
+				detail = summary
+			}
+			// office-row.tsx:21-51 and todo-row.tsx:30-75: these rows carry their
+			// own summary instead of the flattened call text.
+			if name == "todo_write" {
+				if items := todoToolItems(tool); items != nil {
+					if summary := todoToolPlanSummary(items); summary != "" {
+						detail = summary
+					}
+				}
+			}
+			if strings.HasPrefix(name, "office_") {
+				if summary := officeToolSummary(tool); summary != "" {
+					detail = summary
+				}
+			}
+			// ToolRow.tsx:58-59, :226-229: a failed call's collapsed row shows
+			// the first line of its failure instead of the call's summary, in the
+			// danger tone.
+			detailColor := color
+			if isError {
+				if failure := toolErrorSummary(tool); failure != "" {
+					detail = failure
+				}
+				detailColor = c.Theme().Danger
 			}
 			if detail == "" {
 				detail = tool.Name
 			}
 			appText(c, detail).FontSize(disclosureTitleSize).FixedLineHeight(disclosureRowHeight).
-				TextColor(color).SingleLine().Grow(1).MinWidth(0)
+				TextColor(detailColor).SingleLine().Grow(1).MinWidth(0)
 		}
 		if askPending != nil {
 			answer := ui.ButtonBase(c).Height(22).Padding(0, 8).Shrink(0).Radius(6).
@@ -623,8 +801,7 @@ func (a *desktop) toolView(c *ui.Context, m transcriptMessage) {
 				appText(c, officialText(c, "回答")).FontSize(12).FixedLineHeight(18).TextColor(c.Theme().Text)
 			})
 			if answer.Clicked() {
-				askPending.Hidden = false
-				askPending.Minimized = false
+				a.revealQuestionInteraction(a.sessionID, askPending)
 				c.Invalidate()
 			}
 		}
@@ -643,19 +820,65 @@ func (a *desktop) toolView(c *ui.Context, m transcriptMessage) {
 				appText(c, fmt.Sprintf("−%d", tool.Removed)).FontSize(11).TextColor(removed).Shrink(0).Margin(6, 0, 0, 0)
 			}
 		}
+		// ToolRow.tsx:443-452: a hovering row offers its trajectory.
+		if hovered && !running {
+			inspect := ui.ButtonBase(c).Size(20, 20).Shrink(0).Margin(8, 0, 0, 0).Radius(4).
+				Label("查看轨迹").Tooltip("查看轨迹").Cursor(ui.CursorPointer)
+			if inspect.Hovered() {
+				inspect.Background(c.Theme().SurfaceHover)
+			}
+			inspect.Children(func() { glyph(c, "code-outline-regular", 13).TextColor(c.Theme().TextMuted) })
+			if inspect.Clicked() {
+				a.showTrajectoryOrSettings(m.ID)
+				c.Invalidate()
+			}
+		}
 		if isError {
 			small(c, officialText(c, "失败")).TextColor(c.Theme().Danger).Shrink(0).Margin(8, 0, 0, 0)
+		} else if stopped {
+			// ToolRow.tsx:232-234 keeps an interrupted call in the amber stopped
+			// state instead of the error tone.
+			small(c, officialText(c, "已停止")).TextColor(c.Theme().Warning).Shrink(0).Margin(8, 0, 0, 0)
 		} else if running {
-			small(c, officialText(c, "运行中")).Shrink(0).Margin(8, 0, 0, 0)
+			// ToolRow's running row shimmers; the native row pulses its caption.
+			label := small(c, officialText(c, "运行中"))
+			pulse := label.Keyframes("tool-running-pulse", []ui.Keyframe{
+				{At: 0, Value: 0.4},
+				{At: 600 * time.Millisecond, Value: 1},
+				{At: 1200 * time.Millisecond, Value: 0.4},
+			}, ui.KeyframeOptions{Repeat: ui.RepeatForever, NonMotion: true})
+			label.Opacity(pulse)
 		}
 	})
 	if row.Clicked() {
-		a.setExpanded(key, !open)
+		open = a.toggleChatDetail(key, open)
 	}
 	if !open {
 		return
 	}
 	a.toolDetailsView(c, tool, m.Attachments, running)
+}
+
+// resolveToolPath resolves a recorded tool path against the workspace root, as
+// the official file link resolves against the live Session directory.
+func (a *desktop) resolveToolPath(path string) string {
+	path = filepath.FromSlash(path)
+	if filepath.IsAbs(path) {
+		return path
+	}
+	return filepath.Join(a.project.Path, path)
+}
+
+// toolErrorSummary is ToolRow.tsx:58-59's errorSummary: the first non-empty line
+// of a failed call's output, which the collapsed row shows in place of the call's
+// summary so the failure is readable without expanding.
+func toolErrorSummary(tool *toolRecord) string {
+	for _, line := range strings.Split(tool.Detail, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			return line
+		}
+	}
+	return ""
 }
 func toolLabel(t *toolRecord) string {
 	if t.Path != "" {
@@ -686,8 +909,8 @@ func (a *desktop) taskDock(c *ui.Context) {
 		return
 	}
 	done, running, pending := 0, 0, 0
-	for _, t := range tasks {
-		switch t.Status {
+	for _, task := range tasks {
+		switch task.Status {
 		case "completed":
 			done++
 		case "in_progress":
@@ -696,53 +919,45 @@ func (a *desktop) taskDock(c *ui.Context) {
 			pending++
 		}
 	}
-	summary := fmt.Sprintf("%d 已完成", done)
+	var segments []string
+	if done > 0 {
+		segments = append(segments, fmt.Sprintf("%d %s", done, officialStreamText(c, "已完成", "completed")))
+	}
 	if running > 0 {
-		summary += fmt.Sprintf(" · %d 进行中", running)
+		segments = append(segments, fmt.Sprintf("%d %s", running, officialStreamText(c, "进行中", "in progress")))
 	}
 	if pending > 0 {
-		summary += fmt.Sprintf(" · %d 待处理", pending)
+		segments = append(segments, fmt.Sprintf("%d %s", pending, officialStreamText(c, "待处理", "pending")))
 	}
-	// TodoPanel.module.css: --dsw-specific-menu surface, radius-lg.
-	ui.Column(c).FillWidth().Padding(6, 12).Background(surfaceMenu(c.Theme().Dark)).Radius(12).Children(func() {
-		row := ui.ButtonBase(c).Row().Justify(ui.Start).FillWidth().Height(24).AlignItems(ui.Center).Gap(8).Label(officialText(c, "任务")).Description(summary).Cursor(ui.CursorPointer)
-		row.Children(func() {
-			glyph(c, "checklist-outline-regular", 16).TextColor(c.Theme().TextMuted)
-			appText(c, officialText(c, "任务")).FontSize(13)
-			small(c, fmt.Sprintf("%d 已完成", done)).FontSize(13)
-			if running > 0 {
-				small(c, fmt.Sprintf("· %d 进行中", running)).FontSize(13)
-			}
-			if pending > 0 {
-				small(c, fmt.Sprintf("· %d 待处理", pending)).FontSize(13)
-			}
-			ui.Spacer(c)
+	progress := strings.Join(segments, "\u2002·\u2002")
+
+	// TodoPanel.module.css: Windows menu material, 16px radius, 6px 12px
+	// inset, and the 24px header with the official 13/24 medium title.
+	panel := composerContextSurface(c, ui.Column(c).FillWidth().Padding(6, 12).Gap(8), 16)
+	panel.Children(func() {
+		header := ui.ButtonBase(c).Row().FillWidth().Height(24).AlignItems(ui.Center).Gap(10).
+			Label(officialText(c, "任务")).Description(progress).Expanded(a.tasksExpanded).Cursor(ui.CursorPointer)
+		header.Children(func() {
+			glyph(c, "checklist-outline-regular", 16).TextColor(settingsMenuTertiary(c))
+			appText(c, officialText(c, "任务")).FontSize(13).FontWeight(500).FixedLineHeight(24).Shrink(0)
+			appText(c, progress).FontSize(13).FixedLineHeight(20).TextColor(settingsMenuTertiary(c)).SingleLine().Grow(1).MinWidth(0)
+			arrow := "chevron-up-outline-regular"
 			if a.tasksExpanded {
-				glyph(c, "chevron-down-outline-regular", 14)
-			} else {
-				glyph(c, "chevron-up-outline-regular", 14)
+				arrow = "chevron-down-outline-regular"
 			}
+			glyph(c, arrow, 14).TextColor(settingsMenuTertiary(c)).Shrink(0)
 		})
-		if row.Clicked() {
+		if header.Clicked() {
 			a.tasksExpanded = !a.tasksExpanded
 		}
 		if a.tasksExpanded {
 			ui.Scroll(c).FillWidth().MaxHeight(180).Children(func() {
-				ui.Column(c).FillWidth().Padding(8, 0, 4).Gap(6).Children(func() {
+				ui.Column(c).FillWidth().Gap(8).Children(func() {
 					for _, task := range tasks {
-						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Start).Children(func() {
-							icon := "clock"
-							color := c.Theme().TextMuted
-							if task.Status == "completed" {
-								icon = "check"
-								color = c.Theme().Success
-							}
-							if task.Status == "in_progress" {
-								icon = "refresh"
-								color = c.Theme().Accent
-							}
-							glyph(c, icon, 14).TextColor(color).Margin(3, 0, 0)
-							appText(c, task.Content).FontSize(13).Grow(1).MinWidth(0)
+						ui.Row(c).FillWidth().Height(20).Gap(10).AlignItems(ui.Center).Children(func() {
+							taskDockStatus(c, task.Status)
+							appText(c, task.Content).FontSize(13).FixedLineHeight(20).TextColor(hostDisplayAliases(c.Theme().Dark).LabelSecondary).
+								SingleLine().Grow(1).MinWidth(0)
 						})
 					}
 				})
@@ -750,68 +965,48 @@ func (a *desktop) taskDock(c *ui.Context) {
 		}
 	})
 }
-func (a *desktop) goalDock(c *ui.Context) {
-	goal := a.transcript.goal
-	if goal == nil || goal.Objective == "" {
-		return
-	}
-	title := "目标"
-	switch goal.Phase {
-	case "paused":
-		title = "已暂停的目标"
+
+func taskDockStatus(c *ui.Context, status string) {
+	switch status {
 	case "completed":
-		title = "已完成的目标"
-	case "blocked":
-		title = "受阻的目标"
-	}
-	// Goal rows use the same floating surface as the todo panel.
-	row := ui.ButtonBase(c).Row().Justify(ui.Start).FillWidth().Height(36).Padding(0, 12).AlignItems(ui.Center).Gap(8).Background(surfaceMenu(c.Theme().Dark)).Radius(12).Label(title).Tooltip(goal.Objective).Cursor(ui.CursorPointer)
-	row.Children(func() {
-		glyph(c, "goal-outline-regular", 16).TextColor(c.Theme().TextMuted)
-		appText(c, title).FontSize(13).Shrink(0)
-		small(c, goal.Objective).SingleLine().FontSize(13).Grow(1).MinWidth(0)
-		glyph(c, "chevron-right-outline-regular", 14)
-	})
-	if row.Clicked() {
-		a.previewTitle = title
-		a.previewText = goal.Objective
-		a.previewDiff = nil
-		a.previewOpen = true
+		ui.Box(c).Size(16, 16).Shrink(0).Center().Children(func() {
+			ui.Box(c).Size(6, 6).Radius(3).Background(c.Theme().Success)
+		})
+	case "in_progress":
+		ui.Box(c).Size(16, 16).Shrink(0).Center().Children(func() {
+			if ring := composerStatusRing(c.Theme().Dark); ring != nil {
+				spinner := ui.Image(c, ring).Size(14, 14).Shrink(0).
+					Label(officialStreamText(c, "进行中", "In progress"))
+				if !c.Preferences().ReduceMotion {
+					rotation := spinner.Keyframes("task-status-spinner", []ui.Keyframe{
+						{At: 0, Value: 0},
+						{At: 1500 * time.Millisecond, Value: 360},
+					}, ui.KeyframeOptions{Repeat: ui.RepeatForever})
+					spinner.Rotate(rotation)
+				}
+			}
+		})
+	default:
+		color := ui.Hex("#d4d4d4")
+		if c.Theme().Dark {
+			color = ui.Hex("#545557")
+		}
+		ui.Box(c).Size(16, 16).Shrink(0).Center().Children(func() {
+			ui.Box(c).Size(6, 6).Radius(3).Background(color)
+		})
 	}
 }
 func (a *desktop) markdownStyle() *markdown.Options {
 	if a.markdownOptions == nil {
-		a.markdownOptions = &markdown.Options{LoadImage: markdown.FileImages(a.project.Path), OnLink: func(dest string) {
-			if u, err := url.Parse(dest); err == nil && (u.Scheme == "http" || u.Scheme == "https" || u.Scheme == "mailto") {
-				if err := openExternalURL(dest); err != nil {
-					a.notice = err.Error()
-				}
-				return
+		a.markdownOptions = &markdown.Options{LanguageNamed: genui.HighlightLanguage, LoadImage: markdown.FileImages(a.project.Path), CodeLink: func(code string) (string, bool) {
+			// A code span naming a file becomes a link, as the chat's CodeLink
+			// does (`src/app.go:12`).
+			path, line, ok := codeFilePath(code)
+			if !ok {
+				return "", false
 			}
-			path := dest
-			if u, err := url.Parse(dest); err == nil && u.Scheme == "file" {
-				path = u.Path
-				if u.Opaque != "" {
-					path = u.Opaque
-				}
-				if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
-					if len(u.Host) == 2 && u.Host[1] == ':' {
-						path = u.Host + path
-					} else {
-						path = "//" + u.Host + path
-					}
-				}
-				// file:///C:/... carries a URL slash before the drive letter.
-				if strings.HasPrefix(path, "/") && filepath.IsAbs(path[1:]) {
-					path = path[1:]
-				}
-			}
-			path = filepath.FromSlash(path)
-			if !filepath.IsAbs(path) {
-				path = filepath.Join(a.project.Path, filepath.FromSlash(path))
-			}
-			a.openFilePreview(path)
-		}}
+			return codeFileLink(path, line), true
+		}, LinkIcon: markdownFileIcon, LinkTarget: a.markdownLinkTarget, OnLink: a.openMarkdownLink}
 	}
 	fonts := a.chatFonts()
 	theme := markdownTheme
@@ -842,57 +1037,137 @@ func (a *desktop) markdownStyle() *markdown.Options {
 	a.markdownOptions.CodeBlock = a.markdownCodeBlock
 	return a.markdownOptions
 }
+
+// attachmentView renders one attachment outside a message run: an image frame,
+// or the official 240x64 file card. A message run uses attachmentsView, which
+// groups consecutive images into one gallery.
 func (a *desktop) attachmentView(c *ui.Context, att attachmentRecord) {
-	isImage := strings.HasPrefix(att.MediaType, "image/") && att.Path != ""
-	if isImage {
-		a.requestImage(att.Path)
-		if image := a.images[att.Path]; image != nil {
-			w, h := ui.ImageSize(image)
-			width := min(w, min(float32(400), a.conversationWidth(c)))
-			height := width
-			if w > 0 && h > 0 {
-				height = width * h / w
-			}
-			if height > 280 {
-				width *= 280 / height
-				height = 280
-			}
-			a.attachmentImageView(c, att, image, width, height)
+	if isImageAttachment(att) {
+		a.imageAttachmentView(c, att, false)
+		return
+	}
+	a.fileAttachmentView(c, att)
+}
+
+// attachmentsView retains message order: consecutive images share a deck,
+// a lone image keeps its 240px frame, and a non-image keeps its 240x64 file card.
+// A file separates image runs; images are never collected across body content.
+func (a *desktop) attachmentsView(c *ui.Context, atts []attachmentRecord, align ui.Align) {
+	if len(atts) == 0 {
+		return
+	}
+	images := make([]attachmentRecord, 0, len(atts))
+	flush := func() {
+		if len(images) == 0 {
 			return
 		}
+		a.imageGalleryView(c, images, align)
+		images = images[:0]
 	}
-	label := att.Name
-	if label == "" {
-		label = "附件"
-	}
-	row := ui.ButtonBase(c).Row().Justify(ui.Start).MaxWidth(400).MinHeight(46).Padding(8, 12).Gap(10).AlignItems(ui.Center).Radius(12).Background(railBackground).Border(0.5, c.Theme().Border).Label(label).Cursor(ui.CursorPointer)
-	row.Children(func() {
-		if isImage && a.imageErrors[att.Path] != "" {
-			glyph(c, "refresh-outline-regular", 20).TextColor(c.Theme().TextMuted)
-		} else {
-			fileTypeImage(c, "other", 20).TextColor(c.Theme().TextMuted)
+	for _, att := range atts {
+		if !isImageAttachment(att) {
+			flush()
+			a.fileAttachmentView(c, att)
+			continue
 		}
-		ui.Column(c).Grow(1).MinWidth(0).Children(func() {
-			appText(c, label).SingleLine()
-			detail := att.MediaType
-			if att.Bytes > 0 {
-				detail += fmt.Sprintf(" · %.1f KB", float64(att.Bytes)/1024)
+		images = append(images, att)
+	}
+	flush()
+}
+
+// imageGalleryView keeps the existing single-image frame and gives each run
+// of multiple images a compact deck with an on-demand horizontal strip.
+func (a *desktop) imageGalleryView(c *ui.Context, atts []attachmentRecord, align ui.Align) {
+	if len(atts) > 1 {
+		a.imageStackGalleryView(c, atts, align)
+		return
+	}
+	ui.Row(c).FillWidth().Gap(10).Justify(align).AlignItems(ui.Start).Children(func() {
+		for _, att := range atts {
+			a.imageAttachmentView(c, att, false)
+		}
+	})
+}
+
+// imageAttachmentView is one gallery entry. A lone image keeps MessageImage's
+// 240px long-edge frame; an image among several is a 64px cover-cropped tile
+// (MessageImage.tsx:31-48, :174).
+func (a *desktop) imageAttachmentView(c *ui.Context, att attachmentRecord, tile bool) {
+	a.requestImage(att.Path)
+	if image := a.images[att.Path]; image != nil && a.imageErrors[att.Path] == "" {
+		width, height := float32(64), float32(64)
+		if !tile {
+			width, height = singleImageFit(ui.ImageSize(image))
+		}
+		a.attachmentImageView(c, att, image, width, height, tile)
+		return
+	}
+	width, height := float32(64), float32(64)
+	if !tile {
+		width, height = 240, 120
+	}
+	a.imageAttachmentPlaceholder(c, att, width, height, a.imageErrors[att.Path] != "")
+}
+
+// imageAttachmentPlaceholder keeps a loading or failed entry in the frame the
+// official gallery reserves: a tile never grows past its 64px cell, and a
+// failed thumbnail is the retry control (MessageImage.module.css:46-69,
+// MessageImage.tsx:119-132).
+func (a *desktop) imageAttachmentPlaceholder(c *ui.Context, att attachmentRecord, width, height float32, failed bool) {
+	label := officialStreamText(c, "图片加载中", "Loading image")
+	if failed {
+		label = officialStreamText(c, "图片未能加载，点击重试", "Image could not be loaded. Click to retry")
+	}
+	box := ui.ButtonBase(c).Size(width, height).Shrink(0).Radius(20).Clip().
+		Border(.5, officialBorderL2(c.Theme().Dark)).Background(c.Theme().SurfaceHover).
+		Label(label).Tooltip(label).Cursor(ui.CursorPointer)
+	box.Children(func() {
+		if failed {
+			glyph(c, "refresh-outline-regular", 20).TextColor(c.Theme().TextMuted)
+			return
+		}
+		small(c, officialStreamText(c, "加载中", "Loading")).FontSize(12)
+	})
+	if box.Clicked() && failed {
+		if att.Path == "" {
+			a.notice = officialStreamText(c, "附件尚未在当前会话中解析。", "This attachment is not available in the current Session.")
+		} else {
+			delete(a.imageErrors, att.Path)
+			a.requestImage(att.Path)
+		}
+		c.Invalidate()
+	}
+}
+
+// fileAttachmentView is the official FileCard without its remove control: a
+// 240x64 card holding the type glyph, the name and the extension+size line
+// (MessageItem.module.css:316-360, UserContent.tsx:34-43).
+func (a *desktop) fileAttachmentView(c *ui.Context, att attachmentRecord) {
+	name := att.Name
+	if name == "" {
+		name = officialStreamText(c, "附件", "Attachment")
+	}
+	card := ui.ButtonBase(c).Row().Width(240).MinHeight(64).Padding(8, 12).Gap(10).
+		AlignItems(ui.Center).Radius(16).Border(.5, officialBorderL2(c.Theme().Dark)).
+		Label(name).Tooltip(name).Cursor(ui.CursorPointer)
+	if a.stateDir != "" && att.Path != "" {
+		a.mountFileActionMenu(c, card, fileActionSource{Path: att.Path, MediaType: att.MediaType, Name: name})
+	}
+	card.Children(func() {
+		fileTypeIcon(c, att.Name, 28)
+		ui.Column(c).Grow(1).MinWidth(0).Gap(0).Children(func() {
+			appText(c, name).FontSize(14).FontWeight(500).FixedLineHeight(22).SingleLine()
+			meta := attachmentdrop.FileCardMeta(att.Name, att.Bytes)
+			if meta == "" {
+				meta = att.MediaType
 			}
-			if isImage && a.imageErrors[att.Path] != "" {
-				detail = officialStreamText(c, "图片未能加载，点击重试", "Image could not be loaded. Click to retry")
+			if meta == "" {
+				meta = officialStreamText(c, "文件", "File")
 			}
-			small(c, detail).FontSize(12).SingleLine()
+			small(c, meta).FontSize(12).FixedLineHeight(15).SingleLine()
 		})
 	})
-	if row.Clicked() {
-		if isImage {
-			if a.imageErrors[att.Path] != "" {
-				delete(a.imageErrors, att.Path)
-				a.requestImage(att.Path)
-				c.Invalidate()
-			}
-			return
-		}
+	if card.Clicked() {
 		if att.Path != "" {
 			if err := openExternalPath(att.Path); err != nil {
 				a.notice = err.Error()
@@ -902,10 +1177,37 @@ func (a *desktop) attachmentView(c *ui.Context, att attachmentRecord) {
 		}
 	}
 }
+
+// isImageAttachment reports whether an attachment renders as an image: an image
+// media type with a resolved local path.
+func isImageAttachment(att attachmentRecord) bool {
+	return strings.HasPrefix(att.MediaType, "image/") && att.Path != ""
+}
+
+// singleImageFit is MessageImage.tsx:31-48's lone-image box: the long edge is
+// 240px, the displayed aspect ratio is clamped to [0.25, 4] (the overflow is
+// cropped by cover), and the image never scales past its natural size.
+func singleImageFit(width, height float32) (float32, float32) {
+	if width <= 0 || height <= 0 {
+		return 240, 240
+	}
+	natural := width / height
+	ratio := min(float32(4), max(float32(.25), natural))
+	boxWidth, boxHeight := float32(240), float32(240)/ratio
+	if ratio < 1 {
+		boxWidth, boxHeight = 240*ratio, 240
+	}
+	scale := min(float32(1), width/boxWidth, height/boxHeight)
+	return max(float32(1), boxWidth*scale), max(float32(1), boxHeight*scale)
+}
 func (a *desktop) requestImage(path string) {
 	if a.images == nil {
 		a.images = map[string]ui.ImageSource{}
+	}
+	if a.imagePending == nil {
 		a.imagePending = map[string]bool{}
+	}
+	if a.imageErrors == nil {
 		a.imageErrors = map[string]string{}
 	}
 	if a.images[path] != nil || a.imagePending[path] || a.imageErrors[path] != "" {

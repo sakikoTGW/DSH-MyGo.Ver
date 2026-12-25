@@ -82,7 +82,7 @@ func recommendationTailCount(view *ui.Tester, text string) int {
 
 // TestRecommendationTailRequiresAClosedTurnWithClosingAnswer checks the tail
 // activation conditions: no Session draws no card, a running Turn has no tail
-// yet, a subagent Session and an interrupted Turn offer none (projection.ts:101,
+// yet, a subagent Session and an interrupted answer offer none (projection.ts:101,
 // :113), and a Turn that ended with a closing answer draws the card under that
 // answer (Card.tsx:97-102).
 func TestRecommendationTailRequiresAClosedTurnWithClosingAnswer(t *testing.T) {
@@ -129,10 +129,12 @@ func TestRecommendationTailRequiresAClosedTurnWithClosingAnswer(t *testing.T) {
 		}
 	})
 
-	t.Run("interrupted turn", func(t *testing.T) {
+	t.Run("interrupted answer", func(t *testing.T) {
 		stopped := closed
 		stopped.turnStopped = map[int]bool{1: true}
-		view := recommendationTailView(recommendationTailDesktop(rows, stopped))
+		interruptedRows := append([]transcriptMessage(nil), rows...)
+		interruptedRows[1].Interrupted = true
+		view := recommendationTailView(recommendationTailDesktop(interruptedRows, stopped))
 		view.Frame()
 		if view.HasText("个性化页面") {
 			t.Fatalf("an interrupted Turn drew a recommendation card: %v", view.Texts())

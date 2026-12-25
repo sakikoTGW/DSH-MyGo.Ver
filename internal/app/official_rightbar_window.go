@@ -57,7 +57,8 @@ func (a *desktop) newRightbarWindowHost(w *rightbarNativeWindow) *desktop {
 	}
 	host := &desktop{
 		ctx: root.ctx, store: root.store, stateDir: root.stateDir, runtimeDir: root.runtimeDir, node: root.node,
-		project: project, sessionID: w.owner.session, sessionTitle: root.sessionTitle,
+		isolateWorkspaces: root.isolateWorkspaces,
+		project:           project, sessionID: w.owner.session, sessionTitle: root.sessionTitle,
 		rightbar: root.rightbar, detachedRightbar: w, runtimes: root.runtimes,
 		nativeWorkspaces: root.nativeWorkspaces, nativeUiSession: root.nativeUiSession,
 		sidebarFiles: root.sidebarFiles, contextMenus: root.contextMenus, bridge: root.bridge,
@@ -66,6 +67,9 @@ func (a *desktop) newRightbarWindowHost(w *rightbarNativeWindow) *desktop {
 		settings: root.settings, hostDisplay: root.hostDisplay, hostDisplayLoaded: root.hostDisplayLoaded,
 		nativePlugins: root.nativePlugins,
 	}
+	// The layout registry is shared, but a new host must not inherit the
+	// source window's in-progress frame or its selected occurrence.
+	host.rightbar.rendering = nil
 	if runtime := root.runtimes[w.owner.project]; runtime != nil {
 		host.client = runtime.client
 	} else if root.project.Path == w.owner.project {
@@ -164,6 +168,7 @@ func (w *rightbarNativeWindow) create() {
 	}
 	w.window.OnMove(w.rememberBounds)
 	w.window.OnResize(w.rememberBounds)
+	w.rememberBounds()
 	if off, err := w.installReturnDrag(); err == nil {
 		w.off = append(w.off, off)
 	} else {
@@ -226,7 +231,7 @@ func (w *rightbarNativeWindow) rememberBounds() {
 		return
 	}
 	bounds := w.window.Bounds()
-	if bounds.Width < 1 || bounds.Height < 1 || bounds == w.bounds {
+	if !validRightbarNativeWindowBounds(bounds) || bounds == w.owner.windowBounds[w.pane] {
 		return
 	}
 	w.bounds = bounds
@@ -370,6 +375,7 @@ func (w *rightbarNativeWindow) view(c *ui.Context) {
 	c.SetTheme(workbenchTheme)
 	a.applyClientPreferences(c)
 	a.applyHostDisplayPreferences(c)
+	a.pocketInput = pocketInputRect(ui.FocusedTextBounds(c), c.Zoom())
 	c.Root().Background(c.Theme().Background).Font(c.Theme().Font).FontSize(c.Theme().FontSize).Lang(a.settings.locale)
 	a.nativeSidebarCaptureContext(c)
 	pane, err := dockkit.GetPane(w.owner.dock.Layout(), w.pane.NodeID())
@@ -392,13 +398,13 @@ func (w *rightbarNativeWindow) view(c *ui.Context) {
 		w.app.syncRightbarNativeWindows()
 		return
 	}
-	if c.Shortcut(ui.Cmd, ui.KeyR) && tab.browser.page != nil {
-		tab.browser.page.Reload()
+	if c.Shortcut(ui.Cmd, ui.KeyR) && tab.kind == "browser" && a.refreshBrowserPanel(&tab.browser) {
+		c.Invalidate()
 	}
 	width, _ := c.Size()
 	ui.Column(c.Key("detached-rightbar")).Label("dock-float-" + string(w.pane)).Bind(rightbarCommandHandle(w.owner, w.pane, width)).Focusable().Fill().AlignItems(ui.Stretch).Children(func() {
 		ui.Row(c.Key("toolbar")).Label("dock-float-grip-"+string(w.pane)).Tooltip(rightbarCopy(c, "拖回主窗口以返回原对话", "Drag to the main window to return to the original conversation")).Height(44).Shrink(0).FillWidth().Padding(6, 10).Gap(8).AlignItems(ui.Center).DragWindow().Children(func() {
-			glyph(c, rightbarTabGlyph(tab.kind), 16)
+			a.rightbarTabIcon(c, tab)
 			appText(c, a.rightbarRecordTitle(c, tab)).FontSize(13).SingleLine().Grow(1).MinWidth(0)
 			if rightbarDockButton(c, "dock", rightbarCopy(c, "停靠面板", "Dock panel"), "panel-left-outline-regular", false).Clicked() {
 				go mygo.RunOnMain(w.dock)

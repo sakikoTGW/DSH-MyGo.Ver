@@ -8,6 +8,21 @@ import (
 	"testing"
 )
 
+func TestNativeThemeBootstrapPreservesLocalSystemPreference(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "client-preferences.json"), []byte(`{"theme":"system"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := &desktop{stateDir: dir}
+	service := a.nativeThemeFace()
+	if got := service.snapshot()["preference"]; got != "system" {
+		t.Fatalf("native theme bootstrap preference = %v, want system", got)
+	}
+	if got := a.settings.theme; got != "system" {
+		t.Fatalf("loaded local preference = %q, want system", got)
+	}
+}
+
 func TestSettingsSchemaResolvesUIDReferences(t *testing.T) {
 	var schema map[string]any
 	data := `{"uid":3784,"refs":{"3783":{"type":"boolean","meta":{"default":true}},"3784":{"type":"object","dict":{"enabled":3783,"mode":3786,"items":3787}},"3785":{"type":"const","value":"dark"},"3786":{"type":"union","list":[3785,3788]},"3787":{"type":"array","inner":3783},"3788":{"type":"const","value":"light"}}}`

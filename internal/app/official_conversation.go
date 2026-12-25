@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strconv"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -87,15 +88,14 @@ var composerSendInk = ui.Hex("#ffffff")
 // breadcrumb); the selected workspace path stays out of it because the official
 // session header receives session ancestry, not the project directory.
 func (a *desktop) conversationHeader(c *ui.Context) {
-	if a.sessionID == "" || len(a.transcript.rows) == 0 {
-		// ConversationHeader.tsx + ConversationRoot.module.css .headerBlank: a
-		// blank Session keeps the leading navigation slot and one empty 40px
-		// title row (10px inset + 30px row), without the bottom border. The Hero
-		// below then centers at the same offset as a titled Session.
-		// The sidebar toggle belongs to the window caption (official_titlestrip.go),
-		// not this header: ConversationHeader's leading slot is empty in the
-		// installed client.
-		ui.Row(c).FillWidth().Shrink(0).MinHeight(40).Padding(10, 28, 0, 20)
+	if a.sessionID == "" || !a.hasChatHistory() {
+		// Keep the blank header's 40px height and the workspace control.
+		// The title, Session actions and tabs need conversation history.
+		ui.Row(c).FillWidth().Shrink(0).MinHeight(40).Padding(10, 28, 0, 20).
+			Justify(ui.End).AlignItems(ui.Center).Children(func() {
+			a.forkProgress(c)
+			a.conversationRightbarExpand(c)
+		})
 		return
 	}
 
@@ -110,10 +110,11 @@ func (a *desktop) conversationHeader(c *ui.Context) {
 		ui.Column(c).Grow(1).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
 			ui.Row(c).Height(30).FillWidth().Justify(ui.Start).AlignItems(ui.Center).Children(func() {
 				ui.Row(c).Grow(1).MinWidth(0).Gap(10).Justify(ui.Start).AlignItems(ui.Center).Children(func() {
-					appText(c, sessionTitle(a.sessionTitle)).FontSize(14).FontWeight(500).
+					appText(c, a.sessionDisplayTitle(a.sessionID, a.sessionTitle)).FontSize(14).FontWeight(500).
 						SingleLine().Shrink(1).MaxWidth(420)
 					a.agentPresetLabel(c)
 				})
+				a.forkProgress(c)
 
 				// conversation.session.header.utilities: the session-panel toggle is
 				// the header's first utility button (ui-session-panel/README.zh.md:28).
@@ -124,13 +125,7 @@ func (a *desktop) conversationHeader(c *ui.Context) {
 				// conversation.session.header.corner: the way into a collapsed
 				// right sidebar, past the utilities' edge (ui-sidebar-right
 				// ExpandButton.tsx:1-55). It disappears while the panel is open.
-				if a.nativeWorkspaceAvailable() && !a.rightbarPaneOpen() {
-					expand := iconButton(c, "panel-left-outline-regular", "展开右侧边栏")
-					expand.Size(28, 28)
-					if expand.Clicked() {
-						a.toggleNativeWorkspacePane(c)
-					}
-				}
+				a.conversationRightbarExpand(c)
 			})
 
 			// .tabs: margin-top 10, left padding 8, 20px column gap
@@ -138,18 +133,38 @@ func (a *desktop) conversationHeader(c *ui.Context) {
 			ui.Row(c).FillWidth().Margin(10, 0, 0, 0).Padding(0, 0, 0, 8).
 				Gap(20).Justify(ui.Start).AlignItems(ui.Start).Children(func() {
 				a.conversationTab(c, "", "对话")
-				if a.settings.developerTools {
+				if a.codeViewEnabled() {
 					a.conversationTab(c, "trajectory", "轨迹")
 				}
 				// ui-deliverables ReviewTab: a Changes view joins the conversation
 				// tabs while the Session has recorded file edits.
-				if a.sessionHasChangedFiles() {
+				a.sessionPanel.latestChange = 0
+				if turns := a.sessionChangedTurns(); len(turns) > 0 {
+					// Share the header's result so the panel never rescans long transcripts.
+					a.sessionPanel.latestChange = turns[len(turns)-1]
 					a.conversationTab(c, "changes", officialStreamText(c, "改动", "Changes"))
 				}
 			})
 		})
 	})
 	header.BorderWidth(0, 0, .5, 0).BorderColor(c.Theme().Border)
+}
+
+func (a *desktop) forkProgress(c *ui.Context) {
+	if a.forkingInWorkspace() {
+		small(c, officialStreamText(c, "正在创建分支…", "Creating branch…")).SingleLine().Shrink(0).Margin(0, 8)
+	}
+}
+
+func (a *desktop) conversationRightbarExpand(c *ui.Context) {
+	if !a.nativeWorkspacePaneAvailable() || a.rightbarPaneOpen() {
+		return
+	}
+	expand := iconButtonWithSize(c, "panel-left-outline-regular", "展开右侧边栏", 15, true)
+	expand.Size(28, 28)
+	if expand.Clicked() {
+		a.toggleNativeWorkspacePane(c)
+	}
 }
 
 func (a *desktop) conversationTab(c *ui.Context, id, label string) {
@@ -190,14 +205,20 @@ func (a *desktop) composer(c *ui.Context) {
 		stack := ui.Column(c).Width(a.composerCardWidth(c)).MaxWidthPercent(100).
 			AlignItems(ui.Stretch).Gap(6)
 		stack.Children(func() {
-			a.queueDock(c)
 			ui.Column(c).FillWidth().Padding(0, 16).Gap(6).Children(func() {
 				if pending := a.pending[a.sessionID]; pending != nil && !pending.Hidden {
 					a.pendingView(c, pending)
+					// Queued requests stay visible: the user answers them in turn
+					// rather than having them silently replaced.
+					if queued := a.visibleQueuedInteractions(a.sessionID); queued > 0 {
+						appText(c, strconv.Itoa(queued)+" 个请求在等待回答").FontSize(12).
+							FixedLineHeight(17).TextColor(c.Theme().TextMuted)
+					}
 				}
 				a.taskDock(c)
 				a.goalDock(c)
 			})
+			a.queueDock(c)
 			a.composerCard(c)
 		})
 	})
@@ -245,6 +266,16 @@ func (a *desktop) composerModelCompact(c *ui.Context, modelLabel, effortLabel st
 	model = min(model, float32(360))
 	leading := composerControlSize + gap + plan + gap + permission
 	trailing := model + gap + composerControlSize
+	if a.isRunning() && !a.composerEmpty() {
+		// A draft keeps Stop beside Send; account for both the extra control
+		// and the explicit queue/steer label when deciding whether the model
+		// trigger can stay expanded.
+		label := "排队发送"
+		if a.inputDeliveryMode(false) == "steer" {
+			label = "插话发送"
+		}
+		trailing += gap + composerControlSize + gap + 40 + text(officialText(c, label))
+	}
 	return leading+gap+trailing > row
 }
 
@@ -274,6 +305,43 @@ func (a *desktop) composerCard(c *ui.Context) { a.composerCardVariant(c, false) 
 func (a *desktop) composerCardHero(c *ui.Context) { a.composerCardVariant(c, true) }
 
 func (a *desktop) composerCardVariant(c *ui.Context, hero bool) {
+	if a.readOnlySession {
+		// The opening notice can be dismissed. Keep the reason beside the
+		// disabled send control and keep any existing draft available to copy.
+		a.composerFocused, a.composerComposing = false, false
+		ui.Row(c.Key("history-read-only")).FillWidth().Padding(12, 16).Gap(12).AlignItems(ui.Center).
+			Radius(20).Background(composerInputSurface(c.Theme().Dark)).Children(func() {
+			ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
+				appText(c, officialStreamText(c, "只读历史 · 更新 DSH 内核后可继续对话", "Read-only history · Update DSH to continue this conversation")).FontSize(13).TextColor(c.Theme().Text)
+				if draft := a.draft; draft != "" {
+					ui.Scroll(c).FillWidth().MaxHeight(96).Children(func() {
+						appText(c, draft).FontSize(14).FillWidth().Selectable()
+					})
+				}
+			})
+			updateLabel := officialText(c, "检查更新")
+			update := ui.ButtonBase(c).Row().Height(32).Padding(0, 10).Gap(4).Shrink(0).
+				Radius(16).Background(surfaceSelector(c.Theme().Dark)).Label(updateLabel).Tooltip(updateLabel).
+				Cursor(ui.CursorPointer).TextColor(c.Theme().Text)
+			if update.Hovered() {
+				update.Background(surfaceSelectorHover(c.Theme().Dark))
+			}
+			update.Children(func() {
+				appText(c, updateLabel).FontSize(12).FontWeight(500).FixedLineHeight(20).
+					TextColor(c.Theme().Text).SingleLine()
+			})
+			if update.Clicked() {
+				if a.appUpdateURL() != "" {
+					a.checkAppUpdate(true)
+				} else {
+					a.openSettings("updates")
+					a.checkForUpdate()
+				}
+			}
+			primaryComposerButton(c, "arrow-up", officialText(c, "发送消息 · Ctrl+Enter"), false)
+		})
+		return
+	}
 	// MyGo's native file entry points come first: the drag-over state the
 	// overlay and the rail read is current in this frame, and the root is the
 	// window-wide drop target the official document-level listeners stand for.
@@ -294,10 +362,11 @@ func (a *desktop) composerCardVariant(c *ui.Context, hero bool) {
 		Shadow(0, 0, 0, 0.5, c.Theme().Border).
 		Shadow(0, 4, 16, 0, ui.RGBA(0, 0, 0, 0.03)).
 		Shadow(0, 0, 24, 0, ui.RGBA(0, 0, 0, 0.03))
+	a.shelfComposerTarget(c, card)
 	card.Children(func() {
 		a.composerAttachmentRail(c)
 		placeholderText := officialTextFrom(c, "dsh-client-ui-conversation", "发消息或创建任务, / 调用指令, @ 文件或对话")
-		if len(a.transcript.rows) == 0 {
+		if !a.hasChatHistory() {
 			placeholderText = officialTextFrom(c, "dsh-client-ui-conversation", "描述你想要构建的内容, / 调用指令, @ 文件或对话")
 		}
 		// Plan mode swaps the composer placeholder
@@ -344,7 +413,24 @@ func (a *desktop) composerCardVariant(c *ui.Context, hero bool) {
 				Label:      officialText(c, "消息"),
 				Font:       font,
 				NoMarkdown: true,
-				OnLink:     func(link string) { a.openComposerFileReference(c, link) },
+				ReadOnly:   a.composerLocked(),
+				Menu:       a.shelfDraftMenu(c, doc),
+				OnLink: func(link string) {
+					// A typed mention the lexicon colored opens through the
+					// source that published its name.
+					if a.openComposerTypedReference(link) {
+						return
+					}
+					if a.openComposerTypedPath(c, link) {
+						return
+					}
+					// A source-owned reference belongs to the source that
+					// inserted it; only unmatched links reach file preview.
+					if a.openComposerSourceReference(link) {
+						return
+					}
+					a.openComposerFileReference(c, link)
+				},
 				// OnKey sees a key before the editor takes it, as OnTextKey
 				// does for a text area: Enter sends, Shift+Enter keeps its
 				// newline, and the inline menu takes its arrows, Tab, Enter and
@@ -356,6 +442,12 @@ func (a *desktop) composerCardVariant(c *ui.Context, hero bool) {
 				// sends an edit command instead of a key: files win there too.
 				OnCommand: func(name string) bool {
 					return name == "paste" && a.pasteComposerFiles(nil)
+				},
+				// The editor owns its input method; its preedit is drawn at the
+				// caret, so the placeholder must leave while it shows.
+				OnCompose: func(preedit string) {
+					a.composerComposing = preedit != ""
+					c.Invalidate()
 				},
 			}).FillWidth().Height(draftHeight).MinHeight(draftMinHeight).MaxHeight(maxHeight).
 				Margin(composerDraftTopPad, composerDraftRightPad, 0, composerDraftLeftPad).
@@ -373,10 +465,8 @@ func (a *desktop) composerCardVariant(c *ui.Context, hero bool) {
 			}
 			// The menu's chosen row is applied before detection so a directory
 			// pick re-opens on the deeper token in this same frame.
-			if menu.pick >= 0 {
-				if a.applyRichComposerTriggerPick(menu) {
-					c.Invalidate()
-				}
+			if a.applyRichComposerMenuPick(doc, menu) {
+				c.Invalidate()
 			}
 			if a.trackRichComposerTrigger(doc, input, menu) {
 				c.Invalidate()
@@ -384,6 +474,7 @@ func (a *desktop) composerCardVariant(c *ui.Context, hero bool) {
 			if input.Changed() {
 				a.syncComposerDraftFromDocument()
 				a.composerDraftChanged()
+				a.prepareDraftSession()
 			}
 			if submit, accelerated := composerRichGesture(keyState); submit {
 				a.syncComposerDraftFromDocument()
@@ -395,7 +486,10 @@ func (a *desktop) composerCardVariant(c *ui.Context, hero bool) {
 			// under it (the official composer hides its placeholder while the
 			// editor is composing).
 			if draftText == "" && !a.composerComposing {
-				ui.Column(c).Absolute().Left(composerDraftLeftPad).Top(composerCardTopPad + composerDraftTopPad).
+				// The overlay shares the draft column, whose origin already sits
+				// below the card's top padding: adding that padding again dropped
+				// the placeholder below the line the caret occupies.
+				ui.Column(c).Absolute().Left(composerDraftLeftPad).Top(composerDraftTopPad).
 					Right(composerDraftRightPad).IgnoreInput(true).Children(func() {
 					placeholder := appText(c, placeholderText).Font(fonts.textFamily).FontSize(fonts.textSize).
 						FixedLineHeight(fonts.textSize + 10).TextColor(labelCaption).MinWidth(0).Shrink(0)
@@ -449,10 +543,29 @@ func (a *desktop) composerCardVariant(c *ui.Context, hero bool) {
 			ui.Row(c).Gap(rowGap).AlignItems(ui.Center).Grow(1).MinWidth(0).Justify(ui.End).Children(func() {
 				a.modelMenu(c)
 
-				if a.isRunning() && a.composerEmpty() {
-					stop := primaryComposerButton(c, "stop", "中断当前会话", !a.stopping)
+				if a.isRunning() {
+					if a.composerEmpty() {
+						stop := primaryComposerButton(c, "stop", "中断当前会话", !a.stopping)
+						if stop.Clicked() {
+							a.stop()
+						}
+						return
+					}
+					// A draft must not replace the only way to stop the running
+					// task. Keep Stop as a secondary control and Send as the
+					// primary action, with its delivery behaviour on the button.
+					stop := secondaryComposerButton(c, "stop", "中断当前会话", !a.stopping)
 					if stop.Clicked() {
 						a.stop()
+					}
+					sendable := a.composerSendable()
+					label := "排队发送"
+					if a.inputDeliveryMode(false) == "steer" {
+						label = "插话发送"
+					}
+					send := busyComposerSendButton(c, officialText(c, label), sendable)
+					if send.Clicked() && sendable {
+						a.send()
 					}
 					return
 				}
@@ -460,15 +573,7 @@ func (a *desktop) composerCardVariant(c *ui.Context, hero bool) {
 				// a pending upload keeps the control off until every receipt is
 				// staged.
 				sendable := a.composerSendable()
-				label := "发送消息 · Ctrl+Enter"
-				if a.isRunning() {
-					if a.inputDeliveryMode(false) == "steer" {
-						label = "插话发送"
-					} else {
-						label = "排队发送"
-					}
-				}
-				send := primaryComposerButton(c, "arrow-up", officialText(c, label), sendable)
+				send := primaryComposerButton(c, "arrow-up", officialText(c, "发送消息 · Ctrl+Enter"), sendable)
 				if send.Clicked() && sendable {
 					a.send()
 				}
@@ -542,6 +647,47 @@ func primaryComposerButton(c *ui.Context, icon, label string, enabled bool) ui.E
 	}
 	button.Children(func() {
 		glyph(c, icon, composerSendGlyphSize).TextColor(composerSendInk)
+	})
+	return button
+}
+
+func secondaryComposerButton(c *ui.Context, icon, label string, enabled bool) ui.Element {
+	dark := c.Theme().Dark
+	button := ui.ButtonBase(c).Size(composerControlSize, composerControlSize).Center().Shrink(0).
+		Radius(composerControlRadius).Background(surfaceSelector(dark)).Border(.5, officialBorderL2(dark)).
+		Label(label).Tooltip(label).Cursor(ui.CursorPointer).TextColor(c.Theme().Text).
+		Disabled(!enabled).DimDisabled(false)
+	if !enabled {
+		button.Opacity(composerDisabledOpacity)
+	}
+	if button.Hovered() && enabled {
+		button.Background(surfaceSelectorHover(dark))
+	}
+	button.Children(func() {
+		glyph(c, icon, composerAddGlyphSize).TextColor(c.Theme().Text)
+	})
+	return button
+}
+
+// busyComposerSendButton names the busy-enter behaviour on the control itself.
+// When a draft keeps both Stop and Send visible, an icon alone would not tell
+// whether the new message queues or steers the current task.
+func busyComposerSendButton(c *ui.Context, label string, enabled bool) ui.Element {
+	dark := c.Theme().Dark
+	button := ui.ButtonBase(c).Row().Height(composerControlSize).Padding(0, 10).Gap(4).
+		Shrink(0).Justify(ui.Center).Radius(composerControlRadius).
+		Background(composerSendFill(dark)).Label(label).Tooltip(label).Cursor(ui.CursorPointer).
+		TextColor(composerSendInk).Disabled(!enabled).DimDisabled(false)
+	if !enabled {
+		button.Opacity(composerDisabledOpacity)
+	}
+	if button.Hovered() && enabled {
+		button.Background(composerSendHover(dark))
+	}
+	button.Children(func() {
+		glyph(c, "arrow-up", composerSendGlyphSize).TextColor(composerSendInk)
+		appText(c, label).FontSize(12).FontWeight(500).FixedLineHeight(20).
+			TextColor(composerSendInk).SingleLine()
 	})
 	return button
 }

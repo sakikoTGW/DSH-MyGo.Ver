@@ -86,6 +86,9 @@ func (rt *engine) dataTargetAt(x, y float32, d *platform.DataDragEvent) *state {
 			for _, f := range o.Formats {
 				if f != platform.DragSessionFormat && slices.Contains(d.Offer.Formats, f) && !slices.Contains(d.Formats, f) {
 					d.Formats = append(d.Formats, f)
+					if o.FirstMatchOnly {
+						break
+					}
 				}
 			}
 			d.Operation = transfer.Negotiate(d.Offer.Operations, o.Operations, d.Offer.Suggested)

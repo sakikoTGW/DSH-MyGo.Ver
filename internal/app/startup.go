@@ -11,10 +11,7 @@ import (
 
 // dataDirName names the explicit portable layout. Installed applications keep
 // mutable data in the user config directory, outside the installation tree.
-const dataDirName = "DSH-MyGo-data"
-
-// envDataDir relocates that one directory explicitly.
-const envDataDir = "DSH_MYGO_DATA"
+const dataDirName = editionName + "-data"
 
 // Existing portable data remains in place; a new portable installation opts in
 // with dsh-mygo-portable beside the executable.
@@ -38,7 +35,7 @@ func defaultDataDirForExecutable(exe string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("cannot resolve application data directory: %w", err)
 	}
-	return filepath.Join(base, "DSH-MyGo"), nil
+	return filepath.Join(base, editionName), nil
 }
 
 // ensureDefaultWorkspace creates the workspace this build opens on first launch

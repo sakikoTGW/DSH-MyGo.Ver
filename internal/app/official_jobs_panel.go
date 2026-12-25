@@ -162,6 +162,14 @@ func rightbarJobs(a *desktop) ([]rightbarJob, bool) {
 // (README.zh.md:30: "两个分组各自只显示五行").
 const jobsFoldLimit = 5
 
+// jobsPanelKey scopes client-side viewing state to one Workspace Session. The
+// root desktop owns the map so retained and detached rightbars share the same
+// Session view without sharing it with another application window.
+type jobsPanelKey struct {
+	workspace string
+	session   string
+}
+
 // jobsPanelState is the section's own viewing state: which groups the user
 // unfolded and which row's output is open. The official component keeps it in the
 // Session's store so it survives hiding the panel (README.zh.md:30,32).
@@ -170,7 +178,8 @@ const jobsFoldLimit = 5
 // row's output snapshot are also kept here: the section is the only reader, and
 // this record is reset when the observed Session changes.
 type jobsPanelState struct {
-	session     string
+	key         jobsPanelKey
+	ownerClient *dsh.Client
 	runningOpen bool
 	endedOpen   bool
 	endedChosen bool
@@ -202,26 +211,57 @@ type jobsOutputSnapshot struct {
 	loading   bool
 	loaded    bool
 	status    string
+	fetched   time.Time
 	text      string
 	gap       bool
 	truncated bool
 	err       string
 }
 
-var jobsPanel = jobsPanelState{}
-
-// jobsPanelFor returns this Session's state, resetting it on a Session change.
+// jobsPanelFor returns one root-owned viewing state for the selected Workspace
+// Session. Separate root desktops never share this map.
 func jobsPanelFor(a *desktop) *jobsPanelState {
-	if jobsPanel.session != a.sessionID {
-		jobsPanel = jobsPanelState{session: a.sessionID}
+	root := a.rightbarWindowRoot()
+	key := jobsPanelKey{workspace: a.project.Path, session: a.sessionID}
+	if root.jobsPanels == nil {
+		root.jobsPanels = make(map[jobsPanelKey]*jobsPanelState)
 	}
-	if jobsPanel.cleared == nil {
-		jobsPanel.cleared = map[string]bool{}
+	state := root.jobsPanels[key]
+	if state == nil {
+		state = &jobsPanelState{key: key}
+		root.jobsPanels[key] = state
 	}
-	if jobsPanel.output == nil {
-		jobsPanel.output = map[string]*jobsOutputSnapshot{}
+	if state.cleared == nil {
+		state.cleared = map[string]bool{}
 	}
-	return &jobsPanel
+	if state.ownerClient != a.client {
+		// A reconnect of the same Workspace Session owns a new Host request
+		// stream. Drop in-flight flags and output snapshots from the old client.
+		state.ownerClient = a.client
+		state.fetching = false
+		state.fetched = time.Time{}
+		state.probed = false
+		state.available = false
+		state.rows = nil
+		state.output = map[string]*jobsOutputSnapshot{}
+	}
+	if state.output == nil {
+		state.output = map[string]*jobsOutputSnapshot{}
+	}
+	return state
+}
+
+// jobsOwnerCurrent rejects a reply after the Session state or its Host owner
+// has changed. Client pointer identity distinguishes a reconnection of the same
+// Workspace Session from the connection that started the request.
+func jobsOwnerCurrent(root *desktop, key jobsPanelKey, client *dsh.Client, state *jobsPanelState) bool {
+	if root == nil || client == nil || state == nil || state.key != key || root.jobsPanels[key] != state {
+		return false
+	}
+	if runtime := root.runtimes[key.workspace]; runtime != nil {
+		return runtime.client == client
+	}
+	return root.project.Path == key.workspace && root.client == client
 }
 
 // refresh re-reads the Host roster when the section renders and the last read
@@ -235,16 +275,17 @@ func (state *jobsPanelState) refresh(a *desktop) {
 	if client == nil || sessionID == "" {
 		return
 	}
+	root := a.rightbarWindowRoot()
+	key := state.key
 	state.fetching = true
 	go func() {
 		ctx, cancel := context.WithTimeout(a.appContext(), 15*time.Second)
 		defer cancel()
 		jobs, err := client.ListJobs(ctx, sessionID)
-		a.window.Update(func() {
-			if jobsPanel.session != sessionID {
+		a.onRuntimeUI(func() {
+			if !jobsOwnerCurrent(root, key, client, state) {
 				return
 			}
-			state := jobsPanelFor(a)
 			state.fetching = false
 			state.fetched = time.Now()
 			state.probed = true
@@ -255,7 +296,9 @@ func (state *jobsPanelState) refresh(a *desktop) {
 				state.available = true
 				state.rows = jobsFromHost(jobs)
 			}
-			a.window.Invalidate()
+			if root.window != nil {
+				root.window.Invalidate()
+			}
 		})
 	}()
 }
@@ -471,6 +514,7 @@ func jobsRow(a *desktop, c *ui.Context, job rightbarJob, state *jobsPanelState) 
 		if body.Hovered() {
 			body = body.Background(c.Theme().SurfaceHover)
 		}
+		a.shelfJobRow(c, body, job)
 		body.Children(func() {
 			ui.Box(c).Size(6, 6).Shrink(0).Radius(999).Background(jobsStatusColor(c, job))
 			appText(c, job.Command).FontSize(13).FixedLineHeight(20).SingleLine().
@@ -622,6 +666,16 @@ func (job rightbarJob) elapsed(now time.Time) time.Duration {
 	return job.Ended.Sub(job.Started)
 }
 
+func jobsOutputNeedsRefresh(job rightbarJob, snap *jobsOutputSnapshot, now time.Time) bool {
+	if snap == nil || snap.loading {
+		return snap == nil
+	}
+	if !snap.loaded || snap.status != job.Status {
+		return true
+	}
+	return job.rightbarJobRunning() && now.Sub(snap.fetched) >= jobsRefreshInterval
+}
+
 // ensureOutput starts the bounded `job/follow` snapshot for one observable row
 // the first time its panel opens. The official panel keeps a live observation
 // stream open while the row is expanded; the bridge's line protocol cannot hold
@@ -630,27 +684,28 @@ func (state *jobsPanelState) ensureOutput(a *desktop, job rightbarJob) {
 	if !job.rightbarJobRunning() && job.OutputTotal == 0 {
 		return
 	}
-	if snap := state.output[job.ID]; snap != nil {
-		if snap.loading || (snap.loaded && snap.status == job.Status) {
-			return
-		}
+	if !jobsOutputNeedsRefresh(job, state.output[job.ID], time.Now()) {
+		return
 	}
 	client, sessionID := a.client, a.sessionID
 	if client == nil || sessionID == "" {
 		return
 	}
+	root := a.rightbarWindowRoot()
+	key := state.key
 	snap := &jobsOutputSnapshot{loading: true, status: job.Status}
 	state.output[job.ID] = snap
 	go func() {
 		ctx, cancel := context.WithTimeout(a.appContext(), 12*time.Second)
 		defer cancel()
 		output, err := client.JobOutput(ctx, sessionID, job.ID)
-		a.window.Update(func() {
-			if jobsPanel.session != sessionID {
+		a.onRuntimeUI(func() {
+			if !jobsOwnerCurrent(root, key, client, state) {
 				return
 			}
 			snap.loading = false
 			snap.loaded = true
+			snap.fetched = time.Now()
 			if err != nil {
 				snap.err = err.Error()
 			} else {
@@ -659,7 +714,9 @@ func (state *jobsPanelState) ensureOutput(a *desktop, job rightbarJob) {
 				snap.truncated = output.Truncated
 				snap.err = output.Error
 			}
-			a.window.Invalidate()
+			if root.window != nil {
+				root.window.Invalidate()
+			}
 		})
 	}()
 }
@@ -672,7 +729,9 @@ func (a *desktop) stopBackgroundJob(job rightbarJob, failure string) {
 	if client == nil || sessionID == "" {
 		return
 	}
+	root := a.rightbarWindowRoot()
 	state := jobsPanelFor(a)
+	key := state.key
 	if state.killPending != "" {
 		return
 	}
@@ -682,11 +741,10 @@ func (a *desktop) stopBackgroundJob(job rightbarJob, failure string) {
 		ctx, cancel := context.WithTimeout(a.appContext(), 15*time.Second)
 		defer cancel()
 		_, err := client.KillJob(ctx, sessionID, job.ID)
-		a.window.Update(func() {
-			if jobsPanel.session != sessionID {
+		a.onRuntimeUI(func() {
+			if !jobsOwnerCurrent(root, key, client, state) {
 				return
 			}
-			state := jobsPanelFor(a)
 			state.killPending = ""
 			if err != nil {
 				a.notice = fmt.Sprintf("%s %v", failure, err)
@@ -694,7 +752,9 @@ func (a *desktop) stopBackgroundJob(job rightbarJob, failure string) {
 			// Re-read rather than patching the row: the roster frame is the
 			// authoritative lifecycle (JobsSection.tsx:411-428).
 			state.fetched = time.Time{}
-			a.window.Invalidate()
+			if root.window != nil {
+				root.window.Invalidate()
+			}
 		})
 	}()
 }
@@ -707,8 +767,11 @@ func jobsOutputPanel(a *desktop, c *ui.Context, job rightbarJob, state *jobsPane
 	ui.Column(c).FillWidth().Margin(0, 0, 6, 0).Radius(sessionPanelRowRadius).
 		Background(ui.Hex(sessionPanelLayer1(c.Theme().Dark))).Border(0.5, c.Theme().Border).
 		Padding(8).Children(func() {
-		appText(c, job.Command).Font(fonts.codeFamily).FontSize(fonts.codeSize).
-			FixedLineHeight(18).Wrap().TextColor(c.Theme().TextMuted)
+		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+			appText(c, job.Command).Font(fonts.codeFamily).FontSize(fonts.codeSize).
+				FixedLineHeight(18).Grow(1).MinWidth(0).Wrap().TextColor(c.Theme().TextMuted)
+			a.shelfJobOutput(c, job, snap)
+		})
 		if snap != nil && snap.gap {
 			appText(c, officialText(c, "……较早的输出已丢弃……")).FontSize(12).FixedLineHeight(17).
 				TextColor(c.Theme().TextMuted)

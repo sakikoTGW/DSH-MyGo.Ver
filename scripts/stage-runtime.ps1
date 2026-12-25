@@ -2,9 +2,12 @@ param(
  [Parameter(Mandatory=$true)][string] $RuntimeSource,
  [Parameter(Mandatory=$true)][string] $NodeSource,
  [Parameter(Mandatory=$true)][string] $Destination,
- [ValidateSet('windows-amd64','darwin-arm64','darwin-amd64')][string] $Target='windows-amd64'
+ [ValidateSet('windows-amd64','darwin-arm64','darwin-amd64')][string] $Target='windows-amd64',
+ [AllowEmptyString()][string] $PrimaryRuntimeSource
 )
 $ErrorActionPreference='Stop'
+. (Join-Path $PSScriptRoot 'release-runtime-index.ps1')
+$minimumAppVersion=Get-PinnedMinimumAppVersion (Join-Path (Split-Path -Parent $PSScriptRoot) 'ops/release-runtime/package.json')
 $source=(Resolve-Path -LiteralPath $RuntimeSource).Path
 $boot=Join-Path $source 'node_modules/@deepseek-ai/dsh/lib/profile-boot.js'
 if (-not (Test-Path -LiteralPath $boot -PathType Leaf)) { throw "RuntimeSource must be an installed SDK root: $boot" }
@@ -37,24 +40,34 @@ if ($Target.StartsWith('darwin')) {
  $native=Join-Path $source "node_modules/@deepseek-ai/node-addon-system-darwin-$architecture/bin/system.node"
  if (-not (Test-Path -LiteralPath $native -PathType Leaf)) { throw "RuntimeSource must include the target macOS native dependencies: $native" }
 }
-# The embedded Remotion workbench prepares its own isolated CLI through npm.
-# A node-only bundle would appear healthy until the first Prepare operation.
+# Runtime updates install the DSH kernel through npm next to the bundled Node.
+# A node-only bundle would appear healthy until the first runtime update.
 $nodeBase=Split-Path -Parent $node
 $nodeHome=if ((Split-Path -Leaf $nodeBase) -eq 'bin') {Split-Path -Parent $nodeBase} else {$nodeBase}
 $npmRelative=if ($Target -eq 'windows-amd64') {'node_modules/npm/bin/npm-cli.js'} else {'lib/node_modules/npm/bin/npm-cli.js'}
 $npmSource=if ($Target -eq 'windows-amd64') {Join-Path $nodeBase $npmRelative} else {Join-Path $nodeHome $npmRelative}
-if (-not (Test-Path -LiteralPath $npmSource -PathType Leaf)) { throw "A complete app requires Node with npm for the embedded Remotion workbench: $npmSource" }
+if (-not (Test-Path -LiteralPath $npmSource -PathType Leaf)) { throw "A complete app requires Node with npm for runtime updates: $npmSource" }
 $destinationPath=[IO.Path]::GetFullPath($Destination)
 if ($destinationPath -eq $source -or $destinationPath.StartsWith($source+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase) -or $source.StartsWith($destinationPath+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)) { throw 'Destination must be separate from RuntimeSource.' }
 if (Test-Path -LiteralPath $destinationPath) { throw "Runtime staging destination already exists: $destinationPath" }
-New-Item -ItemType Directory -Path $destinationPath -Force | Out-Null
-Copy-Item -LiteralPath (Join-Path $source 'package.json') -Destination $destinationPath
+$destinationParent=Split-Path -Parent $destinationPath
+New-Item -ItemType Directory -Path $destinationParent -Force | Out-Null
+$workingDestination=Join-Path $destinationParent ('.stage-runtime-'+[guid]::NewGuid().ToString('N'))
+try {
+ New-Item -ItemType Directory -Path $workingDestination | Out-Null
+ Copy-Item -LiteralPath (Join-Path $source 'package.json') -Destination $workingDestination
+# The overlay note travels with the kernel so an installed MyGo can explain its
+# DSH-boundary changes without the source tree.
+$overlay=Join-Path (Split-Path -Parent $PSScriptRoot) 'docs/dsh-overlay.md'
+if (-not (Test-Path -LiteralPath $overlay -PathType Leaf)) { throw "MyGo DSH overlay is missing: $overlay" }
+Copy-Item -LiteralPath $overlay -Destination (Join-Path $workingDestination 'MYGO-OVERLAY.md')
+& (Join-Path $PSScriptRoot 'stage-genui-licenses.ps1') -Destination $workingDestination | Out-Null
 # Preserve the installed dependency tree, including nested optional native packages.
 if ($env:OS -eq 'Windows_NT') {
- & robocopy.exe (Join-Path $source 'node_modules') (Join-Path $destinationPath 'node_modules') /E /COPY:DAT /DCOPY:DAT /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Host
+ & robocopy.exe (Join-Path $source 'node_modules') (Join-Path $workingDestination 'node_modules') /E /COPY:DAT /DCOPY:DAT /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Host
  if ($LASTEXITCODE -gt 7) { throw "Runtime copy failed with exit code $LASTEXITCODE." }
-} else { Copy-Item -LiteralPath (Join-Path $source 'node_modules') -Destination $destinationPath -Recurse }
-$nodeRoot=Join-Path $destinationPath 'node'
+} else { Copy-Item -LiteralPath (Join-Path $source 'node_modules') -Destination $workingDestination -Recurse }
+$nodeRoot=Join-Path $workingDestination 'node'
 $nodeDir=Join-Path $nodeRoot 'bin'
 New-Item -ItemType Directory -Path $nodeDir -Force | Out-Null
 Copy-Item -LiteralPath $node -Destination (Join-Path $nodeDir $(if ($Target -eq 'windows-amd64') {'node.exe'} else {'node'}))
@@ -80,8 +93,24 @@ foreach ($entry in @('LICENSE','LICENSE.txt')) {
  $candidate=Join-Path $nodeHome $entry
  if (Test-Path -LiteralPath $candidate) { Copy-Item -LiteralPath $candidate -Destination $nodeRoot -Force }
 }
+if ($Target -eq 'windows-amd64') {
+ # An explicit empty value opts out. Windows PowerShell 5.1 removes empty
+ # environment variables, so callers can also pass -PrimaryRuntimeSource ''.
+ if (-not $PSBoundParameters.ContainsKey('PrimaryRuntimeSource')) {
+  $candidate=Join-Path $source 'primary-runtime'
+  if (Test-Path Env:DSH_PRIMARY_RUNTIME) { $PrimaryRuntimeSource=$env:DSH_PRIMARY_RUNTIME }
+  elseif (Test-Path -LiteralPath $candidate) { $PrimaryRuntimeSource=$candidate }
+ }
+ if ($PrimaryRuntimeSource) {
+  & (Join-Path $PSScriptRoot 'stage-primary-runtime.ps1') -Source $PrimaryRuntimeSource -Destination (Join-Path $workingDestination 'primary-runtime') | Out-Null
+ }
+}
 $manifest=Get-Content -LiteralPath (Join-Path $source 'node_modules/@deepseek-ai/dsh/package.json') -Raw | ConvertFrom-Json
-$metadata=@{ product='DSH-MyGo'; target=$Target; runtimeVersion=$manifest.version; nodeSHA256=(Get-FileHash -LiteralPath $node -Algorithm SHA256).Hash.ToLowerInvariant(); npmIncluded=(Test-Path -LiteralPath $(if ($Target -eq 'windows-amd64') {Join-Path $nodeDir 'node_modules/npm/bin/npm-cli.js'} else {Join-Path $nodeRoot 'lib/node_modules/npm/bin/npm-cli.js'})); createdAt=[datetime]::UtcNow.ToString('o') }
-[IO.File]::WriteAllText((Join-Path $destinationPath 'mygo-runtime.json'),($metadata | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
+$metadata=@{ product='DSH-MyGo'; target=$Target; runtimeVersion=$manifest.version; minApp=$minimumAppVersion; nodeSHA256=(Get-FileHash -LiteralPath $node -Algorithm SHA256).Hash.ToLowerInvariant(); npmIncluded=(Test-Path -LiteralPath $(if ($Target -eq 'windows-amd64') {Join-Path $nodeDir 'node_modules/npm/bin/npm-cli.js'} else {Join-Path $nodeRoot 'lib/node_modules/npm/bin/npm-cli.js'})); createdAt=[datetime]::UtcNow.ToString('o') }
+[IO.File]::WriteAllText((Join-Path $workingDestination 'mygo-runtime.json'),($metadata | ConvertTo-Json),[Text.UTF8Encoding]::new($false))
+ [IO.Directory]::Move($workingDestination,$destinationPath)
+} finally {
+ if (Test-Path -LiteralPath $workingDestination) { Remove-Item -LiteralPath $workingDestination -Recurse -Force -ErrorAction SilentlyContinue }
+}
 $global:LASTEXITCODE=0
 Write-Output $destinationPath

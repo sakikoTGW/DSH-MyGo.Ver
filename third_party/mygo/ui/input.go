@@ -109,6 +109,12 @@ func (rt *engine) event(ev platform.SurfaceEvent) (taken bool) {
 		}
 	case platform.PointerMove:
 		rt.pointerMove(x, y)
+		// Only an explicitly marked button can hand its press to the
+		// window. Cancel it before the native move loop takes capture.
+		if s := rt.pressed; s != nil && s.windowDragReady() {
+			rt.pointerCancel(0)
+			rt.host.startDrag()
+		}
 	case platform.PointerDown:
 		rt.pointerMove(x, y)
 		rt.pointerDevice(ev)
@@ -553,6 +559,12 @@ func (s *state) pointer(rt *engine) (x, y float32) {
 
 const interactive = flagClickable | flagFocusable | flagEditable | flagSelectable | flagDragWindow | flagDraggable | flagTrackPointer
 
+func (s *state) windowDragReady() bool {
+	const both = flagClickable | flagDragWindow
+	return s.pressButton == 0 && s.drag.far && s.flags&both == both &&
+		s.flags&(flagEditable|flagSelectable|flagDraggable|flagTrackPointer|flagDisabled) == 0
+}
+
 // dragRegionAt reports whether a finger landing at x, y moves the
 // window, as a press of the first button does there (pointerDown): the
 // first interactive element under it is a drag region (DragWindow) and
@@ -845,7 +857,7 @@ func (rt *engine) pointerUp(button, clicks int, canceled bool) {
 	if inside && s.flags&flagDisabled == 0 && !canceled {
 		switch button {
 		case 0:
-			if s.dragRec.dragged(rt, s) {
+			if s.dragRec.dragged(rt, s) || s.windowDragReady() {
 				break // it moved the element (Draggable): no click
 			}
 			if clicks > 1 {

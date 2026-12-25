@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"dsh-mygo/internal/core/workspace"
-	"dsh-mygo/internal/plugins/slotsapi"
+	"dsh-mygo/internal/plugins/shared/slotsapi"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -41,8 +41,7 @@ func rightbarFixture(t *testing.T) *desktop {
 	// (official_rightbar_layout.go): a test starts on the 45% first-open width.
 	rightbarWidthPreference = rightbarWidthState{}
 	rightbarDragState = rightbarDrag{}
-	jobsPanel = jobsPanelState{}
-	sessionPanel = sessionPanelState{}
+	a.jobsPanels = nil
 	rightbarJobSource = nil
 	t.Cleanup(func() { rightbarJobSource = nil })
 	return a
@@ -169,20 +168,22 @@ func TestRightbarPanelGeometry(t *testing.T) {
 // falls back to the 280px overlay (ui-session-panel/README.zh.md:33,39).
 func TestSessionPanelDockAndOverlayGeometry(t *testing.T) {
 	a := rightbarFixture(t)
-	var width float32
-	var overlay bool
-	wide := ui.NewTester(func(c *ui.Context) { width, overlay = a.sessionPanelLayout(c) }, 1920, 900)
+	var panel sessionPanelPlacement
+	a.nativeWorkspace.sessions[a.sessionID].open = false
+	wide := ui.NewTester(func(c *ui.Context) { panel = a.sessionPanelLayout(c) }, 1920, 900)
 	wide.Frame()
-	if overlay {
-		t.Fatalf("panel should dock at 1920px, got overlay %v", width)
+	if panel.overlay || panel.width < sessionPanelMinWidth || panel.width > sessionPanelMaxWidth {
+		t.Fatalf("panel at 1920px = %+v, want docked 300..360", panel)
 	}
-	if width < sessionPanelMinWidth || width > sessionPanelMaxWidth {
-		t.Fatalf("docked panel width = %v, want 300..360", width)
+	a.nativeWorkspace.sessions[a.sessionID].open = true
+	wide.Frame()
+	if !panel.overlay || panel.width != sessionPanelOverlayW {
+		t.Fatalf("open rightbar must count against the available space: %+v", panel)
 	}
-	narrow := ui.NewTester(func(c *ui.Context) { width, overlay = a.sessionPanelLayout(c) }, 1448, 838)
+	narrow := ui.NewTester(func(c *ui.Context) { panel = a.sessionPanelLayout(c) }, 1448, 838)
 	narrow.Frame()
-	if !overlay || width != sessionPanelOverlayW {
-		t.Fatalf("panel at 1448px = %v overlay=%v, want 280px overlay", width, overlay)
+	if !panel.overlay || panel.width != sessionPanelOverlayW {
+		t.Fatalf("panel at 1448px = %+v, want 280px overlay", panel)
 	}
 }
 
@@ -191,10 +192,12 @@ func TestSessionPanelDockAndOverlayGeometry(t *testing.T) {
 // folder row, and hides again (ui-session-panel/README.zh.md:12,53,55).
 func TestSessionPanelToggleShowsEnvironmentSection(t *testing.T) {
 	a := rightbarFixture(t)
+	a.transcript.set([]transcriptMessage{{ID: "message", Role: "user", Text: "hello"}})
+	a.nativeWorkspace.sessions[a.sessionID].open = false
 	view := ui.NewTester(func(c *ui.Context) {
 		ui.Column(c).Fill().Children(func() {
 			a.sessionPanelToggle(c)
-			a.sessionPanelDocked(c)
+			a.sessionPanelView(c)
 		})
 	}, 1920, 900)
 	if !view.HasText("显示会话面板") {
@@ -312,7 +315,7 @@ func TestDocumentPreviewBinarySuffixStartsNoRead(t *testing.T) {
 // (ui-sidebar-browser/README.zh.md:28,59 and locales.ts error.*).
 func TestBrowserPanelURLCopy(t *testing.T) {
 	cases := []struct{ input, want, problem string }{
-		{"example.com", "https://example.com", ""},
+		{"example.com", "https://example.com/", ""},
 		{"http://127.0.0.1:5173/app", "http://127.0.0.1:5173/app", ""},
 		{"", "", "请输入地址。"},
 		{"file:///C:/notes.md", "", "只支持 HTTP 和 HTTPS 地址；本地文件请使用文档预览。"},

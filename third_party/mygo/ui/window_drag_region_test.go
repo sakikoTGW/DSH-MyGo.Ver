@@ -6,6 +6,39 @@ import (
 	"github.com/egoist/mygo/internal/platform"
 )
 
+type windowDragTestHost struct {
+	host
+	moves int
+}
+
+func (h *windowDragTestHost) startDrag() { h.moves++ }
+
+func TestDragWindowButtonSeparatesClicksFromMoves(t *testing.T) {
+	clicks := 0
+	tt := NewTester(func(c *Context) {
+		if ButtonBase(c).Size(240, 40).DragWindow().Clicked() {
+			clicks++
+		}
+	}, 240, 40)
+	h := &windowDragTestHost{host: tt.rt.host}
+	tt.rt.host = h
+	tt.Frame()
+	tt.Press(40, 20)
+	tt.Move(42, 20)
+	tt.Release(42, 20)
+	tt.Press(40, 20)
+	tt.Move(44, 20)
+	tt.Move(58, 20)
+	tt.Release(40, 20)
+	tt.Press(40, 20)
+	tt.Release(56, 20) // coalesced release is too late to start a move
+	tt.ClickAt(40, 20)
+	tt.Frame()
+	if h.moves != 1 || clicks != 2 {
+		t.Fatalf("got %d moves, %d clicks, want 1 move and 2 clicks", h.moves, clicks)
+	}
+}
+
 // DragRegionAt tells a backend whether a finger landing would move the
 // window, which Windows then leaves to the system's mouse (#1712): on a
 // DragWindow handle, not on a button inside it, the content below, or a

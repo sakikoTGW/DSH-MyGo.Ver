@@ -76,6 +76,10 @@ export function accountText(dictionaries) {
  * @returns the service plugin fork; await it before loading CLI connector bundles.
  */
 export async function registerNativeCLIAccounts(root, { Service, commandTimeoutMs = 30_000, contextOrder = 220 }) {
+    // 0.2.3 mounts the official cliAccounts service itself. Reuse it instead of
+    // constructing a second Service with the same name, which Cordis refuses.
+    const existing = root.get?.('cliAccounts', false);
+    if (existing !== undefined && existing !== null && typeof existing.register === 'function') return existing;
     if (typeof Service !== 'function') throw new TypeError('cliAccounts: pass the installed Cordis Service class');
     if (!Number.isInteger(commandTimeoutMs) || commandTimeoutMs < 1 || commandTimeoutMs > 2_147_483_647) {
         throw new RangeError('cliAccounts: commandTimeoutMs must be between 1 and 2147483647');

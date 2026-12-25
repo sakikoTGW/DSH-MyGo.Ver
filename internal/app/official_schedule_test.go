@@ -45,24 +45,35 @@ func TestScheduleNewButtonsReturnToConversationWithoutDirectCreateForm(t *testin
 	}
 }
 
-func TestScheduleExpectedSnapshotExcludesCatalogMetadata(t *testing.T) {
-	record := scheduleRecord{
-		ID: "task-1", Kind: "weekly", Title: "Weekly", Prompt: "check",
-		Time: "09:00:00", TimeZone: "Asia/Shanghai", Weekdays: []int{1, 3},
-		ScheduledAt: "2026-11-23T01:00:00Z",
+func TestScheduleEditUsesReadRevisionWithoutSessionBinding(t *testing.T) {
+	var record scheduleRecord
+	if err := json.Unmarshal([]byte(`{"id":"task-1","kind":"every","title":"Before","prompt":"check","everySeconds":3600,"updatedAt":"2026-12-05T08:00:00.000Z","target":{"kind":"new","create":{}}}`), &record); err != nil {
+		t.Fatal(err)
 	}
-	snapshot := scheduleExpected(record)
-	if _, ok := snapshot["sessionId"]; ok {
-		t.Fatal("expected snapshot must not contain sessionId")
+	a := &desktop{}
+	a.schedule.SelectedID = record.ID
+	a.schedule.Form = scheduleFormFromRecord(record, "")
+	a.schedule.Form.Title = "After"
+	var request map[string]any
+	a.schedule.call = func(service, method string, args []any, done func(json.RawMessage, error)) {
+		switch method {
+		case "edit":
+			request = args[0].(map[string]any)
+			done(json.RawMessage(`{"id":"task-1","kind":"every","title":"After","prompt":"check","everySeconds":3600,"updatedAt":"2026-12-05T08:01:00.000Z","target":{"kind":"new","create":{}},"status":"active"}`), nil)
+		case "catalog":
+			done(json.RawMessage(`[]`), nil)
+		default:
+			t.Fatalf("unexpected call %s.%s", service, method)
+		}
 	}
-	if _, ok := snapshot["status"]; ok {
-		t.Fatal("expected snapshot must not contain status")
+	a.scheduleSave(record)
+	if request["action"] != "update" || request["expectedUpdatedAt"] != "2026-12-05T08:00:00.000Z" {
+		t.Fatalf("edit lost the version read by the form: %#v", request)
 	}
-	if _, ok := snapshot["lastDelivery"]; ok {
-		t.Fatal("expected snapshot must not contain lastDelivery")
-	}
-	if got := snapshot["weekdays"]; !reflect.DeepEqual(got, []int{1, 3}) {
-		t.Fatalf("weekdays snapshot = %#v", got)
+	for _, key := range []string{"sessionId", "expected", "title", "change"} {
+		if _, exists := request[key]; exists {
+			t.Fatalf("legacy request field %s still reaches the SDK: %#v", key, request)
+		}
 	}
 }
 
@@ -116,6 +127,9 @@ func TestScheduleDecodeArrayHasNoSyntheticRows(t *testing.T) {
 	if err := scheduleDecodeArray([]byte(`{"records":[]}`), &rows); err != nil {
 		t.Fatal(err)
 	}
+	if err := scheduleDecodeArray([]byte(`{"items":[],"shown":0,"total":0,"limit":100,"offset":0}`), &rows); err != nil {
+		t.Fatal(err)
+	}
 	if len(rows) != 0 {
 		t.Fatalf("wrapped empty response produced rows: %#v", rows)
 	}
@@ -134,9 +148,9 @@ func TestScheduleAtContentSaveReadbackOmitsUnchangedTiming(t *testing.T) {
 	a.schedule.call = func(service, method string, args []any, done func(json.RawMessage, error)) {
 		methods = append(methods, service+"."+method)
 		switch method {
-		case "update":
+		case "edit":
 			updateRequest = args[0].(map[string]any)
-			done(json.RawMessage(`{"id":"task-1","updated":true,"record":{"id":"task-1","kind":"at","title":"After","prompt":"check","scheduledAt":"2026-11-21T00:20:00Z"}}`), nil)
+			done(json.RawMessage(`{"id":"task-1","kind":"at","title":"After","prompt":"check","scheduledAt":"2026-11-21T00:20:00Z"}`), nil)
 		case "catalog":
 			done(json.RawMessage(`[{"id":"task-1","kind":"at","title":"After","prompt":"check","scheduledAt":"2026-11-21T00:20:00Z","sessionId":"session-a","status":"active"}]`), nil)
 		default:
@@ -144,11 +158,15 @@ func TestScheduleAtContentSaveReadbackOmitsUnchangedTiming(t *testing.T) {
 		}
 	}
 	a.scheduleSave(record)
-	if !reflect.DeepEqual(methods, []string{"schedule.update", "schedule.catalog"}) {
+	if !reflect.DeepEqual(methods, []string{"schedule.edit", "schedule.catalog"}) {
 		t.Fatalf("methods = %#v", methods)
 	}
-	if _, ok := updateRequest["change"]; ok {
-		t.Fatal("content-only update must omit change")
+	patch, ok := updateRequest["patch"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing edit patch: %#v", updateRequest)
+	}
+	if _, ok := patch["timing"]; ok {
+		t.Fatal("content-only update must omit timing")
 	}
 	if got := a.schedule.Detail.Title; got != "After" {
 		t.Fatalf("readback title = %q", got)
@@ -165,7 +183,7 @@ func TestScheduleSelectionIgnoresStaleReadback(t *testing.T) {
 	a.schedule.Catalog = []scheduleCatalogEntry{rowA, rowB}
 	var callbacks []func(json.RawMessage, error)
 	a.schedule.call = func(service, method string, args []any, done func(json.RawMessage, error)) {
-		if method != "list" {
+		if method != "view" {
 			t.Fatalf("unexpected method %s.%s", service, method)
 		}
 		callbacks = append(callbacks, done)
@@ -175,7 +193,7 @@ func TestScheduleSelectionIgnoresStaleReadback(t *testing.T) {
 	if len(callbacks) != 2 {
 		t.Fatalf("list callbacks = %d", len(callbacks))
 	}
-	callbacks[0](json.RawMessage(`[{"id":"a","kind":"daily","title":"stale A","prompt":"old"}]`), nil)
+	callbacks[0](json.RawMessage(`{"id":"a","kind":"daily","title":"stale A","prompt":"old"}`), nil)
 	if a.schedule.SelectedID != "b" || a.schedule.Detail == nil || a.schedule.Detail.ID != "b" || a.schedule.Detail.Title != "B" {
 		t.Fatalf("stale callback changed current selection: selected=%q detail=%#v", a.schedule.SelectedID, a.schedule.Detail)
 	}
@@ -189,7 +207,11 @@ func TestScheduleDeleteReadbackAndHistoryPagination(t *testing.T) {
 	var historyCalls int
 	a.schedule.call = func(service, method string, args []any, done func(json.RawMessage, error)) {
 		switch method {
-		case "delete":
+		case "edit":
+			request := args[0].(map[string]any)
+			if request["action"] != "delete" {
+				t.Fatalf("delete action = %#v", request)
+			}
 			done(json.RawMessage(`{"id":"task-1","deleted":true}`), nil)
 		case "catalog":
 			done(json.RawMessage(`[]`), nil)
@@ -249,9 +271,9 @@ func TestScheduleAtTimingEditSendsUTC(t *testing.T) {
 	var updateRequest map[string]any
 	a.schedule.call = func(service, method string, args []any, done func(json.RawMessage, error)) {
 		switch method {
-		case "update":
+		case "edit":
 			updateRequest = args[0].(map[string]any)
-			done(json.RawMessage(`{"id":"task-at","updated":true,"record":{"id":"task-at","kind":"at","title":"one shot","prompt":"check","scheduledAt":"2026-11-21T01:20:00Z"}}`), nil)
+			done(json.RawMessage(`{"id":"task-at","kind":"at","title":"one shot","prompt":"check","scheduledAt":"2026-11-21T01:20:00Z"}`), nil)
 		case "catalog":
 			done(json.RawMessage(`[{"id":"task-at","kind":"at","title":"one shot","prompt":"check","scheduledAt":"2026-11-21T01:20:00Z","sessionId":"session-a","status":"active"}]`), nil)
 		default:
@@ -259,9 +281,13 @@ func TestScheduleAtTimingEditSendsUTC(t *testing.T) {
 		}
 	}
 	a.scheduleSave(record)
-	change, ok := updateRequest["change"].(map[string]any)
+	patch, ok := updateRequest["patch"].(map[string]any)
 	if !ok {
-		t.Fatalf("update change = %#v", updateRequest["change"])
+		t.Fatalf("edit patch = %#v", updateRequest)
+	}
+	change, ok := patch["timing"].(map[string]any)
+	if !ok {
+		t.Fatalf("edit timing = %#v", patch["timing"])
 	}
 	at, ok := change["at"].(map[string]any)
 	if !ok || at["date"] != "2026-11-21" || at["time"] != "01:20:00" || at["time_zone"] != "UTC" {
@@ -320,11 +346,13 @@ func TestScheduleCreateUsesSessionAndAuthoritativeReadback(t *testing.T) {
 		methods = append(methods, service+"."+method)
 		switch method {
 		case "create":
-			if args[0] != "session-a" {
-				t.Fatalf("create session = %#v", args[0])
+			if len(args) != 1 {
+				t.Fatalf("create takes one request: %#v", args)
 			}
-			request := args[1].(map[string]any)
-			if request["every_seconds"] != 3600 || request["title"] != "Hourly" {
+			request := args[0].(map[string]any)
+			timing := request["timing"].(map[string]any)
+			target := request["target"].(map[string]any)
+			if timing["every_seconds"] != 3600 || request["title"] != "Hourly" || target["kind"] != "session" || target["sessionId"] != "session-a" {
 				t.Fatalf("create request = %#v", request)
 			}
 			done(json.RawMessage(`{"id":"created-1","kind":"every","title":"Hourly","prompt":"check","everySeconds":3600}`), nil)

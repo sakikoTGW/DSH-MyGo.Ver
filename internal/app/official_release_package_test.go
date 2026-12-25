@@ -10,6 +10,32 @@ import (
 	"testing"
 )
 
+func TestReleaseShellValidationAcceptsBuiltCommandPackage(t *testing.T) {
+	for _, path := range []string{"dsh-mygo", "dsh-mygo/cmd/dsh-mygo"} {
+		if !validAppShellBuildPath(path) {
+			t.Fatalf("built shell path %q was rejected", path)
+		}
+	}
+	for _, path := range []string{"", "other", "dsh-mygo/cmd/other", "evil/dsh-mygo/cmd/dsh-mygo"} {
+		if validAppShellBuildPath(path) {
+			t.Fatalf("foreign shell path %q was accepted", path)
+		}
+	}
+}
+
+func TestReleaseManifestAcceptsGitHubReleaseAssetContentType(t *testing.T) {
+	body := []byte(`{"product":"DSH-MyGo","version":"1.2.3","format":"bundle","target":"` + runtime.GOOS + "-" + runtime.GOARCH + `","url":"https://example.invalid/DSH-MyGo.zip","sha256":"` + strings.Repeat("a", 64) + `"}`)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(body)
+	}))
+	defer server.Close()
+	manifest, err := fetchAppUpdateManifest(context.Background(), server.URL)
+	if err != nil || manifest.Version != "1.2.3" {
+		t.Fatalf("GitHub asset content type rejected: %+v / %v", manifest, err)
+	}
+}
+
 func TestReleaseManifestAcceptsPowerShellUTF8BOM(t *testing.T) {
 	body := []byte("\xef\xbb\xbf" + `{"product":"DSH-MyGo","version":"1.2.3","format":"bundle","target":"` + runtime.GOOS + "-" + runtime.GOARCH + `","url":"https://example.invalid/DSH-MyGo.zip","sha256":"` + strings.Repeat("a", 64) + `"}`)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

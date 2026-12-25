@@ -1,9 +1,13 @@
 package app
 
 import (
+	"image/png"
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"dsh-mygo/internal/host/dsh"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -30,6 +34,47 @@ func chooseOfficialViewMenu(t *testing.T, view *ui.Tester, label string) {
 		t.Fatalf("no sidebar toggle for %q", label)
 	default:
 		t.Fatalf("menu command %q no longer exists: the official shell has no menu bar", label)
+	}
+}
+
+func TestSessionRenameShortcutDialogSurvivesCollapsedSidebar(t *testing.T) {
+	a := &desktop{
+		client:       &dsh.Client{},
+		sessionID:    "session-1",
+		sessionTitle: "Host title",
+		sessionNames: map[string]string{
+			"session-1": "Local title",
+		},
+		sidebarCollapsed: true,
+	}
+	view := ui.NewTester(func(c *ui.Context) {
+		a.runOfficialShortcut(c, "session.rename", 0)
+		a.sessionRenameOverlay(c)
+	}, 1024, 768)
+	view.SetLocale("zh-CN")
+	view.Frame()
+	field, ok := view.AccessByRole(ui.RoleTextField, "会话名称")
+	if !ok {
+		t.Fatalf("rename dialog disappeared with collapsed sidebar: %v", view.AccessAll())
+	}
+	if field.Value != "Local title" {
+		t.Fatalf("rename shortcut ignored local display name: got %q", field.Value)
+	}
+	if output := os.Getenv("DSH_AUDIT_RENAME_SCREENSHOT"); output != "" {
+		if err := os.MkdirAll(filepath.Dir(output), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		file, err := os.Create(output)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := png.Encode(file, view.Image()); err != nil {
+			_ = file.Close()
+			t.Fatal(err)
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

@@ -264,6 +264,55 @@ func TestControllerSearch(t *testing.T) {
 	}
 }
 
+func TestControllerShowHiddenUpdatesTreeAndRepeatsTheCurrentSearch(t *testing.T) {
+	controller, fs := controllerFixture(t)
+	fs.set("/w",
+		WorkspaceDirectoryEntry{Name: ".env", Type: KindFile},
+		WorkspaceDirectoryEntry{Name: "README.md", Type: KindFile},
+	)
+	controller.Start()
+	if input := controller.TreeInput(""); len(VisibleRows(*input, nil)) != 1 {
+		t.Fatalf("hidden entry appeared before enabling it: %+v", VisibleRows(*input, nil))
+	}
+
+	query := ".env"
+	controller.State.Pane("pane").Query = query
+	preferences := DefaultSearchPreferences()
+	searchCalls := make(chan bool, 2)
+	search := func(_ string, request WorkspaceSearchRequest, _ <-chan struct{}) (WorkspaceSearchAnswer, *RemoteFailure) {
+		searchCalls <- request.IncludeHidden
+		if request.IncludeHidden {
+			return WorkspaceSearchAnswer{Matches: []SearchMatch{{Path: ".env", Kind: KindFile}}}, nil
+		}
+		return WorkspaceSearchAnswer{}, nil
+	}
+	controller.Search(search, preferences)
+	if includeHidden := <-searchCalls; includeHidden {
+		t.Fatal("initial search unexpectedly included hidden entries")
+	}
+	waitFor(t, func() bool {
+		result := controller.Snapshot().Search
+		return result != nil && !result.Pending && result.Result != nil
+	})
+
+	controller.SetShowHidden(true)
+	preferences.ShowHidden = true
+	controller.RetrySearch(search, preferences)
+	if includeHidden := <-searchCalls; !includeHidden {
+		t.Fatal("same-query refresh did not apply the hidden-entry preference")
+	}
+	waitFor(t, func() bool {
+		result := controller.Snapshot().Search
+		return result != nil && !result.Pending && result.Result != nil && result.Result.Count == 1
+	})
+	if input := controller.TreeInput(""); len(VisibleRows(*input, nil)) != 2 {
+		t.Fatalf("enabling hidden entries did not update the workspace tree: %+v", VisibleRows(*input, nil))
+	}
+	if input := controller.SearchTreeInput(""); input == nil || len(VisibleRows(*input, nil)) != 1 || VisibleRows(*input, nil)[0].Node.Entry.Name != ".env" {
+		t.Fatalf("same query did not reveal the hidden match: %+v", input)
+	}
+}
+
 func TestControllerSearchFailureAndRetry(t *testing.T) {
 	controller, _ := controllerFixture(t)
 	controller.Start()
@@ -294,6 +343,131 @@ func TestControllerSearchFailureAndRetry(t *testing.T) {
 	}
 	if calls != 2 {
 		t.Fatalf("search calls = %d, want 2", calls)
+	}
+}
+
+func TestControllerRestartsWatchAfterDirectoryRemovalAndRecreation(t *testing.T) {
+	controller, fs := controllerFixture(t)
+	t.Cleanup(controller.Close)
+	const child, grandchild = "/w/src", "/w/src/util"
+	fs.set(child,
+		WorkspaceDirectoryEntry{Name: "main.go", Type: KindFile},
+		WorkspaceDirectoryEntry{Name: "util", Type: KindDirectory},
+	)
+	fs.set(grandchild, WorkspaceDirectoryEntry{Name: "path.go", Type: KindFile})
+	watchStarts := map[string]int{}
+	controller.Deps.Watch = func(dir string, changed func()) (func(), error) {
+		watchStarts[dir]++
+		return fs.watch(dir, changed)
+	}
+	controller.Start()
+	controller.Toggle(TreeEntry{Path: child, Name: "src"}, true)
+	controller.Toggle(TreeEntry{Path: grandchild, Name: "util"}, true)
+	if watchStarts[child] != 1 || watchStarts[grandchild] != 1 {
+		t.Fatalf("initial child/grandchild watch starts = %d/%d, want 1/1", watchStarts[child], watchStarts[grandchild])
+	}
+
+	// The child watch reports its directory loss, then its stream ends.
+	fs.mu.Lock()
+	fs.failures[child] = errors.New("directory removed")
+	fs.mu.Unlock()
+	fs.fire(t, child)
+	fs.set("/w", WorkspaceDirectoryEntry{Name: "README.md", Type: KindFile})
+	fs.fire(t, "/w")
+	if fs.isWatched(child) || fs.isWatched(grandchild) {
+		t.Fatal("parent reconciliation left a removed directory subtree watched")
+	}
+
+	// The same paths appear again and are expanded as new directories.
+	fs.mu.Lock()
+	delete(fs.failures, child)
+	fs.mu.Unlock()
+	fs.set("/w",
+		WorkspaceDirectoryEntry{Name: "src", Type: KindDirectory},
+		WorkspaceDirectoryEntry{Name: "README.md", Type: KindFile},
+	)
+	fs.set(child,
+		WorkspaceDirectoryEntry{Name: "main.go", Type: KindFile},
+		WorkspaceDirectoryEntry{Name: "util", Type: KindDirectory},
+	)
+	fs.fire(t, "/w")
+	controller.Toggle(TreeEntry{Path: child, Name: "src"}, true)
+	controller.Toggle(TreeEntry{Path: grandchild, Name: "util"}, true)
+	if watchStarts[child] != 2 || watchStarts[grandchild] != 2 || !fs.isWatched(child) || !fs.isWatched(grandchild) {
+		t.Fatalf("child/grandchild starts=%d/%d active=%t/%t, want two fresh watches", watchStarts[child], watchStarts[grandchild], fs.isWatched(child), fs.isWatched(grandchild))
+	}
+}
+
+// TestControllerReloadPreservesExpandedDirectories checks the official
+// workspace README.md:67 behavior: refresh in place without folding open folders.
+func TestControllerReloadPreservesExpandedDirectories(t *testing.T) {
+	controller, fs := controllerFixture(t)
+	t.Cleanup(controller.Close)
+	controller.Start()
+	controller.Toggle(TreeEntry{Path: "/w/src", Name: "src"}, true)
+	controller.Reload()
+	tree, ok := controller.State.Tree("pane")
+	if !ok {
+		t.Fatal("reload removed the pane tree")
+	}
+	for _, path := range []string{"/w", "/w/src"} {
+		if !containsPath(tree.Expanded, path) {
+			t.Errorf("expanded paths after reload = %v, missing %q", tree.Expanded, path)
+		}
+	}
+	if !fs.isWatched("/w") || !fs.isWatched("/w/src") {
+		t.Fatalf("reload lost watches for still-open directories: %+v", fs.watched)
+	}
+}
+
+// TestControllerCollapseReleasesSubtreeWatches checks closing a parent drops
+// the watches of its descendants too (directory-node.ts:76-86,111-116).
+func TestControllerCollapseReleasesSubtreeWatches(t *testing.T) {
+	controller, fs := controllerFixture(t)
+	t.Cleanup(controller.Close)
+	const child, grandchild = "/w/src", "/w/src/util"
+	fs.set(child, WorkspaceDirectoryEntry{Name: "util", Type: KindDirectory})
+	fs.set(grandchild, WorkspaceDirectoryEntry{Name: "main.go", Type: KindFile})
+	controller.Start()
+	controller.Toggle(TreeEntry{Path: child, Name: "src"}, true)
+	controller.Toggle(TreeEntry{Path: grandchild, Name: "util"}, true)
+	if !fs.isWatched(child) || !fs.isWatched(grandchild) {
+		t.Fatalf("setup did not watch subtree: child=%t grandchild=%t", fs.isWatched(child), fs.isWatched(grandchild))
+	}
+
+	controller.Toggle(TreeEntry{Path: child, Name: "src"}, false)
+	if fs.isWatched(child) || fs.isWatched(grandchild) {
+		t.Fatalf("collapsing parent kept descendant watch: child=%t grandchild=%t", fs.isWatched(child), fs.isWatched(grandchild))
+	}
+}
+
+func TestFileTreeControllerTruncatedListingNote(t *testing.T) {
+	controller, fs := controllerFixture(t)
+	t.Cleanup(controller.Close)
+	fs.listings["/w"] = DirLevel{
+		Entries:   []WorkspaceDirectoryEntry{{Name: "README.md", Type: KindFile}},
+		Truncated: true,
+	}
+	controller.Start()
+	input := controller.TreeInput("")
+	if input == nil || !input.Directories["/w"].Truncated {
+		t.Fatalf("truncated listing lost its tree flag: %+v", input)
+	}
+	rows := VisibleRows(*input, nil)
+	if len(rows) != 2 || rows[0].Kind != RowEntry || rows[1].Note != NoteTruncated {
+		t.Fatalf("truncated listing rows = %+v; want file then truncation note", rows)
+	}
+
+	fs.set("/w", WorkspaceDirectoryEntry{Name: "README.md", Type: KindFile})
+	controller.Reload()
+	input = controller.TreeInput("")
+	if input == nil || input.Directories["/w"].Truncated {
+		t.Fatalf("complete reload kept its truncation flag: %+v", input)
+	}
+	for _, row := range VisibleRows(*input, nil) {
+		if row.Note == NoteTruncated {
+			t.Fatalf("complete reload kept its truncation note: %+v", row)
+		}
 	}
 }
 

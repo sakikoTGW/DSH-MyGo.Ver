@@ -90,13 +90,27 @@ func (r *Runtime) remoteInvoke(vm *goja.Runtime, callerCtx *goja.Object, namespa
 		return remoteFailureFieldsPromise(vm, code, message, details)
 	}
 	count := int(metadata.Get("argumentCount").ToInteger())
-	hasSignal := metadata.Get("cancellation").ToBoolean() && len(values) == count+1
-	if len(values) != count && !hasSignal {
-		return assemblyFailure("gateway/arguments-invalid", "Remote method received an unexpected argument count", map[string]any{"endpoint": namespace + "/" + method, "expected": count, "actual": len(values)})
+	minimum := count
+	if value := metadata.Get("minimumArgumentCount"); sessionsPresent(value) {
+		minimum = int(value.ToInteger())
 	}
+	if minimum < 0 || minimum > count {
+		return assemblyFailure("gateway/result-invalid", "Remote descriptor has invalid argument bounds", nil)
+	}
+	hasSignal := metadata.Get("cancellation").ToBoolean() && len(values) == count+1
+	argumentValues := values
 	var signal goja.Value
 	if hasSignal {
 		signal = values[count]
+		argumentValues = values[:count]
+	}
+	if len(argumentValues) < minimum || len(argumentValues) > count {
+		return assemblyFailure("gateway/arguments-invalid", "Remote method received an unexpected argument count", map[string]any{"endpoint": namespace + "/" + method, "minimum": minimum, "expected": count, "actual": len(values)})
+	}
+	// Explicit undefined optional tails are omitted on the JSON wire. Null is
+	// retained and validated by the official descriptor, never treated as absent.
+	for len(argumentValues) > minimum && goja.IsUndefined(argumentValues[len(argumentValues)-1]) {
+		argumentValues = argumentValues[:len(argumentValues)-1]
 	}
 	contextName := ""
 	if contextValue := metadata.Get("context"); sessionsPresent(contextValue) {
@@ -107,9 +121,9 @@ func (r *Runtime) remoteInvoke(vm *goja.Runtime, callerCtx *goja.Object, namespa
 		code, message, details := remoteFailure(err)
 		return assemblyFailure(code, message, details)
 	}
-	args := make([]any, count)
+	args := make([]any, len(argumentValues))
 	for index := range args {
-		args[index] = exportValue(values[index])
+		args[index] = exportValue(argumentValues[index])
 	}
 	payload := map[string]any{"namespace": namespace, "method": method, "args": args}
 	var identityWork func() (any, error)

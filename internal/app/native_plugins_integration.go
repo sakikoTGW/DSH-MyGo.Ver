@@ -2,25 +2,23 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"dsh-mygo/internal/host/dsh"
-	"dsh-mygo/internal/plugins/kernel/slots"
 	"dsh-mygo/internal/plugins/nativeplugin"
-	"dsh-mygo/internal/plugins/nativeplugin/primitives"
+	"dsh-mygo/internal/plugins/shared/primitives"
+	"dsh-mygo/internal/plugins/shared/slots"
 	"dsh-mygo/internal/ui/commandui"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
 // native_plugins_integration.go is the application half of the native plugin
-// runtime (`internal/nativeplugin`, goja engine, IR v0). It owns exactly four
+// runtime (`internal/plugins/nativeplugin`, goja engine, IR v0). It owns exactly four
 // things:
 //
 //  1. binding the official component tables and artwork once per process,
@@ -33,30 +31,36 @@ import (
 //  4. the host services a plugin may reach: locale, links, clipboard, the
 //     existing internal/dsh protocol, and the clock.
 //
-// The visible surface is the "原生插件" block in the plugin management page
+// The visible surface is the installed list in the plugin management page
 // (official_plugins_native.go). No rendering happens here.
 
 // nativePluginsState records the launch: what loaded, what did not, and the
 // slot cleanups the host owns. Every field is written on the UI thread only.
 type nativePluginsState struct {
-	Events   nativeplugin.EventPublisher
-	Contexts *nativeplugin.TypertContextRegistry
-	Started  bool
-	Loading  bool
-	Loaded   bool
-	Bound    bool
-	Dir      string
-	Error    string
-	Took     time.Duration
-	Runtimes []*nativeplugin.Runtime
-	Failures []nativeplugin.LoadFailure
+	Events        nativeplugin.EventPublisher
+	Contexts      *nativeplugin.TypertContextRegistry
+	Commands      *nativeplugin.CommandRegistrations
+	InputTriggers *nativeInputTriggersService
+	ActionCards   *nativeActionCardsService
+	Started       bool
+	Loading       bool
+	Loaded        bool
+	Bound         bool
+	Dir           string
+	Error         string
+	Took          time.Duration
+	Runtimes      []*nativeplugin.Runtime
+	Failures      []nativeplugin.LoadFailure
 
 	Modules   *nativeModulesService
 	Revisions map[*nativeplugin.Runtime]string
 
 	// Dirs maps each loaded instance to the plugin directory it came from, so
 	// the plugin page can reload it; the runtime does not expose its directory.
-	Dirs map[*nativeplugin.Runtime]string
+	Dirs           map[*nativeplugin.Runtime]string
+	Disabled       map[string]nativePluginSummary
+	ToggleError    string
+	ToggleErrorDir string
 	// SlotCleanups holds one registration cleanup per instance, so a reload can
 	// replace the sections a plugin contributes instead of leaving stale ones.
 	SlotCleanups map[*nativeplugin.Runtime]func()
@@ -107,7 +111,7 @@ func bindNativePluginPrimitives() {
 // loadNativePluginsIn reads every plugin directory and builds the instances.
 // It touches no window and no UI state, so it can run on a goroutine; a panic
 // in the loader becomes one load failure instead of a dead application.
-func loadNativePluginsIn(stateDir string, services nativeplugin.HostServices, session ...string) (runtimes []*nativeplugin.Runtime, failures []nativeplugin.LoadFailure, dirs map[*nativeplugin.Runtime]string, err error) {
+func loadNativePluginsIn(stateDir string, services nativeplugin.HostServices, session ...string) (runtimes []*nativeplugin.Runtime, failures []nativeplugin.LoadFailure, index nativePluginIndex, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			failures = append(failures, nativeplugin.LoadFailure{
@@ -124,46 +128,24 @@ func loadNativePluginsIn(stateDir string, services nativeplugin.HostServices, se
 	if sessionID != "" {
 		boundSession = nativePluginSessionID(sessionID)
 	}
-	runtimes, failures = nativeplugin.LoadAll(stateDir, nativeplugin.Options{Host: services, Session: boundSession})
-	dirs = nativePluginDirs(stateDir, runtimes)
-	return runtimes, failures, dirs, nil
-}
-
-// nativePluginDirs maps each loaded instance back to its directory without
-// changing how the runtime loads: the loader returns instances, not paths, so
-// the state root is read once more and the package name is the join key.
-func nativePluginDirs(stateDir string, runtimes []*nativeplugin.Runtime) map[*nativeplugin.Runtime]string {
-	dirs := make(map[*nativeplugin.Runtime]string, len(runtimes))
-	if len(runtimes) == 0 {
-		return dirs
-	}
-	root := nativePluginStateDir(stateDir)
-	entries, err := os.ReadDir(root)
+	active, disabled, err := nativePluginScan(nativePluginStateDir(stateDir))
+	index = nativePluginIndex{Dirs: make(map[*nativeplugin.Runtime]string), Disabled: disabled}
 	if err != nil {
-		return dirs
+		return nil, nil, index, err
 	}
-	byName := make(map[string]string, len(entries))
-	for _, entry := range entries {
-		if !entry.IsDir() {
+	if services.CommandRegistrations == nil {
+		services.CommandRegistrations = &nativeplugin.CommandRegistrations{}
+	}
+	for _, dir := range active {
+		runtime, loadErr := nativeplugin.LoadDir(dir, nativeplugin.Options{Host: services, Session: boundSession})
+		if loadErr != nil {
+			failures = append(failures, nativeplugin.LoadFailure{Dir: dir, Plugin: filepath.Base(dir), Err: loadErr})
 			continue
 		}
-		dir := filepath.Join(root, entry.Name())
-		document, err := os.ReadFile(filepath.Join(dir, nativeplugin.IRFileName))
-		if err != nil {
-			continue
-		}
-		ir, err := nativeplugin.ParseIR(document)
-		if err != nil {
-			continue
-		}
-		if _, exists := byName[ir.Plugin.Name]; !exists {
-			byName[ir.Plugin.Name] = dir
-		}
+		runtimes = append(runtimes, runtime)
+		index.Dirs[runtime] = dir
 	}
-	for _, runtime := range runtimes {
-		dirs[runtime] = byName[runtime.PluginName()]
-	}
-	return dirs
+	return runtimes, failures, index, nil
 }
 
 // settingsSectionRegistered reports whether a settings destination is a
@@ -270,6 +252,9 @@ func (a *desktop) nativePluginHostServices() nativeplugin.HostServices {
 			"sidebarRight":            a.nativeSidebarRightServiceFace(),
 			"sidebarRightTabs":        a.nativeSidebarRightTabsFace(),
 			"nativeDocumentFetch":     &nativeDeliverableFetch{desktop: a},
+			"nativeFileActions":       a.nativeFileActionsFace(),
+			"inputTriggers":           a.nativeInputTriggersFace(),
+			"actionCards":             a.nativeActionCardsFace(),
 		},
 		Preload:              a.nativePreloadGlobals(),
 		RegisterShortcut:     a.registerNativeShortcut,
@@ -278,6 +263,7 @@ func (a *desktop) nativePluginHostServices() nativeplugin.HostServices {
 		CloseWindow:          a.closeNativeWindow,
 		ConsumeCommandToken:  a.consumeNativeCommandToken,
 		FocusCommandComposer: a.focusNativeCommandComposer,
+		CommandRegistrations: a.nativeCommandRegistrations(),
 		NotifyContextMenu:    a.notifyNativeContextMenu,
 		Sessions:             a.nativeSessionsCatalog(),
 	}
@@ -286,9 +272,10 @@ func (a *desktop) nativePluginHostServices() nativeplugin.HostServices {
 // nativeThemeFace returns the ctx.theme service for native plugins.
 func (a *desktop) nativeThemeFace() *nativeThemeService {
 	if a.nativeTheme == nil {
-		preference := a.clientTheme()
+		preference := a.clientThemePreference()
 		a.nativeTheme = newNativeThemeService(func() bool { return nativeSystemTheme() == "dark" })
 		a.nativeTheme.preference = preference
+		a.nativeTheme.events = a.nativePublicEvents()
 		a.nativeTheme.configure(a.nativeConfigFormsFace(), func() {
 			if a.window != nil {
 				a.window.Update(func() {
@@ -416,18 +403,10 @@ func (a *desktop) nativePluginHostCallUsing(caller context.Context, method strin
 	if payload != nil {
 		args = append(args, payload)
 	}
-	raw, err := client.Call(ctx, service, name, args...)
-	if err != nil {
-		return nil, err
+	if managementService(service) {
+		return client.AdminCallValue(ctx, service, name, args...)
 	}
-	if len(raw) == 0 {
-		return nil, nil
-	}
-	var value any
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return string(raw), nil
-	}
-	return value, nil
+	return client.CallValue(ctx, service, name, args...)
 }
 
 // nativePluginOpenRemoteStream uses the same connection and descriptor codec as
@@ -493,6 +472,11 @@ func (a *desktop) startNativePlugins() {
 	state.Started, state.Loading = true, true
 	state.Dir = nativePluginStateDir(a.stateDir)
 	services := a.nativePluginHostServices()
+	mygo.Theme.OnUpdated(func() {
+		if a.nativeTheme != nil {
+			a.nativeTheme.systemChanged()
+		}
+	})
 	stateDir, dir := a.stateDir, state.Dir
 	go func() {
 		started := time.Now()
@@ -502,41 +486,41 @@ func (a *desktop) startNativePlugins() {
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				report := []nativeplugin.LoadFailure{{Dir: dir, Err: fmt.Errorf("原生插件初始化崩溃：%v", recovered)}}
-				a.publishNativePlugins(nil, report, nil, nil, time.Since(started))
+				a.publishNativePlugins(nil, report, nativePluginIndex{}, nil, time.Since(started))
 			}
 		}()
 		bindNativePluginPrimitives()
-		runtimes, failures, dirs, err := loadNativePluginsIn(stateDir, services, a.sessionID)
-		a.publishNativePlugins(runtimes, failures, dirs, err, time.Since(started))
+		runtimes, failures, index, err := loadNativePluginsIn(stateDir, services, a.sessionID)
+		a.publishNativePlugins(runtimes, failures, index, err, time.Since(started))
 	}()
 }
 
 // publishNativePlugins hands a launch result to the UI thread. Nothing is
 // written to desktop state from the loader's goroutine.
-func (a *desktop) publishNativePlugins(runtimes []*nativeplugin.Runtime, failures []nativeplugin.LoadFailure, dirs map[*nativeplugin.Runtime]string, err error, took time.Duration) {
+func (a *desktop) publishNativePlugins(runtimes []*nativeplugin.Runtime, failures []nativeplugin.LoadFailure, index nativePluginIndex, err error, took time.Duration) {
 	if a.window == nil {
-		a.adoptNativePlugins(runtimes, failures, dirs, err, took)
+		a.adoptNativePlugins(runtimes, failures, index, err, took)
 		return
 	}
 	a.window.Update(func() {
-		a.adoptNativePlugins(runtimes, failures, dirs, err, took)
+		a.adoptNativePlugins(runtimes, failures, index, err, took)
 		a.window.Invalidate()
 	})
 }
 
 // adoptNativePlugins installs the loaded instances on the host: `settings.*`
-// contributions go straight into internal/kernel/slots, the rest land in the
+// contributions go straight into internal/plugins/shared/slots, the rest land in the
 // ordered catalogs the shell reads (runtime.md §11.5 step 3).
-func (a *desktop) adoptNativePlugins(runtimes []*nativeplugin.Runtime, failures []nativeplugin.LoadFailure, dirs map[*nativeplugin.Runtime]string, err error, took time.Duration) {
+func (a *desktop) adoptNativePlugins(runtimes []*nativeplugin.Runtime, failures []nativeplugin.LoadFailure, index nativePluginIndex, err error, took time.Duration) {
 	state := &a.nativePlugins
 	state.Loading, state.Loaded = false, true
 	state.Runtimes = runtimes
 	state.Failures = failures
 	state.Took = took
 	state.Bound = nativeplugin.Icons() != nil
-	state.Dirs = dirs
+	state.Dirs, state.Disabled = index.Dirs, index.Disabled
 	state.Revisions = map[*nativeplugin.Runtime]string{}
-	for runtime, dir := range dirs {
+	for runtime, dir := range state.Dirs {
 		state.Revisions[runtime] = nativeModulesRevision(dir)
 	}
 	defer a.nativeModulesFace().publishState()
@@ -556,7 +540,7 @@ func (a *desktop) adoptNativePlugins(runtimes []*nativeplugin.Runtime, failures 
 		state.SlotCleanups[runtime] = runtime.RegisterSlots()
 		// The bound session may have changed while the loader ran: bind each
 		// instance to the host's current session so session-scoped contributions
-		// mount from the first frame (internal/nativeplugin/slot_scope.go).
+		// mount from the first frame (internal/plugins/nativeplugin/slot_scope.go).
 		runtime.SetSession(a.sessionID)
 		a.bindNativePluginStoreScopes(runtime)
 	}
@@ -629,6 +613,7 @@ func (a *desktop) closeNativePlugins() {
 	state.Toast = nil
 	state.Runtimes = nil
 	state.Dirs = nil
+	state.Disabled = nil
 	state.ReloadErrors = nil
 	state.Reloading = nil
 }

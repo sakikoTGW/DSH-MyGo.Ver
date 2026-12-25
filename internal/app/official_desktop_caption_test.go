@@ -8,6 +8,45 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestWindowsDesktopCaptionButtonsFollowVisibleFill(t *testing.T) {
+	old := railChromeBackground
+	t.Cleanup(func() { railChromeBackground = old })
+	a := &desktop{}
+	// Start with the app-wide dark appearance over a light startup page,
+	// then change the same window's surfaces without changing that appearance.
+	railChromeBackground = ui.Hex("#f9fafb")
+	draw := a.startupView
+	view := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(ui.DarkTheme())
+		draw(c)
+	}, 1024, 600)
+	if a.titleButtonsTheme != mygo.ThemeLight {
+		t.Fatalf("startup buttons = %q, want dark glyphs", a.titleButtonsTheme)
+	}
+	check := func(want mygo.ThemeSource) {
+		t.Helper()
+		view.Frame()
+		if a.titleButtonsTheme != want {
+			t.Fatalf("button theme = %q, want %q", a.titleButtonsTheme, want)
+		}
+	}
+	draw = a.titleStrip
+	for _, palette := range hostDisplayPalettes {
+		railChromeBackground = ui.Hex(palette.Dark.Panel)
+		check(mygo.ThemeDark)
+		railChromeBackground = ui.Hex(palette.Light.Panel)
+		check(mygo.ThemeLight)
+	}
+	// Welcome and onboarding paint their own fill, independent of the rail.
+	draw = func(c *ui.Context) {
+		c.SetTheme(ui.LightTheme())
+		a.titleStripOn(c, ui.RGBA(24, 25, 28, .5))
+	}
+	check(mygo.ThemeDark)
+	draw = a.titleStrip
+	check(mygo.ThemeLight)
+}
+
 // Official app-frame.client.spec.tsx:236-250 keeps Windows caption controls
 // mounted at both wide and narrow sizes while the collapsed column is zero.
 // SidebarRoot.module.css:52-58,94-120 owns these exact caption positions.

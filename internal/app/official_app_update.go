@@ -76,6 +76,9 @@ type appUpdateState struct {
 var defaultAppUpdateURL string // injected by the Go release builder; never the Electron feed
 
 func (a *desktop) appUpdateURL() string {
+	if a.updateChannel() == "" {
+		return ""
+	}
 	endpoint := strings.TrimSpace(os.Getenv("DSH_MYGO_APP_UPDATE_URL"))
 	if endpoint == "" {
 		endpoint = defaultAppUpdateURL
@@ -175,14 +178,17 @@ func fetchAppUpdateManifest(ctx context.Context, endpoint string) (appUpdateMani
 	request.Header.Set("Accept", "application/json")
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		return appUpdateManifest{}, fmt.Errorf("Update check network request failed.")
+		return appUpdateManifest{}, fmt.Errorf("update check network request failed: %w", err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		return appUpdateManifest{}, fmt.Errorf("Update feed request failed.")
 	}
 	if raw := response.Header.Get("Content-Type"); raw != "" {
-		if mediaType, _, err := mime.ParseMediaType(raw); err != nil || mediaType != "application/json" {
+		mediaType, _, err := mime.ParseMediaType(raw)
+		// GitHub release assets are often served as octet-stream even for a
+		// .json asset; the body still has to parse as this product's manifest.
+		if err != nil || (mediaType != "application/json" && mediaType != "application/octet-stream" && mediaType != "binary/octet-stream" && mediaType != "text/plain") {
 			return appUpdateManifest{}, errors.New("Update feed returned an invalid content type")
 		}
 	}
@@ -197,10 +203,10 @@ func fetchAppUpdateManifest(ctx context.Context, endpoint string) (appUpdateMani
 	if manifest.Product != desktopProductName {
 		return appUpdateManifest{}, errors.New("update feed does not identify a DSH-MyGo release")
 	}
-	if manifest.Format != "" && manifest.Format != "shell" && manifest.Format != "bundle" {
+	if manifest.Format != "" && manifest.Format != "shell" && manifest.Format != "app" && manifest.Format != "bundle" {
 		return appUpdateManifest{}, errors.New("unsupported update artifact format")
 	}
-	if manifest.Format == "bundle" && manifest.Target != runtime.GOOS+"-"+runtime.GOARCH {
+	if manifest.Format != "shell" && manifest.Format != "" && manifest.Target != runtime.GOOS+"-"+runtime.GOARCH {
 		return appUpdateManifest{}, errors.New("update bundle target does not match this application")
 	}
 	if !validAppUpdateVersion(manifest.Version) {
@@ -223,18 +229,52 @@ func fetchAppUpdateManifest(ctx context.Context, endpoint string) (appUpdateMani
 
 // downloadAppUpdate streams the release binary to dest and verifies its hash.
 // A failed verification removes the staged file.
+var errAppUpdateDownloadIdle = errors.New("download received no data for too long; check your connection and retry")
+
 func downloadAppUpdate(ctx context.Context, endpoint, dest, wantSHA string, progress func(int64)) error {
+	return downloadAppUpdateWithIdleTimeoutAndSize(ctx, endpoint, dest, wantSHA, progress, 90*time.Second, 0)
+}
+
+func downloadAppUpdateWithExpectedSize(ctx context.Context, endpoint, dest, wantSHA string, expectedSize int64, progress func(int64)) error {
+	if expectedSize <= 0 {
+		return errors.New("runtime feed entry has an invalid archive size")
+	}
+	return downloadAppUpdateWithIdleTimeoutAndSize(ctx, endpoint, dest, wantSHA, progress, 90*time.Second, expectedSize)
+}
+
+func downloadAppUpdateWithIdleTimeout(ctx context.Context, endpoint, dest, wantSHA string, progress func(int64), idle time.Duration) error {
+	return downloadAppUpdateWithIdleTimeoutAndSize(ctx, endpoint, dest, wantSHA, progress, idle, 0)
+}
+
+func downloadAppUpdateWithIdleTimeoutAndSize(ctx context.Context, endpoint, dest, wantSHA string, progress func(int64), idle time.Duration, expectedSize int64) error {
+	return downloadAppUpdateWithProgress(ctx, endpoint, dest, wantSHA, func(written, total int64, verifying bool) {
+		if !verifying && progress != nil {
+			progress(written)
+		}
+	}, idle, expectedSize)
+}
+
+// The native presentation receives actual Content-Length and the verification
+// transition; absent length remains indeterminate instead of inventing percent.
+func downloadAppUpdateWithProgress(ctx context.Context, endpoint, dest, wantSHA string, progress func(int64, int64, bool), idle time.Duration, expectedSize int64) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	timer := time.AfterFunc(idle, func() { cancel(errAppUpdateDownloadIdle) })
+	defer timer.Stop()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return err
 	}
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		return fmt.Errorf("Update download network request failed.")
+		return fmt.Errorf("update download request failed: %w", errors.Join(err, context.Cause(ctx)))
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("Update download request failed.")
+		return fmt.Errorf("update server returned HTTP %d", response.StatusCode)
+	}
+	if expectedSize > 0 && response.ContentLength >= 0 && response.ContentLength != expectedSize {
+		return fmt.Errorf("update artifact size mismatch: expected %d bytes, received %d", expectedSize, response.ContentLength)
 	}
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return err
@@ -249,6 +289,12 @@ func downloadAppUpdate(ctx context.Context, endpoint, dest, wantSHA string, prog
 	for {
 		read, readErr := response.Body.Read(buffer)
 		if read > 0 {
+			if expectedSize > 0 && written+int64(read) > expectedSize {
+				_ = file.Close()
+				_ = os.Remove(dest)
+				return fmt.Errorf("update artifact exceeds expected size of %d bytes", expectedSize)
+			}
+			timer.Reset(idle)
 			if _, err := file.Write(buffer[:read]); err != nil {
 				_ = file.Close()
 				_ = os.Remove(dest)
@@ -257,7 +303,7 @@ func downloadAppUpdate(ctx context.Context, endpoint, dest, wantSHA string, prog
 			_, _ = hash.Write(buffer[:read])
 			written += int64(read)
 			if progress != nil && written%(1<<20) < int64(read) {
-				progress(written)
+				progress(written, response.ContentLength, false)
 			}
 		}
 		if readErr == io.EOF {
@@ -266,18 +312,56 @@ func downloadAppUpdate(ctx context.Context, endpoint, dest, wantSHA string, prog
 		if readErr != nil {
 			_ = file.Close()
 			_ = os.Remove(dest)
-			return fmt.Errorf("Update download failed: %w", readErr)
+			return fmt.Errorf("update download failed: %w", errors.Join(readErr, context.Cause(ctx)))
 		}
 	}
 	if err := file.Close(); err != nil {
 		_ = os.Remove(dest)
 		return err
 	}
+	if expectedSize > 0 && written != expectedSize {
+		_ = os.Remove(dest)
+		return fmt.Errorf("update artifact size mismatch: expected %d bytes, received %d", expectedSize, written)
+	}
+	if progress != nil {
+		progress(written, response.ContentLength, false)
+		progress(written, response.ContentLength, true)
+	}
 	if got := hex.EncodeToString(hash.Sum(nil)); !strings.EqualFold(got, wantSHA) {
 		_ = os.Remove(dest)
 		return errors.New("Update artifact SHA-256 verification failed")
 	}
 	return nil
+}
+
+// prepareAppShellPayload unpacks a shell release beside the staged download and
+// validates the binary it ships, before any Host is stopped.
+func prepareAppShellPayload(staged, stateDir, version string) (string, error) {
+	dir := filepath.Join(stateDir, "updates", version, "payload")
+	if err := os.RemoveAll(dir); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	if err := extractAppBundle(staged, dir); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", err
+	}
+	if err := validateAppShellPayload(dir); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", err
+	}
+	return dir, nil
+}
+
+// installAppShellPayload replaces the desktop files a shell release ships and
+// keeps everything else in the installation: the runtime folder, portable data
+// and the installer's uninstaller. Each file is renamed aside first, which
+// Windows allows even for the running image; a failure restores what moved.
+func installAppShellPayload(payload, targetDir string) error {
+	_, err := replaceAppShellFiles(payload, targetDir, "")
+	return err
 }
 
 // installAppUpdate replaces target with staged. The running binary is renamed
@@ -338,6 +422,13 @@ func copyFileContents(source, target string) error {
 // checkAppUpdate reads the release feed and opens the update dialog when the
 // published version is newer than this build.
 func (a *desktop) checkAppUpdate(manual bool) {
+	if a.updateChannel() == "" {
+		a.failDesktopUpdate("configuration", errors.New("更新渠道配置无效"))
+		return
+	}
+	if manual || !a.updateContract.policyLoaded {
+		a.refreshMandatoryUpdatePolicy("desktop")
+	}
 	endpoint := a.appUpdateURL()
 	if endpoint == "" {
 		if manual {
@@ -350,13 +441,20 @@ func (a *desktop) checkAppUpdate(manual bool) {
 		state.manualCheck = state.manualCheck || manual
 		return
 	}
-	if shellWindow.quitting() || state.downloading || state.installing || state.ready {
+	if shellWindow.quitting() || state.downloading || state.installing {
+		return
+	}
+	if state.ready {
+		if manual {
+			state.show = true
+		}
 		return
 	}
 	if state.timer != nil {
 		state.timer.Stop()
 	}
 	state.manualCheck = manual
+	a.updatePhase("checking")
 	state.checking, state.error = true, ""
 	state.checkGeneration++
 	generation := state.checkGeneration
@@ -377,6 +475,7 @@ func (a *desktop) checkAppUpdate(manual bool) {
 			state.checking = false
 			a.scheduleAppUpdateCheck(err != nil)
 			if err != nil {
+				a.failDesktopUpdate("check", err)
 				state.error = appUpdateFailureText(a.nativeLocale(), "updateCheckFailed", err)
 				a.settings.updateStatus, a.settings.updateError = "failed", state.error
 				if manual {
@@ -385,6 +484,7 @@ func (a *desktop) checkAppUpdate(manual bool) {
 				return
 			}
 			if compareAppVersions(manifest.Version, appVersion) <= 0 {
+				a.updatePhase("idle")
 				a.settings.updateStatus = "current"
 				if manual {
 					a.notice = nativeDesktopText(a.nativeLocale(), "updateCurrent")
@@ -392,6 +492,7 @@ func (a *desktop) checkAppUpdate(manual bool) {
 				return
 			}
 			state.version, state.notes = manifest.Version, manifest.Notes
+			a.updatePhase("available")
 			a.settings.updateStatus, a.settings.updateLatest = "available", manifest.Version
 			state.mandatory, state.message = false, ""
 			if manifest.Mandatory != nil && compareAppVersions(manifest.Mandatory.MinVersion, appVersion) > 0 {
@@ -415,31 +516,36 @@ func (a *desktop) startAppUpdateDownload() {
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
-	if manifest.Format == "bundle" {
+	// Both artifacts ship as archives: a bundle replaces the whole installation,
+	// a shell release replaces only the desktop files inside it.
+	if manifest.Format == "bundle" || manifest.Format == "app" {
 		name = "DSH-MyGo.zip"
 	}
 	target := filepath.Join(a.stateDir, "updates", manifest.Version, name)
 	state.downloading, state.error, state.downloaded = true, "", 0
+	a.updatePhase("downloading")
 	a.settings.updateStatus = "downloading"
 	go func() {
 		ctx, cancel := context.WithTimeout(a.appContext(), 30*time.Minute)
 		defer cancel()
-		err := downloadAppUpdate(ctx, manifest.URL, target, manifest.SHA256, func(written int64) {
+		err := downloadAppUpdateWithProgress(ctx, manifest.URL, target, manifest.SHA256, func(written, total int64, verifying bool) {
 			if a.window != nil {
-				a.window.Update(func() { state.downloaded = written })
+				a.window.Update(func() { a.updateDownloadProgress(written, total, verifying); state.downloaded = written })
 			}
-		})
+		}, 90*time.Second, 0)
 		if a.window == nil {
 			return
 		}
 		a.window.Update(func() {
 			state.downloading = false
 			if err != nil {
+				a.failDesktopUpdate("download", err)
 				state.error = appUpdateFailureText(a.nativeLocale(), "updateDownloadFailed", err)
 				a.settings.updateStatus, a.settings.updateError = "failed", state.error
 				return
 			}
 			state.ready = true
+			a.updatePhase("ready")
 			a.settings.updateStatus = "ready"
 			state.staged = target
 		})
@@ -468,14 +574,18 @@ func (a *desktop) installAppUpdateAndRestart() {
 	release := *manifest
 	epoch := shellWindow.beginExclusiveQuit()
 	state.installing, state.error = true, ""
+	a.updatePhase("installing")
 	a.settings.updateStatus = "installing"
 	go func() {
 		var plan *appBundleUpdatePlan
 		shutdownAttempted := false
 		var err error
-		if release.Format == "bundle" {
+		switch release.Format {
+		case "bundle":
 			plan, err = prepareAppBundleUpdate(staged, current, release)
-		} else {
+		case "app":
+			plan, err = prepareAppShellUpdate(staged, current, release)
+		default:
 			err = validateAppShell(staged, runtime.GOOS, runtime.GOARCH)
 		}
 		if err == nil {
@@ -488,9 +598,13 @@ func (a *desktop) installAppUpdateAndRestart() {
 			a.waitCLIManagement()
 			shutdownAttempted = true
 			err = a.shutdownHostsForRestart()
+			if err != nil {
+				err = updatePreparationError("stop-failed", err)
+			}
 			if err == nil {
 				if plan != nil {
 					err = startAppBundleUpdateHelper(current, staged, plan)
+
 				} else {
 					err = installAppUpdate(staged, current)
 				}
@@ -512,7 +626,9 @@ func (a *desktop) installAppUpdateAndRestart() {
 				a.window.Update(func() {
 					state.installing = false
 					a.settings.updateStatus = "ready"
+					a.updatePhase("ready")
 					if !errors.Is(err, errAppUpdateCancelled) {
+						a.failDesktopUpdate("install", err)
 						state.error = appUpdateFailureText(locale, "updateInstallFailed", err)
 					}
 				})
@@ -535,7 +651,7 @@ var errAppUpdateCancelled = errors.New("update cancelled")
 func inspectUpdateTasks(hosts []quitHost, localActive bool, locale string) error {
 	first, err := inspectQuitHosts(hosts, quitInspectionDeadline)
 	if err != nil {
-		return fmt.Errorf("%s: %w", nativeDesktopText(locale, "updateTasksUnavailable"), err)
+		return updatePreparationError("tasks-unavailable", fmt.Errorf("%s: %w", nativeDesktopText(locale, "updateTasksUnavailable"), err))
 	}
 	acceptedActive := first.ActiveTasks || localActive
 	if acceptedActive {
@@ -549,27 +665,24 @@ func inspectUpdateTasks(hosts []quitHost, localActive bool, locale string) error
 	}
 	second, err := inspectQuitHosts(hosts, quitInspectionDeadline)
 	if err != nil {
-		return fmt.Errorf("%s: %w", nativeDesktopText(locale, "updateTasksUnavailable"), err)
+		return updatePreparationError("tasks-unavailable", fmt.Errorf("%s: %w", nativeDesktopText(locale, "updateTasksUnavailable"), err))
 	}
 	if second.ActiveTasks && !acceptedActive {
-		return errors.New(nativeDesktopText(locale, "updateTasksChanged"))
+		return updatePreparationError("tasks-changed", errors.New(nativeDesktopText(locale, "updateTasksChanged")))
 	}
 	return nil
 }
 
-func appUpdateFailureText(locale, key string, err error) string {
-	message := nativeDesktopText(locale, key)
-	if err != nil {
-		message += "\n" + err.Error()
-	}
-	return message
+func appUpdateFailureText(locale, key string, _ error) string {
+	return nativeDesktopText(locale, key)
 }
 
 // appUpdateDialog is the shell-owned update prompt. A mandatory update has no
 // dismiss path; an ordinary one can be postponed.
 func (a *desktop) appUpdateDialog(c *ui.Context) {
 	state := &a.appUpdate
-	if !state.show && !state.mandatory {
+	mandatory := state.mandatory || a.updateContract.policy.Blocking
+	if !state.show && !mandatory {
 		return
 	}
 	open := true
@@ -583,11 +696,23 @@ func (a *desktop) appUpdateDialog(c *ui.Context) {
 		}
 		text := func(key string) string { return nativeDesktopText(locale, key) }
 		title := text("updateTitle")
-		if state.mandatory {
+		if mandatory {
 			title = text("mandatoryTitle")
 		}
 		panel.Children(func() {
 			appText(c, title).FontSize(18).FontWeight(600)
+			if a.updateContract.policy.Title != "" {
+				appText(c, a.updateContract.policy.Title).FontSize(14).FontWeight(600)
+			}
+			if a.updateContract.policy.Detail != "" {
+				appText(c, a.updateContract.policy.Detail).FontSize(13).FixedLineHeight(20).TextColor(c.Theme().TextMuted)
+			}
+			if a.updateContract.policyConfigError != "" {
+				appText(c, "强制更新策略配置无效："+a.updateContract.policyConfigError).FontSize(12).FixedLineHeight(18).TextColor(c.Theme().Danger)
+			}
+			if a.updateContract.policy.Error != "" {
+				appText(c, "强制更新策略暂不可用").FontSize(12).FixedLineHeight(18).TextColor(c.Theme().Danger)
+			}
 			if state.message != "" {
 				appText(c, state.message).FontSize(13).FixedLineHeight(20).TextColor(c.Theme().TextMuted)
 			}
@@ -607,32 +732,80 @@ func (a *desktop) appUpdateDialog(c *ui.Context) {
 				small(c, text("updateDownloadedDetail")).FontSize(12)
 			}
 			ui.Row(c).FillWidth().Gap(8).Justify(ui.End).Children(func() {
-				if !state.mandatory && !state.downloading && !state.installing {
-					if ui.Button(c, text("later")).Clicked() {
-						state.show = false
+				if mandatory {
+					if ui.Button(c, "刷新").Clicked() {
+						if err := a.mandatoryUpdateAction("refresh", "", 0); err != nil {
+							state.error = err.Error()
+						}
 					}
-				}
-				switch {
-				case state.ready:
-					if !state.installing && ui.Button(c, text("installAndRestart")).Clicked() {
-						a.installAppUpdateAndRestart()
+					if a.updateContract.policy.Page != "" {
+						if ui.Button(c, "打开说明").Clicked() {
+							if err := a.mandatoryUpdateAction("page", "", 0); err != nil {
+								state.error = err.Error()
+							}
+						}
+						if ui.Button(c, "复制链接").Clicked() {
+							if err := a.mandatoryUpdateAction("copy", "", 0); err != nil {
+								state.error = err.Error()
+							}
+						}
 					}
-				case !state.downloading:
-					if ui.Button(c, text("updateDownload")).Clicked() {
-						a.startAppUpdateDownload()
+					if state.ready {
+						revision := uint64(0)
+						if a.updateContract.confirmation != nil {
+							revision = a.updateContract.confirmation.Revision
+						}
+						if !state.installing && ui.Button(c, "安装并重启").Clicked() {
+							if err := a.mandatoryUpdateAction("install", state.version, revision); err != nil {
+								state.error = err.Error()
+							}
+						}
+					} else if !state.downloading && !state.installing {
+						if ui.Button(c, text("updateDownload")).Clicked() {
+							if err := a.mandatoryUpdateAction("download", state.version, 0); err != nil {
+								state.error = err.Error()
+							}
+						}
+					}
+					if a.updateContract.confirmation != nil && a.updateContract.confirmation.Active && !state.installing && ui.Button(c, "稍后").Clicked() {
+						if err := a.mandatoryUpdateAction("later", state.version, a.updateContract.confirmation.Revision); err != nil {
+							state.error = err.Error()
+						}
+					}
+				} else {
+					if !state.mandatory && !state.downloading && !state.installing {
+						if ui.Button(c, text("later")).Clicked() {
+							state.show = false
+						}
+					}
+					switch {
+					case state.ready:
+						if !state.installing && ui.Button(c, text("installAndRestart")).Clicked() {
+							a.installAppUpdateAndRestart()
+						}
+					case !state.downloading:
+						if ui.Button(c, text("updateDownload")).Clicked() {
+							a.startAppUpdateDownload()
+						}
 					}
 				}
 			})
 		})
 	})
-	if !open && !state.mandatory {
+	if !open && !mandatory {
 		state.show = false
 	}
 }
 
+func validAppShellBuildPath(path string) bool {
+	// `go build ./cmd/dsh-mygo` records the package path; older
+	// single-package builds recorded only the module path.
+	return path == "dsh-mygo" || path == "dsh-mygo/cmd/dsh-mygo"
+}
+
 func validateAppShell(path, platform, arch string) error {
 	info, err := buildinfo.ReadFile(path)
-	if err != nil || info.Path != "dsh-mygo" {
+	if err != nil || !validAppShellBuildPath(info.Path) {
 		return errors.New("update is not a DSH-MyGo application binary; installers are not shell updates")
 	}
 	settings := make(map[string]string)
@@ -711,7 +884,26 @@ func validateAppBundle(root, platform, arch string) error {
 	return nil
 }
 
+type appUpdateContextReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r appUpdateContextReader) Read(buffer []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(buffer)
+}
+
 func extractAppBundle(archivePath, destination string) error {
+	return extractAppBundleContext(context.Background(), archivePath, destination)
+}
+
+func extractAppBundleContext(ctx context.Context, archivePath, destination string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	archive, err := zip.OpenReader(archivePath)
 	if err != nil {
 		return err
@@ -723,6 +915,9 @@ func extractAppBundle(archivePath, destination string) error {
 	var total uint64
 	seen := make(map[string]bool)
 	for _, file := range archive.File {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		name := strings.TrimSuffix(file.Name, "/")
 		if name == "" || strings.ContainsAny(name, "\\:") || !filepath.IsLocal(filepath.FromSlash(name)) {
 			return fmt.Errorf("unsafe bundle path: %s", file.Name)
@@ -759,7 +954,7 @@ func extractAppBundle(archivePath, destination string) error {
 			input.Close()
 			return err
 		}
-		_, copyErr := io.Copy(output, io.LimitReader(input, int64(file.UncompressedSize64)+1))
+		_, copyErr := io.Copy(output, io.LimitReader(appUpdateContextReader{ctx: ctx, reader: input}, int64(file.UncompressedSize64)+1))
 		inputErr, syncErr, closeErr := input.Close(), output.Sync(), output.Close()
 		if err := errors.Join(copyErr, inputErr, syncErr, closeErr); err != nil {
 			return err
@@ -769,6 +964,9 @@ func extractAppBundle(archivePath, destination string) error {
 }
 
 type appBundleUpdatePlan struct {
+	Format           string                 `json:",omitempty"`
+	RequireReady     bool                   `json:",omitempty"`
+	ShellFiles       []appShellReplacedFile `json:",omitempty"`
 	Product          string
 	Target           string
 	Version          string
@@ -780,6 +978,11 @@ type appBundleUpdatePlan struct {
 	Args             []string
 	WorkingDirectory string
 	ResultPath       string
+	Recovery         string `json:"-"`
+	// Carried names the old root's top-level entries the bundle does not ship
+	// (portable data, an installer's uninstaller, user files); the helper sets
+	// it when it moves them into the new root, so a rollback can return them.
+	Carried []string `json:",omitempty"`
 }
 
 func prepareAppBundleUpdate(staged, current string, manifest appUpdateManifest) (_ *appBundleUpdatePlan, failure error) {
@@ -818,7 +1021,7 @@ func prepareAppBundleUpdate(staged, current string, manifest appUpdateManifest) 
 		return nil, err
 	}
 	cwd, _ := os.Getwd()
-	plan := &appBundleUpdatePlan{Product: desktopProductName, Target: manifest.Target, Version: manifest.Version, ParentPID: os.Getpid(), Root: root, Stage: stage, Prepared: prepared, Backup: root + ".previous-" + filepath.Base(stage), Args: append([]string(nil), os.Args[1:]...), WorkingDirectory: cwd}
+	plan := &appBundleUpdatePlan{Product: desktopProductName, Target: manifest.Target, Version: manifest.Version, ParentPID: os.Getpid(), Root: root, Stage: stage, Prepared: prepared, Backup: root + ".previous-" + filepath.Base(stage), Args: append([]string(nil), os.Args[1:]...), WorkingDirectory: cwd, RequireReady: true}
 	return plan, nil
 }
 
@@ -840,11 +1043,22 @@ func validateAppBundlePlan(plan *appBundleUpdatePlan) error {
 	if _, err := os.Lstat(plan.Backup); !errors.Is(err, os.ErrNotExist) {
 		return errors.New("bundle backup path already exists")
 	}
+	if plan.Format == "app" {
+		return validateAppShellPayload(prepared)
+	}
+	if plan.Format != "" && plan.Format != "bundle" {
+		return errors.New("unsupported update plan format")
+	}
 	return validateAppBundle(prepared, runtime.GOOS, runtime.GOARCH)
 }
 
 func applyAppBundleUpdate(plan *appBundleUpdatePlan) error {
 	if err := validateAppBundlePlan(plan); err != nil {
+		return err
+	}
+	if plan.Format == "app" {
+		var err error
+		plan.ShellFiles, err = replaceAppShellFiles(plan.Prepared, plan.Root, plan.Backup)
 		return err
 	}
 	if err := os.Rename(plan.Root, plan.Backup); err != nil {
@@ -853,14 +1067,87 @@ func applyAppBundleUpdate(plan *appBundleUpdatePlan) error {
 	if err := os.Rename(plan.Prepared, plan.Root); err != nil {
 		return errors.Join(fmt.Errorf("cannot activate update bundle: %w", err), os.Rename(plan.Backup, plan.Root))
 	}
+	// The backup is deleted after a successful launch, so everything the bundle
+	// does not ship moves into the new root first: DSH-MyGo-data of a portable
+	// install, the installer's Uninstall.exe, files the user put there.
+	carried, err := installEntriesMissingFrom(plan.Backup, plan.Root)
+	if err == nil {
+		err = moveInstallEntries(plan.Backup, plan.Root, carried)
+	}
+	if err != nil {
+		return errors.Join(fmt.Errorf("cannot keep installation files: %w", err), os.Rename(plan.Root, plan.Prepared), os.Rename(plan.Backup, plan.Root))
+	}
+	plan.Carried = carried
 	return nil
 }
 
 func rollbackAppBundleUpdate(plan *appBundleUpdatePlan) error {
+	if plan.Format == "app" {
+		return restoreAppShellFiles(plan.Root, plan.Backup, plan.ShellFiles)
+	}
+	if err := moveInstallEntries(plan.Root, plan.Backup, plan.Carried); err != nil {
+		return err
+	}
 	if err := os.Rename(plan.Root, plan.Prepared); err != nil {
 		return err
 	}
 	return os.Rename(plan.Backup, plan.Root)
+}
+
+// installEntriesMissingFrom lists the top-level entries of from that to does
+// not have.
+func installEntriesMissingFrom(from, to string) ([]string, error) {
+	entries, err := os.ReadDir(from)
+	if err != nil {
+		return nil, err
+	}
+	var missing []string
+	for _, entry := range entries {
+		if _, err := os.Lstat(filepath.Join(to, entry.Name())); errors.Is(err, os.ErrNotExist) {
+			missing = append(missing, entry.Name())
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	return missing, nil
+}
+
+// moveInstallEntries moves the named entries and, when one cannot move, puts
+// the ones already moved back.
+func moveInstallEntries(from, to string, names []string) error {
+	for i, name := range names {
+		if err := os.Rename(filepath.Join(from, name), filepath.Join(to, name)); err != nil {
+			for _, moved := range names[:i] {
+				err = errors.Join(err, os.Rename(filepath.Join(to, moved), filepath.Join(from, moved)))
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+// Keep the helper outside both the installation and its update-download cache:
+// the replacement prunes that cache during startup, before acknowledging health.
+func updateHelperDir(staged, root string) (string, error) {
+	return os.MkdirTemp("", "DSH-MyGo-update-")
+}
+
+// pruneAppUpdateDownloads removes staged downloads for versions this build has
+// already reached; each holds a whole bundle and a copy of the helper.
+func pruneAppUpdateDownloads(stateDir, current string) {
+	if current == "" || current == "dev" {
+		return
+	}
+	dir := filepath.Join(stateDir, "updates")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() && validAppUpdateVersion(entry.Name()) && compareAppVersions(entry.Name(), current) <= 0 {
+			_ = os.RemoveAll(filepath.Join(dir, entry.Name()))
+		}
+	}
 }
 
 func launchAppBundle(plan *appBundleUpdatePlan) error {
@@ -875,6 +1162,7 @@ func launchAppBundle(plan *appBundleUpdatePlan) error {
 		command.Dir = filepath.Dir(plan.Root)
 	}
 	command.SysProcAttr = hiddenCommandAttr()
+	command.Env = appUpdateChildEnv("", "", plan.Recovery)
 	if err := command.Start(); err != nil {
 		return err
 	}
@@ -885,7 +1173,11 @@ func startAppBundleUpdateHelper(current, staged string, plan *appBundleUpdatePla
 	if err := validateAppBundlePlan(plan); err != nil {
 		return err
 	}
-	helper, err := os.CreateTemp(filepath.Dir(staged), "DSH-MyGo-update-helper-*.exe")
+	helperDir, err := updateHelperDir(staged, plan.Root)
+	if err != nil {
+		return err
+	}
+	helper, err := os.CreateTemp(helperDir, "DSH-MyGo-update-helper-*.exe")
 	if err != nil {
 		return err
 	}
@@ -906,7 +1198,7 @@ func startAppBundleUpdateHelper(current, staged string, plan *appBundleUpdatePla
 		return err
 	}
 	command := exec.Command(helperPath, "--dsh-mygo-update-helper", planPath)
-	command.Dir = filepath.Dir(staged)
+	command.Dir = helperDir
 	command.SysProcAttr = hiddenCommandAttr()
 	if err := command.Start(); err != nil {
 		return err
@@ -982,14 +1274,21 @@ func runAppBundleUpdateHelper(args []string) (bool, error) {
 		return true, err
 	}
 	if err := applyAppBundleUpdate(&plan); err != nil {
+		plan.Recovery = err.Error()
 		writeResult(err)
 		_ = launchAppBundle(&plan)
 		return true, err
 	}
-	if err := launchAppBundle(&plan); err != nil {
-		failure := errors.Join(err, rollbackAppBundleUpdate(&plan))
+	if err := launchUpdatedAppAndWait(&plan, time.Minute); err != nil {
+		rollbackErr := rollbackAppBundleUpdate(&plan)
+		failure := errors.Join(err, rollbackErr)
+		plan.Recovery = failure.Error()
 		writeResult(failure)
-		_ = launchAppBundle(&plan)
+		if rollbackErr == nil {
+			_ = launchAppBundle(&plan)
+		} else {
+			reportStartupError(fmt.Errorf("application update could not be restored; previous files are in %s: %w", plan.Backup, failure))
+		}
 		return true, failure
 	}
 	writeResult(nil)

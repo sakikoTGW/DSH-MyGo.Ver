@@ -136,6 +136,14 @@ lets the system fire the timer with its other wakeups. Changes overwritten
 between checks cannot be recovered. Browsers do not expose system clipboard
 observation: there the callback is never called.
 
+## Choosing a drop format
+
+A native UI destination that needs a single representation can set
+`transfer.DropOptions.FirstMatchOnly`. The first match in the receiver's
+`Formats` list wins during negotiation. Other providers are left unread.
+The default still requests every matching format. Process-local value drops
+keep their existing priority.
+
 ## Lazy providers and ownership
 
 Each write and each drag takes a new `Data.Snapshot`. A lazy provider runs at

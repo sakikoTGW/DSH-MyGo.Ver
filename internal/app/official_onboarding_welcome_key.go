@@ -111,6 +111,7 @@ func (a *desktop) saveWelcomeKey() {
 	if s.busy {
 		return
 	}
+	a.trackWelcomeEvent("api_key_save_click", "")
 	value := strings.TrimSpace(s.draft)
 	if s.errorKey = onboardingKeyValidation(value); s.errorKey != "" {
 		return

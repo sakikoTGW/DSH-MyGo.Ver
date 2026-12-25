@@ -27,8 +27,8 @@ var scheduleEmptyIllustration = func() *ui.SVG {
 }()
 
 // scheduleState mirrors the retained state of the official schedule manager.
-// Catalog rows are authoritative; detail and history are loaded against the
-// original Session binding carried by each row.
+// Tasks belong to the project Host; a delivery target is presentation data,
+// not the runtime or Session binding used to manage the task.
 type scheduleState struct {
 	Status          string
 	Error           string
@@ -40,6 +40,7 @@ type scheduleState struct {
 	Catalog         []scheduleCatalogEntry
 	Detail          *scheduleRecord
 	DetailStatus    string
+	DetailLoading   bool
 	Loading         bool
 	Revision        uint64
 	DetailRevision  uint64
@@ -70,29 +71,44 @@ type scheduleState struct {
 
 type scheduleCatalogEntry struct {
 	scheduleRecord
-	SessionID    string                   `json:"sessionId"`
+	SessionID    string                   `json:"sessionId,omitempty"`
 	Status       string                   `json:"status"`
 	LastDelivery *scheduleDeliveryReceipt `json:"lastDelivery,omitempty"`
 }
 
+type scheduleTarget struct {
+	Kind      string                     `json:"kind"`
+	SessionID string                     `json:"sessionId,omitempty"`
+	Create    *scheduleSessionCreateSpec `json:"create,omitempty"`
+}
+
+type scheduleSessionCreateSpec struct {
+	CWD         string `json:"cwd,omitempty"`
+	AgentPreset string `json:"agentPreset,omitempty"`
+}
+
 type scheduleRecord struct {
-	ID           string `json:"id"`
-	Kind         string `json:"kind"`
-	Title        string `json:"title"`
-	Prompt       string `json:"prompt"`
-	AfterSeconds int    `json:"afterSeconds,omitempty"`
-	EverySeconds int    `json:"everySeconds,omitempty"`
-	Time         string `json:"time,omitempty"`
-	TimeZone     string `json:"timeZone,omitempty"`
-	Weekdays     []int  `json:"weekdays,omitempty"`
-	Expression   string `json:"expression,omitempty"`
-	ScheduledAt  string `json:"scheduledAt"`
+	ID           string         `json:"id"`
+	Kind         string         `json:"kind"`
+	Title        string         `json:"title"`
+	Prompt       string         `json:"prompt"`
+	AfterSeconds int            `json:"afterSeconds,omitempty"`
+	EverySeconds int            `json:"everySeconds,omitempty"`
+	Time         string         `json:"time,omitempty"`
+	TimeZone     string         `json:"timeZone,omitempty"`
+	Weekdays     []int          `json:"weekdays,omitempty"`
+	Expression   string         `json:"expression,omitempty"`
+	RRule        string         `json:"rrule,omitempty"`
+	ScheduledAt  string         `json:"scheduledAt"`
+	Target       scheduleTarget `json:"target"`
+	UpdatedAt    string         `json:"updatedAt,omitempty"`
 }
 
 type scheduleDeliveryReceipt struct {
-	ScheduledAt string `json:"scheduledAt"`
-	DeliveredAt string `json:"deliveredAt"`
-	MessageID   string `json:"messageId"`
+	ScheduledAt     string `json:"scheduledAt"`
+	DeliveredAt     string `json:"deliveredAt"`
+	MessageID       string `json:"messageId"`
+	TargetSessionID string `json:"targetSessionId"`
 }
 
 type scheduleDelivery struct {
@@ -134,6 +150,7 @@ type scheduleForm struct {
 	OriginalEvery string
 	OriginalDays  string
 	OriginalCron  string
+	UpdatedAt     string
 }
 
 func (a *desktop) scheduleCall(service, method string, args []any, done func(json.RawMessage, error)) {
@@ -212,14 +229,23 @@ func (a *desktop) scheduleLoadCatalog(revision uint64) {
 		}
 		s.Catalog = rows
 		s.Status = "ready"
-		s.Error = ""
+		if !s.Dirty && !s.Saving && s.ConfirmID == "" {
+			s.Error = ""
+		}
 		if s.SelectedID != "" {
 			if row := s.catalogRow(s.SelectedID); row != nil {
-				s.Detail = &row.scheduleRecord
-				s.DetailStatus = row.Status
+				// A background catalog refresh must not move an unsaved form's
+				// optimistic revision to a version the user has not edited.
+				if !s.Dirty && !s.Saving && !s.DetailLoading && s.ConfirmID != s.SelectedID {
+					s.Detail = &row.scheduleRecord
+					s.DetailStatus = row.Status
+					s.Form = scheduleFormFromRecord(row.scheduleRecord, scheduleEntrySessionID(*row))
+				}
 			} else {
 				s.SelectedID = ""
 				s.Detail = nil
+				s.DetailLoading = false
+				s.DetailRevision++
 			}
 		}
 	})
@@ -233,6 +259,7 @@ func scheduleDecodeArray(raw json.RawMessage, out any) error {
 		return nil
 	}
 	var wrapper struct {
+		Items   json.RawMessage `json:"items"`
 		Records json.RawMessage `json:"records"`
 		Value   json.RawMessage `json:"value"`
 		Result  json.RawMessage `json:"result"`
@@ -240,7 +267,7 @@ func scheduleDecodeArray(raw json.RawMessage, out any) error {
 	if err := json.Unmarshal(raw, &wrapper); err != nil {
 		return fmt.Errorf("任务数据格式错误：%w", err)
 	}
-	for _, candidate := range []json.RawMessage{wrapper.Records, wrapper.Value, wrapper.Result} {
+	for _, candidate := range []json.RawMessage{wrapper.Items, wrapper.Records, wrapper.Value, wrapper.Result} {
 		if len(candidate) > 0 {
 			if err := json.Unmarshal(candidate, out); err == nil {
 				return nil
@@ -265,7 +292,16 @@ func scheduleRawError(raw json.RawMessage, err error) error {
 			message = failure.Error
 		}
 		if message == "" {
-			message = failure.Code
+			switch failure.Code {
+			case "schedule_conflict":
+				message = "任务已在其他地方更新，请重新打开详情后再试"
+			case "schedule_not_found":
+				message = "任务已不可用"
+			case "delivery_cursor_not_found":
+				message = "任务运行记录已变化，请重新加载"
+			default:
+				message = failure.Code
+			}
 		}
 		return fmt.Errorf("%s", message)
 	}
@@ -399,7 +435,7 @@ func (s *scheduleState) filteredRows() []scheduleCatalogEntry {
 			}
 		}
 		if q != "" {
-			hay := strings.ToLower(row.Title + "\n" + row.Prompt + "\n" + row.SessionID)
+			hay := strings.ToLower(row.Title + "\n" + row.Prompt + "\n" + scheduleEntrySessionID(row))
 			if !strings.Contains(hay, q) {
 				continue
 			}
@@ -465,53 +501,8 @@ func scheduleStatusColor(c *ui.Context, status string) ui.Color {
 	return c.Theme().TextMuted
 }
 
-func (a *desktop) scheduleSelect(row scheduleCatalogEntry) {
-	s := &a.schedule
-	projectPath := a.project.Path
-	projectRevision := s.ProjectRevision
-	s.DetailRevision++
-	detailRevision := s.DetailRevision
-	s.SelectedID = row.ID
-	s.Detail = &row.scheduleRecord
-	s.DetailStatus = row.Status
-	s.DetailTab = "rule"
-	s.History = nil
-	s.HistoryRevision++
-	s.HistoryLoading = false
-	s.HistoryLoaded = false
-	s.HistoryError = ""
-	s.HistoryBefore = ""
-	s.Dirty = false
-	s.Form = scheduleFormFromRecord(row.scheduleRecord, row.SessionID)
-	s.DetailStatus = row.Status
-	s.Detail = &row.scheduleRecord
-	// Refresh through the Session-scoped API before enabling edits. The catalog
-	// row remains visible while this request is in flight.
-	a.scheduleCall("schedule", "list", []any{map[string]any{"sessionId": row.SessionID}}, func(raw json.RawMessage, err error) {
-		if s.SelectedID != row.ID || detailRevision != s.DetailRevision || projectRevision != s.ProjectRevision || projectPath != a.project.Path || projectPath != s.ProjectPath {
-			return
-		}
-		if err != nil {
-			s.Notice = "无法刷新任务详情：" + err.Error()
-			return
-		}
-		var records []scheduleRecord
-		if err = scheduleDecodeArray(raw, &records); err != nil {
-			s.Notice = "无法刷新任务详情：" + err.Error()
-			return
-		}
-		for _, record := range records {
-			if record.ID == row.ID {
-				s.Detail = &record
-				s.Form = scheduleFormFromRecord(record, row.SessionID)
-				return
-			}
-		}
-	})
-}
-
 func scheduleFormFromRecord(r scheduleRecord, sessionID string) scheduleForm {
-	f := scheduleForm{ID: r.ID, SessionID: sessionID, Title: r.Title, Prompt: r.Prompt, Kind: r.Kind, Time: r.Time, TimeZone: r.TimeZone, Expression: r.Expression}
+	f := scheduleForm{ID: r.ID, SessionID: sessionID, UpdatedAt: r.UpdatedAt, Title: r.Title, Prompt: r.Prompt, Kind: r.Kind, Time: r.Time, TimeZone: r.TimeZone, Expression: r.Expression}
 	if r.EverySeconds > 0 {
 		f.EverySeconds = strconv.Itoa(r.EverySeconds)
 	}
@@ -597,10 +588,21 @@ func (a *desktop) scheduleDetailPane(c *ui.Context) {
 				}
 			}
 			ui.Spacer(c)
+			// The official detail header toggles a task's active state through
+			// the same edit action (TaskDetail.tsx:286-292).
+			if status == "active" {
+				if ui.Button(c, officialText(c, "暂停任务")).Height(32).Disabled(s.Saving || s.Deleting || s.DetailLoading).Clicked() {
+					a.scheduleSetActive(*record, false)
+				}
+			} else if status == "paused" {
+				if ui.Button(c, officialText(c, "恢复任务")).Height(32).Disabled(s.Saving || s.Deleting || s.DetailLoading).Clicked() {
+					a.scheduleSetActive(*record, true)
+				}
+			}
 			iconButton(c, "question-outline-regular", officialText(c, "自动化任务说明"))
 			more := iconButton(c, "ellipsis-outline-regular", officialText(c, "自动化任务操作"))
 			more.Menu(func(m *ui.Menu) {
-				if m.Item(officialText(c, "删除任务")).ID("schedule/delete").Disabled(s.Deleting || status != "active").Chosen() {
+				if m.Item(officialText(c, "删除任务")).ID("schedule/delete").Disabled(s.Deleting || s.Saving || s.DetailLoading).Chosen() {
 					s.ConfirmID = record.ID
 				}
 			})
@@ -608,6 +610,8 @@ func (a *desktop) scheduleDetailPane(c *ui.Context) {
 			if close.Clicked() {
 				s.SelectedID = ""
 				s.Detail = nil
+				s.DetailLoading = false
+				s.DetailRevision++
 			}
 		})
 		if s.DetailTab == "records" {
@@ -620,6 +624,7 @@ func (a *desktop) scheduleDetailPane(c *ui.Context) {
 
 func (a *desktop) scheduleRuleView(c *ui.Context, record scheduleRecord, status string) {
 	s := &a.schedule
+	editable := status == "active" && !s.DetailLoading && !s.Saving && !s.Deleting
 	ui.Scroll(c).Grow(1).MinHeight(0).FillWidth().Padding(24, 24, 28).Children(func() {
 		ui.Column(c).FillWidth().Gap(16).Children(func() {
 			appText(c, record.Title).FontSize(20).FixedLineHeight(28).FontWeight(500).FillWidth()
@@ -633,7 +638,7 @@ func (a *desktop) scheduleRuleView(c *ui.Context, record scheduleRecord, status 
 			ui.Column(c).FillWidth().Gap(8).Children(func() {
 				small(c, officialText(c, "自动化任务名称"))
 				if status == "active" {
-					in := ui.TextInput(c, &s.Form.Title).Label(officialText(c, "自动化任务名称")).Placeholder(officialText(c, "请输入任务名称")).Height(36).FillWidth()
+					in := ui.TextInput(c, &s.Form.Title).Label(officialText(c, "自动化任务名称")).Placeholder(officialText(c, "请输入任务名称")).Height(36).FillWidth().Disabled(!editable)
 					if in.Changed() {
 						s.Dirty = true
 						s.Error = ""
@@ -645,7 +650,7 @@ func (a *desktop) scheduleRuleView(c *ui.Context, record scheduleRecord, status 
 			ui.Column(c).FillWidth().Gap(8).Children(func() {
 				small(c, officialText(c, "自动化任务内容"))
 				if status == "active" {
-					in := ui.TextAreaBase(c, &s.Form.Prompt).FillWidth().MinHeight(112).MaxHeight(160).Padding(12).Radius(16).Border(.5, c.Theme().Border).Background(c.Theme().Background).Label(officialText(c, "自动化任务内容")).Placeholder(officialText(c, "请输入任务内容"))
+					in := ui.TextAreaBase(c, &s.Form.Prompt).FillWidth().MinHeight(112).MaxHeight(160).Padding(12).Radius(16).Border(.5, c.Theme().Border).Background(c.Theme().Background).Label(officialText(c, "自动化任务内容")).Placeholder(officialText(c, "请输入任务内容")).Disabled(!editable)
 					if in.Changed() {
 						s.Dirty = true
 						s.Error = ""
@@ -655,13 +660,13 @@ func (a *desktop) scheduleRuleView(c *ui.Context, record scheduleRecord, status 
 				}
 			})
 			ui.Column(c).FillWidth().Padding(0, 12).Radius(16).Border(.5, c.Theme().Border).Children(func() {
-				scheduleInfoRow(c, "执行位置", "每次新建会话", false)
-				scheduleInfoRow(c, "关联工作区", scheduleWorkspaceLabel(a), true)
+				scheduleInfoRow(c, "执行位置", scheduleTargetLabel(record.Target), false)
+				scheduleInfoRow(c, "关联工作区", scheduleTargetWorkspaceLabel(a, record.Target), true)
 			})
 			ui.Column(c).FillWidth().Gap(8).Children(func() {
 				appText(c, officialText(c, "运行时间")).FontSize(13).TextColor(c.Theme().TextMuted)
 				ui.Column(c).FillWidth().Padding(0, 12).Radius(16).Border(.5, c.Theme().Border).Children(func() {
-					a.scheduleRuleEditor(c, &s.Form, status == "active")
+					a.scheduleRuleEditor(c, &s.Form, editable)
 				})
 			})
 		})
@@ -675,7 +680,15 @@ func (a *desktop) scheduleRuleView(c *ui.Context, record scheduleRecord, status 
 				appText(c, label).FontSize(13).SingleLine().MinWidth(0).TextAlign(ui.End)
 				glyph(c, "chevron-right-outline-regular", 12)
 			}).Clicked() {
-				a.openSession(sessionID)
+				path := a.scheduleSessionPath(sessionID, record.Target)
+				switch {
+				case a.archivedSessions[sessionID]:
+					s.Error = "关联会话已归档，请先在侧栏取消归档。"
+				case path != a.project.Path && s.Dirty:
+					s.Error = "切换工作区前，请先保存或放弃任务修改。"
+				default:
+					a.navigateSessionTarget(path, sessionID, nil)
+				}
 			}
 		})
 	}
@@ -687,8 +700,14 @@ func (a *desktop) scheduleRuleView(c *ui.Context, record scheduleRecord, status 
 		} else {
 			ui.Spacer(c)
 		}
-		if ui.Button(c, officialText(c, "放弃")).Height(32).Disabled(!s.Dirty || s.Saving || status != "active").Clicked() {
-			s.Form = scheduleFormFromRecord(record, scheduleSessionID(a, record.ID))
+		if ui.Button(c, officialText(c, "放弃")).Height(32).Disabled(!s.Dirty || !editable).Clicked() {
+			if row := s.catalogRow(record.ID); row != nil {
+				s.Detail = &row.scheduleRecord
+				s.DetailStatus = row.Status
+				s.Form = scheduleFormFromRecord(row.scheduleRecord, scheduleEntrySessionID(*row))
+			} else {
+				s.Form = scheduleFormFromRecord(record, scheduleSessionID(a, record.ID))
+			}
 			s.Dirty = false
 			s.Error = ""
 		}
@@ -696,29 +715,15 @@ func (a *desktop) scheduleRuleView(c *ui.Context, record scheduleRecord, status 
 		if s.Saving {
 			label = officialText(c, "保存中…")
 		}
-		if ui.Button(c, label).Height(32).Disabled(!s.Dirty || s.Saving || status != "active").Background(c.Theme().Accent).TextColor(c.Theme().Background).Clicked() {
+		if ui.Button(c, label).Height(32).Disabled(!s.Dirty || !editable).Background(c.Theme().Accent).TextColor(c.Theme().Background).Clicked() {
 			a.scheduleSave(record)
 		}
 	})
 }
 
-func scheduleSessionID(a *desktop, id string) string {
-	if row := a.schedule.catalogRow(id); row != nil {
-		return row.SessionID
-	}
-	return ""
-}
-
 func scheduleSessionLabel(a *desktop, id string) string {
-	for _, session := range a.workspaceSessions[a.project.Path] {
-		if session.ID == id {
-			return sessionTitle(session.Title)
-		}
-	}
-	for _, session := range a.sessions {
-		if session.ID == id {
-			return sessionTitle(session.Title)
-		}
+	if _, row, ok := a.knownSessionOwner(id); ok {
+		return a.sessionDisplayTitle(id, row.Title)
 	}
 	return id
 }
@@ -799,10 +804,6 @@ func (a *desktop) scheduleRuleEditor(c *ui.Context, f *scheduleForm, editable bo
 	}
 }
 
-// scheduleInfoRow renders the official read-only target rows: the value sits at
-// the right edge with the same chevron a picker uses. The 0.2.1 runtime exposes
-// no target editing, so these rows state the stored destination instead of
-// pretending to be interactive.
 // scheduleZoneRow renders the official time-zone picker: the row shows the
 // localized "UTC+08:00 · name" label and the menu offers the host zone, UTC,
 // common zones, and the stored value (mirroring zoneChoices/zoneLabel).
@@ -966,65 +967,6 @@ func scheduleWeekdayRow(a *desktop, c *ui.Context, f *scheduleForm, editable, la
 	})
 }
 
-func (a *desktop) scheduleSave(record scheduleRecord) {
-	s := &a.schedule
-	projectPath := a.project.Path
-	projectRevision := s.ProjectRevision
-	if s.Saving {
-		return
-	}
-	s.Saving = true
-	s.Error = ""
-	change := map[string]any(nil)
-	var err error
-	if scheduleTimingChanged(s.Form) {
-		change, err = scheduleTimingChange(s.Form)
-		if err != nil {
-			s.Saving = false
-			s.Error = err.Error()
-			return
-		}
-	}
-	request := map[string]any{
-		"sessionId": scheduleSessionID(a, record.ID),
-		"id":        record.ID,
-		"expected":  scheduleExpected(record),
-		"title":     strings.TrimSpace(s.Form.Title),
-		"prompt":    strings.TrimSpace(s.Form.Prompt),
-	}
-	if change != nil {
-		request["change"] = change
-	}
-	a.scheduleCall("schedule", "update", []any{request}, func(raw json.RawMessage, callErr error) {
-		if projectRevision != s.ProjectRevision || projectPath != a.project.Path || projectPath != s.ProjectPath {
-			return
-		}
-		s.Saving = false
-		if problem := scheduleRawError(raw, callErr); problem != nil {
-			s.Error = problem.Error()
-			return
-		}
-		var result struct {
-			ID      string         `json:"id"`
-			Updated bool           `json:"updated"`
-			Record  scheduleRecord `json:"record"`
-		}
-		if json.Unmarshal(raw, &result) != nil || !result.Updated {
-			s.Error = "任务未更新，可能已在其他地方发生变化"
-			return
-		}
-		if s.SelectedID == record.ID {
-			s.Dirty = false
-			s.Detail = &result.Record
-			s.Form = scheduleFormFromRecord(result.Record, scheduleSessionID(a, record.ID))
-		}
-		s.Notice = "任务已更新"
-		s.Revision++
-		s.Loading = true
-		a.scheduleLoadCatalog(s.Revision)
-	})
-}
-
 func scheduleTimingChanged(f scheduleForm) bool {
 	if f.OriginalKind == "" {
 		return true
@@ -1104,23 +1046,6 @@ func scheduleWeekdays(value string) ([]int, error) {
 	return days, nil
 }
 
-func scheduleExpected(r scheduleRecord) map[string]any {
-	result := map[string]any{"id": r.ID, "kind": r.Kind, "title": r.Title, "prompt": r.Prompt, "scheduledAt": r.ScheduledAt}
-	switch r.Kind {
-	case "after":
-		result["afterSeconds"] = r.AfterSeconds
-	case "every":
-		result["everySeconds"] = r.EverySeconds
-	case "daily":
-		result["time"], result["timeZone"] = r.Time, r.TimeZone
-	case "weekly":
-		result["time"], result["timeZone"], result["weekdays"] = r.Time, r.TimeZone, r.Weekdays
-	case "cron":
-		result["expression"], result["timeZone"] = r.Expression, r.TimeZone
-	}
-	return result
-}
-
 func (a *desktop) scheduleCreateDialog(c *ui.Context) {
 	s := &a.schedule
 	viewportWidth, viewportHeight := c.Size()
@@ -1157,57 +1082,6 @@ func (a *desktop) scheduleCreateDialog(c *ui.Context) {
 	})
 }
 
-func (a *desktop) scheduleCreate() {
-	s := &a.schedule
-	projectPath := a.project.Path
-	projectRevision := s.ProjectRevision
-	f := s.Create
-	if strings.TrimSpace(f.Title) == "" || len([]rune(strings.TrimSpace(f.Title))) > 120 {
-		s.Error = "请输入不超过 120 个字符的任务名称"
-		return
-	}
-	if strings.TrimSpace(f.Prompt) == "" {
-		s.Error = "请输入任务内容"
-		return
-	}
-	change, err := scheduleTimingChange(f)
-	if err != nil {
-		s.Error = err.Error()
-		return
-	}
-	request := map[string]any{"title": strings.TrimSpace(f.Title), "prompt": strings.TrimSpace(f.Prompt)}
-	if change != nil {
-		for key, value := range change {
-			if key != "kind" {
-				request[key] = value
-			}
-		}
-	}
-	s.Saving = true
-	s.Error = ""
-	a.scheduleCall("schedule", "create", []any{a.sessionID, request}, func(raw json.RawMessage, callErr error) {
-		if projectRevision != s.ProjectRevision || projectPath != a.project.Path || projectPath != s.ProjectPath {
-			return
-		}
-		s.Saving = false
-		if problem := scheduleRawError(raw, callErr); problem != nil {
-			s.Error = problem.Error()
-			return
-		}
-		var record scheduleRecord
-		if json.Unmarshal(raw, &record) != nil || record.ID == "" {
-			s.Error = "Host 未返回已创建的任务"
-			return
-		}
-		s.CreateOpen = false
-		s.Notice = "任务已创建"
-		s.Revision++
-		s.Status = "loading"
-		s.Loading = true
-		a.scheduleLoadCatalog(s.Revision)
-	})
-}
-
 func (a *desktop) scheduleDeleteDialog(c *ui.Context) {
 	s := &a.schedule
 	viewportWidth, _ := c.Size()
@@ -1237,96 +1111,6 @@ func (a *desktop) scheduleDeleteDialog(c *ui.Context) {
 				}
 			})
 		})
-	})
-}
-
-func (a *desktop) scheduleDelete(id string) {
-	s := &a.schedule
-	projectPath := a.project.Path
-	projectRevision := s.ProjectRevision
-	row := s.catalogRow(id)
-	if row == nil {
-		s.Error = "任务已不可用"
-		return
-	}
-	s.Deleting = true
-	request := map[string]any{"sessionId": row.SessionID, "id": id}
-	a.scheduleCall("schedule", "delete", []any{request}, func(raw json.RawMessage, callErr error) {
-		if projectRevision != s.ProjectRevision || projectPath != a.project.Path || projectPath != s.ProjectPath {
-			return
-		}
-		s.Deleting = false
-		if problem := scheduleRawError(raw, callErr); problem != nil {
-			s.Error = problem.Error()
-			return
-		}
-		var result struct {
-			ID      string `json:"id"`
-			Deleted bool   `json:"deleted"`
-			Code    string `json:"code"`
-		}
-		if json.Unmarshal(raw, &result) != nil || !result.Deleted {
-			s.Error = "无法删除任务"
-			return
-		}
-		if s.ConfirmID == id {
-			s.ConfirmID = ""
-		}
-		if s.SelectedID == id {
-			s.SelectedID = ""
-			s.Detail = nil
-			s.History = nil
-			s.HistoryLoading = false
-			s.HistoryRevision++
-		}
-		s.Notice = "任务已删除"
-		s.Revision++
-		s.Status = "loading"
-		s.Loading = true
-		a.scheduleLoadCatalog(s.Revision)
-	})
-}
-
-func (a *desktop) scheduleLoadHistory(record *scheduleRecord, before string) {
-	s := &a.schedule
-	projectPath := a.project.Path
-	projectRevision := s.ProjectRevision
-	row := s.catalogRow(record.ID)
-	if row == nil || s.HistoryLoading {
-		return
-	}
-	s.HistoryRevision++
-	historyRevision := s.HistoryRevision
-	s.HistoryLoading = true
-	s.HistoryError = ""
-	request := map[string]any{"sessionId": row.SessionID, "id": record.ID, "limit": 20}
-	if before != "" {
-		request["before"] = before
-	}
-	a.scheduleCall("schedule", "history", []any{request}, func(raw json.RawMessage, callErr error) {
-		if projectRevision != s.ProjectRevision || projectPath != a.project.Path || projectPath != s.ProjectPath || historyRevision != s.HistoryRevision || s.SelectedID != record.ID {
-			return
-		}
-		s.HistoryLoading = false
-		if problem := scheduleRawError(raw, callErr); problem != nil {
-			s.HistoryError = problem.Error()
-			return
-		}
-		var result scheduleHistoryResult
-		if json.Unmarshal(raw, &result) != nil {
-			s.HistoryError = "任务运行记录格式错误"
-			return
-		}
-		if before == "" {
-			s.History = result.Records
-		} else {
-			s.History = append(s.History, result.Records...)
-		}
-		s.HistoryBefore = result.NextBefore
-		s.HistoryMore = result.NextBefore != ""
-		s.HistoryLoaded = true
-		s.HistoryPruned = result.EarlierRecordsPruned
-		s.HistoryRetention = result.Retention
 	})
 }
 

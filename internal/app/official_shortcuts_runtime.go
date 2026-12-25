@@ -54,6 +54,10 @@ func (a *desktop) installOfficialShortcuts(c *ui.Context) {
 			}
 			return false // DialogBase owns Escape, Enter and focus while the notice is open.
 		}
+		if a.captureTitleMenuInput(input) {
+			c.Invalidate()
+			return true
+		}
 		if a.captureNativePluginWindowInput(c, input, false) {
 			return true
 		}
@@ -206,7 +210,7 @@ func (a *desktop) shortcutModal(c *ui.Context) string {
 	if a.settings.dialogOpen || a.panel == "settings" {
 		return "settings"
 	}
-	if a.paletteOpen {
+	if a.paletteOpen || a.globalSearch.open {
 		return "other"
 	}
 	return ""
@@ -236,6 +240,14 @@ func (a *desktop) runOfficialShortcut(c *ui.Context, id string, focusID uint64) 
 		}
 	}
 	switch id {
+	case "mygo.search":
+		if mygoExtras && modal == "" && !a.awaitingStartup() {
+			a.openGlobalSearch()
+		}
+	case "mygo.shelf":
+		if mygoExtras && modal == "" && !a.awaitingStartup() {
+			a.localShelf().togglePocket()
+		}
 	case "shortcuts.open":
 		if a.settings.shortcutsOpen {
 			a.closeShortcutReference()
@@ -259,6 +271,8 @@ func (a *desktop) runOfficialShortcut(c *ui.Context, id string, focusID uint64) 
 		a.panel = ""
 		if id == "sidebar.right.toggle" {
 			a.toggleNativeWorkspacePane(c)
+		} else if id == "workspace.files" {
+			a.workspaceFilesShortcut(c)
 		} else {
 			kind := map[string]string{"workspace.files": "files", "browser.new": "browser", "terminal.new": "terminal"}[id]
 			a.rightbarOpenTab(c, kind)
@@ -290,25 +304,23 @@ func (a *desktop) runOfficialShortcut(c *ui.Context, id string, focusID uint64) 
 	case "session.search":
 		a.openSessionSearch(c)
 	case "session.new":
-		if a.client != nil && a.project.Path != "" {
-			a.activeTab, a.panel = "", ""
-			a.newSession()
-		}
+		a.newSession()
 	case "session.rename":
 		if a.shortcutMainSession() {
-			a.renameSessionID, a.renameDraft = a.sessionID, a.sessionTitle
+			a.loadSessionState()
+			a.renameSessionID = a.sessionID
+			a.renameDraft = a.sessionTitle
+			if name := a.sessionNames[a.sessionID]; name != "" {
+				a.renameDraft = name
+			}
 		}
 	case "session.fork":
 		if a.sessionID != "" && a.client != nil {
 			a.forkSession(a.sessionID)
 		}
 	case "session.archive":
-		if a.sessionID != "" && a.client != nil {
-			if a.archivedSessions == nil {
-				a.archivedSessions = map[string]bool{}
-			}
-			a.archivedSessions[a.sessionID] = !a.archivedSessions[a.sessionID]
-			a.saveSessionState()
+		if modal == "" && a.shortcutMainSession() && !a.rightbarIsFullscreen(c) {
+			a.requestSessionArchive(a.sessionID)
 		}
 	case "workspace.openLocal":
 		if a.project.Path != "" {
@@ -329,7 +341,7 @@ func (a *desktop) runOfficialShortcut(c *ui.Context, id string, focusID uint64) 
 }
 
 func (a *desktop) shortcutMainSession() bool {
-	return a.sessionID != "" && a.client != nil && a.panel == "" && a.activeTab == ""
+	return a.sessionID != "" && a.client != nil && !a.opening && a.panel == "" && a.nativeMainPanelKey == "" && a.activeTab == ""
 }
 
 // Command-palette hints share the same effective binding as dispatch.

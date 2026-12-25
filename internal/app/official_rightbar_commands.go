@@ -66,10 +66,9 @@ func (a *desktop) rightbarPageCommand(c *ui.Context, command string) bool {
 		a.rightbarCloseTab(c, tab.id)
 		state.dockUI.focusTab = state.activeID
 	case "refresh":
-		if tab.kind != "browser" || tab.browser.page == nil {
+		if tab.kind != "browser" || !a.refreshBrowserPanel(&tab.browser) {
 			return false
 		}
-		tab.browser.page.Reload()
 	case "split":
 		if pane.Host == dockkit.HostFloat || len(dockkit.DockPaneIDs(state.dock.Layout())) >= 2 {
 			return false
@@ -97,12 +96,19 @@ func pageDialogBase(c *ui.Context, open *bool, build func(ui.Element, ui.Element
 // Desktop page.close dismisses the current modal before considering a sidebar
 // occurrence. A platform page keeps the official native-window close fallback.
 func (a *desktop) closePage(c *ui.Context) {
+	if a.globalSearch.open {
+		a.globalSearch.close()
+		c.Invalidate()
+		return
+	}
 	if shellWindow.cancelBackgroundNotice() {
 		c.Invalidate()
 		return
 	}
 	if a.platform.page == "" {
 		switch {
+		case a.account.quotaCode != "":
+			a.account.quotaCode = ""
 		case a.permissionGate.preset != "":
 			a.permissionGate = permissionGateState{}
 		case a.account.loginOpen:

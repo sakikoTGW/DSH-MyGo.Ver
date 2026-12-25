@@ -30,6 +30,64 @@ func (p *themeContractProbe) BindNativeService(b *nativeplugin.ServiceBinding) a
 
 const themeContractDocument = `{"version":0,"plugin":{"name":"@test/theme-method-consumer","entry":"logic.js","root":"r0"},"nodes":{"r0":{"kind":"text","value":"theme consumer"}}}`
 
+func TestNativeThemeSystemChangePublishesOnlyWhenFollowingSystem(t *testing.T) {
+	dark := false
+	events := nativeplugin.NewEventPublisher()
+	defer events.Close()
+	changes := make(chan []any, 2)
+	events.Subscribe("theme/change", func(_ context.Context, args []any) error {
+		changes <- args
+		return nil
+	})
+	service := newNativeThemeService(func() bool { return dark })
+	service.preference = "system"
+	service.events = events
+	initial := service.snapshot()
+	if initial["preference"] != "system" || initial["active"].(map[string]any)["colorScheme"] != "light" {
+		t.Fatalf("initial system snapshot = %#v", initial)
+	}
+
+	dark = true
+	service.systemChanged()
+	select {
+	case args := <-changes:
+		if len(args) != 1 {
+			t.Fatalf("theme/change arguments = %#v", args)
+		}
+		snapshot, ok := args[0].(map[string]any)
+		if !ok {
+			t.Fatalf("theme/change snapshot = %T", args[0])
+		}
+		if snapshot["preference"] != "system" || snapshot["active"].(map[string]any)["colorScheme"] != "dark" {
+			t.Fatalf("published system snapshot = %#v", snapshot)
+		}
+		if snapshot["revision"] != initial["revision"].(int)+1 {
+			t.Fatalf("published revision = %v, initial = %v", snapshot["revision"], initial["revision"])
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("theme/change was not published after system palette changed")
+	}
+
+	changedRevision := service.snapshot()["revision"]
+	service.systemChanged()
+	if got := service.snapshot()["revision"]; got != changedRevision {
+		t.Fatalf("duplicate system notification changed revision: %v -> %v", changedRevision, got)
+	}
+	service.mu.Lock()
+	service.preference = "light"
+	service.mu.Unlock()
+	dark = false
+	service.systemChanged()
+	if got := service.snapshot()["revision"]; got != changedRevision {
+		t.Fatalf("explicit light preference followed OS change: revision %v -> %v", changedRevision, got)
+	}
+	select {
+	case args := <-changes:
+		t.Fatalf("explicit preference emitted theme/change: %#v", args)
+	default:
+	}
+}
+
 func TestNativeThemeCustomPreferenceReachesShellAndDisposes(t *testing.T) {
 	a := &desktop{}
 	a.settings.drafts = map[string]map[string]any{"ui-theme": {"preference": "light"}}

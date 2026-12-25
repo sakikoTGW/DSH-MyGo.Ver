@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"testing"
 
-	"dsh-mygo/internal/plugins/kernel/slots"
+	"dsh-mygo/internal/plugins/shared/slots"
 )
 
 // slots_test.go covers the short registration label: the settings navigation

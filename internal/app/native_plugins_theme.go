@@ -13,7 +13,7 @@ import (
 	"sync"
 
 	"dsh-mygo/internal/plugins/nativeplugin"
-	"dsh-mygo/internal/plugins/nativeplugin/primitives"
+	"dsh-mygo/internal/plugins/shared/primitives"
 	"github.com/dop251/goja"
 )
 
@@ -27,6 +27,8 @@ type nativeThemeLayer struct {
 type nativeThemeService struct {
 	mu                 sync.Mutex
 	dark               func() bool
+	systemDark         bool
+	events             nativeplugin.EventPublisher
 	overrides          []nativeThemeLayer
 	nextSource         int
 	revision           int
@@ -44,7 +46,8 @@ type nativeThemeService struct {
 }
 
 func newNativeThemeService(dark func() bool) *nativeThemeService {
-	return &nativeThemeService{dark: dark, fontSizes: map[string]any{"text": 14, "code": 11, "terminal": 13, "title": 16}, fontFamilies: map[string]any{"text": "", "code": "", "terminal": ""}, listeners: map[uint64]func(){}, themes: []map[string]any{
+	systemDark := dark != nil && dark()
+	return &nativeThemeService{dark: dark, systemDark: systemDark, fontSizes: map[string]any{"text": 14, "code": 11, "terminal": 13, "title": 16}, fontFamilies: map[string]any{"text": "", "code": "", "terminal": ""}, listeners: map[uint64]func(){}, themes: []map[string]any{
 		{"id": "light", "colorScheme": "light", "tokens": map[string]any{}},
 		{"id": "dark", "colorScheme": "dark", "tokens": map[string]any{}},
 	}}
@@ -139,6 +142,7 @@ func (s *nativeThemeService) subscribe(listener func()) func() {
 func (s *nativeThemeService) notify() {
 	s.mu.Lock()
 	changed := s.changed
+	events := s.events
 	listeners := make([]func(), 0, len(s.listeners))
 	for _, listener := range s.listeners {
 		listeners = append(listeners, listener)
@@ -147,7 +151,31 @@ func (s *nativeThemeService) notify() {
 	if changed != nil {
 		changed()
 	}
+	if events != nil {
+		events.Emit("theme/change", s.snapshot())
+	}
 	nativeConfigNotify(listeners)
+}
+
+// systemChanged publishes only a real OS palette change while the accepted
+// preference follows the system. Explicit light/dark and registered themes do
+// not observe the OS palette.
+func (s *nativeThemeService) systemChanged() {
+	dark := s.isDark()
+	s.mu.Lock()
+	if s.systemDark == dark {
+		s.mu.Unlock()
+		return
+	}
+	s.systemDark = dark
+	followsSystem := s.preference == "" || s.preference == "system"
+	if followsSystem {
+		s.revision++
+	}
+	s.mu.Unlock()
+	if followsSystem {
+		s.notify()
+	}
 }
 
 func (s *nativeThemeService) adopt() {

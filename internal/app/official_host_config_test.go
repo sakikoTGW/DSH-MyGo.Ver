@@ -114,7 +114,7 @@ func TestHostConfigRestartFlushesDraftAndRefusesBusyRuntime(t *testing.T) {
 	a := &desktop{store: store, project: project, draft: "unsent message", running: map[string]bool{"busy": true}, runtimeConfigTab: "application"}
 	view := ui.NewTester(func(c *ui.Context) { ui.Column(c).Fill().Children(func() { a.runtimeConfigPanel(c) }) }, 900, 700)
 	view.Frame()
-	if err := view.Click("重启当前核心"); err != nil {
+	if err := view.Click("重启核心"); err != nil {
 		t.Fatal(err)
 	}
 	if !a.running["busy"] || !strings.Contains(a.notice, "任务正在运行") {

@@ -15,9 +15,18 @@ import (
 
 const module = "dsh-mygo/"
 
+// families lists every package family under internal/. A new top-level
+// directory must be registered here on purpose: the gate fails on anything
+// unlisted rather than letting an unreviewed family grow its own rules.
 var families = map[string]bool{
 	"app": true, "core": true, "features": true, "host": true,
 	"plugins": true, "ui": true, "platform": true, "testsupport": true,
+	// importer reads DSH homes and plans an import. It is a standalone
+	// utility: standard library plus its own decoding dependency.
+	"importer": true,
+	// sessionlog decodes one stored Session log for the read-only history
+	// fallback. It knows the log format, not the application.
+	"sessionlog": true,
 }
 
 var sourceRoots = map[string]bool{
@@ -70,7 +79,23 @@ func importViolation(source, target string) string {
 			return "shared UI cannot depend on host services"
 		}
 	}
+	// Plugin categories are separate ownership layers. DSH client adapters
+	// translate Host client contracts, the native runtime executes MyGo Plugin
+	// packages, and MyGo Core features consume only the shared contracts.
+	if strings.HasPrefix(source, "internal/plugins/dshclient/") && withinPackage(local, "internal/plugins/nativeplugin") {
+		return "DSH client adapters cannot depend on the native plugin runtime"
+	}
+	if strings.HasPrefix(source, "internal/plugins/nativeplugin/") && withinPackage(local, "internal/plugins/dshclient") {
+		return "the native plugin runtime cannot depend on DSH client adapters"
+	}
+	if strings.HasPrefix(source, "internal/features/") && (withinPackage(local, "internal/plugins/nativeplugin") || withinPackage(local, "internal/plugins/dshclient")) {
+		return "MyGo Core features cannot depend on plugin runtimes; use internal/plugins/shared contracts"
+	}
 	return ""
+}
+
+func withinPackage(path, pkg string) bool {
+	return path == pkg || strings.HasPrefix(path, pkg+"/")
 }
 
 func check(root string) error {

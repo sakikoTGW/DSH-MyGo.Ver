@@ -5,7 +5,7 @@ import (
 	"strings"
 	"sync"
 
-	"dsh-mygo/internal/plugins/slotsapi"
+	"dsh-mygo/internal/plugins/shared/slotsapi"
 )
 
 // slot_ledger.go is the wiring between the plugin's declarations and

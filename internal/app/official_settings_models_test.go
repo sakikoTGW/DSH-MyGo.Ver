@@ -451,35 +451,41 @@ func TestModelPickerExplainsAPIKeyRouteWhileAccountIsSignedIn(t *testing.T) {
 	}
 }
 
-// The composer's model seat names the catalog model and its reasoning effort,
-// as ui-model-selection ModelSelect does: 「DeepSeek-V4.1-Flash High」 rather
-// than the raw route id (ModelSelect.tsx L440-452).
-func TestSettingsModelMenuShowsCatalogNameAndReasoningEffort(t *testing.T) {
+// The composer's model seat must resolve both its name and effort from the
+// exact provider/model route, even when another provider advertises the same ID.
+func TestSettingsModelMenuUsesExactProviderForNameAndEffort(t *testing.T) {
 	var catalog modelCatalogView
 	if err := json.Unmarshal([]byte(`{
 		"default":{"provider":"deepseek-official","model":"deepseek-flash"},
-		"groups":[{"id":"deepseek-account","name":"DeepSeek","models":[
-			{"id":"deepseek-flash","name":"DeepSeek-V4.1-Flash","reasoning":{"defaultEffort":"high","efforts":[{"id":"high","name":"High"}]}}
-		]}]
+		"groups":[
+			{"id":"deepseek-account","name":"DeepSeek 账号","models":[
+				{"id":"deepseek-flash","name":"DeepSeek-V4.1-Flash 账号","reasoning":{"defaultEffort":"max","efforts":[{"id":"max","name":"Max"}]}}
+			]},
+			{"id":"deepseek-official","name":"DeepSeek API","models":[
+				{"id":"deepseek-flash","name":"DeepSeek-V4.1-Flash API"}
+			]}
+		]
 	}`), &catalog); err != nil {
 		t.Fatal(err)
 	}
 	a := &desktop{}
 	a.settings.models, a.settings.modelsLoaded = catalog, true
 	a.sessionMeta.ModelSelection = &sessionModelSelection{Next: &sessionSelectedModel{
-		Provider: "deepseek-official", Model: "deepseek-flash", ReasoningEffort: "high",
+		Provider: "deepseek-official", Model: "deepseek-flash", ReasoningEffort: "max",
 	}}
 	view := ui.NewTester(func(c *ui.Context) {
 		c.SetMenuPresentation(ui.PopoverMenus)
 		a.modelMenu(c)
 	}, 800, 200)
 	view.SetLocale("zh-CN")
-	for _, text := range []string{"DeepSeek-V4.1-Flash", "High"} {
+	for _, text := range []string{"DeepSeek-V4.1-Flash API", "max"} {
 		if _, ok := view.Find(text); !ok {
-			t.Fatalf("model seat is missing %q: %q", text, view.Texts())
+			t.Fatalf("model seat is missing exact-route label %q: %q", text, view.Texts())
 		}
 	}
-	if _, ok := view.Find("deepseek-flash"); ok {
-		t.Fatalf("model seat still shows the raw id: %q", view.Texts())
+	for _, leaked := range []string{"DeepSeek-V4.1-Flash 账号", "Max", "deepseek-flash"} {
+		if _, ok := view.Find(leaked); ok {
+			t.Fatalf("model seat leaked cross-provider or unsupported label %q: %q", leaked, view.Texts())
+		}
 	}
 }

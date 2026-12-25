@@ -473,6 +473,13 @@ func (rt *engine) rasterizeIcon() (int, int, []byte) {
 	return j.cw, j.ch, mask
 }
 
+// SVG paints s in its own colors, scaled to fit inside box and clipped to
+// radius, with c where its shapes use currentColor. An SVG that uses none
+// ignores c.
+func (p *Painter) SVG(s *SVG, box Rect, radius float32, c Color) {
+	p.drawSVG(s, box, Contain, [2]float32{.5, .5}, [4]float32{radius, radius, radius, radius}, c, false)
+}
+
 // drawSVG paints an SVG in its own colors, with current for currentColor,
 // scaled into box as fit says and placed pos from the middle of the room
 // around it (ObjectPosition), clipped to radius and in gray if gray.
