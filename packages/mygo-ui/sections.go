@@ -6,7 +6,7 @@ package mygoui
 import (
 	"github.com/egoist/mygo/ui"
 
-	"dsh-mygo/internal/plugins/kernel/slots"
+	"dsh-mygo/internal/plugins/shared/slots"
 )
 
 // ID is the surface identity published in mygo.plugin.json.
@@ -34,13 +34,14 @@ func Register() func() {
 		// settings destination (ui-settings-plugins 内置插件 nav, between Agent
 		// 预设 and the plugin pages).
 		{ID: "plugin-inventory", Icon: "plugin", Title: "内置插件", Order: 25, Render: builtin("plugin-inventory")},
-		// The four plugin settings pages are `plugins.item` rows on the plugin
+		// Plugin settings pages are `plugins.item` rows on the plugin
 		// manager page (subagent index.ts:85-92, web-search:73, agent-loop:48,
 		// shell:51); they are not settings navigation entries.
 		{ID: "subagent", Icon: "plugin-artwork-subagent", Title: "子智能体", Order: 31, DialogHidden: true, Render: builtin("subagent")},
 		{ID: "web-search", Icon: "search", Title: "网页搜索与获取", Order: 32, DialogHidden: true, Render: builtin("web-search")},
 		{ID: "agent-loop", Icon: "gauge-outline-regular", Title: "Agent 循环", Order: 33, DialogHidden: true, Render: builtin("agent-loop")},
 		{ID: "shell", Icon: "terminal", Title: "终端", Order: 34, DialogHidden: true, Render: builtin("shell")},
+		{ID: "ui-cua", Icon: "plugin", Title: "自动电脑操作", Order: 35, DialogHidden: true, Render: builtin("ui-cua")},
 		{ID: "all-settings", Icon: "settings-nav", Title: "全部设置", Order: 40, DialogHidden: true, Render: builtin("all-settings")},
 	} {
 		section.Owner = ID

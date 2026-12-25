@@ -3,7 +3,7 @@ package mygoui
 import (
 	"fmt"
 
-	"dsh-mygo/internal/plugins/kernel/slots"
+	"dsh-mygo/internal/plugins/shared/slots"
 )
 
 const (

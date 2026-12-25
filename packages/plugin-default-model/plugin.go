@@ -6,7 +6,7 @@ package defaultmodel
 import (
 	"github.com/egoist/mygo/ui"
 
-	"dsh-mygo/internal/plugins/kernel/slots"
+	"dsh-mygo/internal/plugins/shared/slots"
 )
 
 // ID is the plugin identity published in mygo.plugin.json.
