@@ -70,10 +70,10 @@
 | `mygo-request-headers` | WebView 按源请求头扩展 | `third_party/mygo/request_headers*.go` `third_party/mygo/window.go`（仅新增 opt-in header 状态字段） `third_party/mygo/internal/platform/request_headers*.go` `third_party/mygo/internal/windows/webview.go` `third_party/mygo/internal/windows/webview_headers*.go` `third_party/mygo/internal/windows/window.go`（仅 header 字段） `third_party/mygo/internal/fake/fake.go`（仅 header 字段） `third_party/mygo/internal/fake/request_headers*.go` |
 | `mygo-browser-startup` | 嵌入浏览器启动失败诊断 | `third_party/mygo/internal/windows/session.go`、`webview.go` 的控制器创建失败诊断日志（browser-audit；不改 COM 合约及请求头逻辑） |
 | `workspace-core` | 「工作区」（内核） | `internal/core/workspace/**` |
-| `slots` | 「插槽」 | `internal/plugins/kernel/slots/**` |
+| `slots` | 「插槽」 | `internal/plugins/shared/slots/**` |
 | `np-compiler` | 原生插件转译器 | `tools/native-plugin-compiler/**` `tests/native-plugin/fixtures/**` |
-| `np-runtime` | 原生插件运行时 | `internal/plugins/nativeplugin/**`（`ir.go`、`primitives/` 除外）`internal/plugins/slotsapi/**` `internal/ui/commandui/**` `internal/ui/contextmenus/**` |
-| `np-primitives` | 原生插件组件映射 | `internal/plugins/nativeplugin/primitives/**` `assets/official/**` |
+| `np-runtime` | 原生插件运行时 | `internal/plugins/nativeplugin/**`（`ir.go`、`slotrender/` 除外）`internal/plugins/shared/slotsapi/**` `internal/ui/commandui/**` `internal/ui/contextmenus/**` |
+| `np-primitives` | 原生插件组件映射 | `internal/plugins/shared/primitives/**` `assets/official/**` |
 | `files-panel` | 「工作区文件」面板 | `official_files_page.go` `official_filetypes.go` `internal/features/sidebar/sidebarfiles/**` |
 | `brand` | 品牌字标 | `official_brand.go` `assets/official/brand-wordmark*.svg` `assets/official/fish-logo.svg` |
 

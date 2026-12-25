@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "exports": {
+    "promo/poster.png": {
+      "sources": {
+        "promo/poster.html": "69ff9d8c83eb378d17f08e734b05d236eb0926a5e53f06935f0d762e89f962e3",
+        "promo/tokens.css": "7ed18e942a0b1b3e50cbaed6d8a9916305f770e5c73fc75a0c68eaafe4fe8bdb",
+        "promo/art/poster_pipeline.py": "74597ecb053c0fb91bda265d5d1ec2eab6f335754752b18bec1218f5ecb799d5",
+        "promo/art/redraw-type-2x.png": "4703ac43ae905069097fe7bd8302b7a759d58c2c8d292bc60c1a3b918fd75398",
+        "promo/art/workflow-crop.png": "6324987fcc55eabf71cb9a0ef1dad848ecdbc85a4f0022ce7e0b17e90549b270"
+      },
+      "outputSha256": "ba4c5bbe527ba6041dcce2b521eb0aeaf75f495e4682a5ee64637b8914ea03cd"
+    },
+    "promo/poster-2x.png": {
+      "sources": {
+        "promo/poster.html": "69ff9d8c83eb378d17f08e734b05d236eb0926a5e53f06935f0d762e89f962e3",
+        "promo/tokens.css": "7ed18e942a0b1b3e50cbaed6d8a9916305f770e5c73fc75a0c68eaafe4fe8bdb",
+        "promo/art/poster_pipeline.py": "74597ecb053c0fb91bda265d5d1ec2eab6f335754752b18bec1218f5ecb799d5",
+        "promo/art/redraw-type-2x.png": "4703ac43ae905069097fe7bd8302b7a759d58c2c8d292bc60c1a3b918fd75398",
+        "promo/art/workflow-crop.png": "6324987fcc55eabf71cb9a0ef1dad848ecdbc85a4f0022ce7e0b17e90549b270"
+      },
+      "outputSha256": "daef9a8bce608da8adab493210969e13fe897f0b9c3a1c5692c98676d5afc275"
+    },
+    "promo/assets/github-hero.png": {
+      "sources": {
+        "promo/assets/github-hero.html": "5e3de42d8183d628ce36c61f80d24a0fba98f2156a66ab600759c3c0862c22d1",
+        "promo/assets/shot-session.png": "9aa10adaf877f090a310d6369f2a195e694094fdd8533cda75e7aa1e440e915f"
+      },
+      "outputSha256": "cdf7b46deed6a9f92a5c583a4c13fc964ac09966178ffed388c9a92b91fb7cc2"
+    },
+    "promo/assets/cover.png": {
+      "sources": {
+        "promo/assets/cover.html": "735ebe7021980727905fc148e03403a247f19e48aaa82f3c47fd87224b337d84",
+        "promo/assets/shot-session.png": "9aa10adaf877f090a310d6369f2a195e694094fdd8533cda75e7aa1e440e915f"
+      },
+      "outputSha256": "98c53c62f133f273089048824de714c809d7bcc258e708e4f643d67794c64762"
+    },
+    "promo/social-preview.png": {
+      "sources": {
+        "promo/social-preview.svg": "34fc12bec09ce35e8b58bba5df2860c2e626b97a68f9b6f72686b1408e1bcdfe"
+      },
+      "outputSha256": "4ef92dd1be0d3d421e89f623bd9cf02b59185ed048f7c3b5af0ad47905e22d11"
+    },
+    "promo/social-preview@2x.png": {
+      "sources": {
+        "promo/social-preview.svg": "34fc12bec09ce35e8b58bba5df2860c2e626b97a68f9b6f72686b1408e1bcdfe"
+      },
+      "outputSha256": "a816ac9bd9954e8d6455ab8bc63713487685ec297255fc6d28a2806cdbd0acff"
+    },
+    "promo/poster-inkscape.png": {
+      "sources": {
+        "promo/poster-inkscape.svg": "a05a737c159e148f1ccd9271a99521de0adb392d42e7d95420c7b0e91931a20d",
+        "promo/poster.png": "ba4c5bbe527ba6041dcce2b521eb0aeaf75f495e4682a5ee64637b8914ea03cd"
+      },
+      "outputSha256": "c15814a2884e1dd8fe8eec333bec5495bc13ee0f75918a22bb12c93ede319b07"
+    },
+    "promo/overview/index.html": {
+      "sources": {
+        "promo/overview/_build/build.mjs": "8a76612d7853c703add937ec9438fc5abb6e55d96672ebb4e04a569403264892",
+        "promo/overview/_build/source.html": "430c9bb7c58b16f9c1263e98df5b83c5a3f7e39e499e0d60070e840aedefe3f6",
+        "promo/assets/fonts/Manrope-VF.ttf": "3ae11c49db0455a3cc33e37d380f20fdb8c7f8b41dc07625c177e3d87a9d6ae6",
+        "promo/assets/fonts/NotoSansSC-Medium.otf": "3375ae39dacfc1f3446c5bdaec586c95e30536a26e194dbe73aeb1d061af32d0",
+        "promo/assets/shot-session.png": "9aa10adaf877f090a310d6369f2a195e694094fdd8533cda75e7aa1e440e915f",
+        "updates/assets/2026-12-25-release/shelf.png": "520600597611eed7dcb1eab2f7b2b0a293d8f39803c7546a5df1a34103ee5c62",
+        "updates/assets/2026-12-25-release/prompts.png": "8624d0622d1c6a5d580f42e0ac9fc759e9e3b040c6ddc42caac035831ea9fa0e",
+        "updates/assets/2026-12-25-release/player.png": "932109bc834e5ee069add58e1bcc9ab0a93d1ae28047515beb7f579a1c67284a"
+      },
+      "outputSha256": "f95d589cc724a9ee93c56734879e49577d83c7c31b08defee826e6510d6a12e9"
+    }
+  }
+}

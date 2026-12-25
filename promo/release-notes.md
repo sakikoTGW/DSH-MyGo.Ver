@@ -1,65 +1,22 @@
-# DSH-MyGo <版本>
+# DSH-MyGo 0.2.3-beta.1 · Windows x64 预览版
 
-DeepSeek Harness 的原生 Windows 桌面端，第一个公开版本。
+把桌面上的东西，随手带进对话。
 
-用 Go 直接绘制界面，没有 Chromium，也没有 WebView 进程；安装包自带 Node 与 DSH 运行时，装完登录就能用。
+初次使用，建议下载 [带内核的完整包](https://github.com/sakikoTGW/DSH-MyGo.Ver/releases/download/nightly/DSH-MyGo-0.2.3-beta.1%2Bdsh-0.3.0-rc.4-windows-amd64.zip)，解压后运行 `DSH-MyGo.exe`。首次使用需要登录或配置模型。此预览版未签名。
 
-## 下载
+- **Pocket**　选一段文字，带上截图或文件，组合成草稿。确认后由你发送。也可以把会话位置和常用提示词收起来。
+- **插话**　点排队消息右边的上箭头，立即看到待处理的消息。DSH 在当前轮次的下一步处理它。
+- **读文件**　带行号的链接可以直达原文。文档链接和图片按当前文档所在目录解析。
+- **继续输入**　新会话创建期间保留编辑器。点击发送后的修改留在下一份草稿中。
 
-| 包 | 文件 | SHA256 |
-| --- | --- | --- |
-| 安装版 | `DSH-MyGo-Setup-<版本>.exe` | `<sha256>` |
-| 便携版 | `DSH-MyGo-<版本>-windows-amd64.zip` | `<sha256>` |
+DSH 0.3.0-rc.4 提供会话、工具执行、轨迹、子智能体和定时任务。MyGo 用 Go 绘制桌面界面，连接 DSH 并实现 Windows 交互。本项目为社区实现，插件兼容情况取决于具体接口。
 
-系统要求：Windows 10 / 11（x64）。
+[项目与测试记录](https://github.com/sakikoTGW/DSH-MyGo.Ver#readme) · [反馈问题](https://github.com/sakikoTGW/DSH-MyGo.Ver/issues)
 
-> 未签名版本。安装时如果出现「已保护你的电脑」，点**更多信息 → 仍要运行**。
-> 想先核对再装，用下面的命令比对哈希：
-> ```powershell
-> Get-FileHash .\DSH-MyGo-Setup-<版本>.exe -Algorithm SHA256
-> ```
+## 下载与数据
 
-## 这个版本有什么
+- [发布页](https://github.com/sakikoTGW/DSH-MyGo.Ver/releases/tag/nightly) 提供完整 ZIP、仅桌面 ZIP、独立运行时及校验文件。下载后请将 SHA-256 与同页的 `SHA256SUMS` 对照。
+- 桌面更新保留已有内核。仅桌面版找不到可用的 DSH 时，会尝试下载兼容的运行时。
+- 默认数据位置为 `%APPDATA%\DSH-MyGo`。如需便携使用，在首次启动前于程序旁新建 `DSH-MyGo-data` 目录。迁移前请先备份。
 
-**会话与轨迹**
-- 多工作区、多会话，会话标题自动生成
-- 「轨迹」按时间线列出每一步工具调用、耗时、token 用量、缓存命中
-- 失败的那一步可以直接翻定位
-
-**智能体团队**
-- 一句话把任务拆给多个子智能体并行执行
-- 共享任务看板：成员状态、任务进度、阻塞原因
-- 可配递归层级、成员数量、每个成员用的模型
-
-**定时任务**
-- 按规则自动执行（每天 / 每周 / 指定时间）
-- 每次运行都有记录，能翻历史
-- 关掉主窗口后缩进托盘，到点照常跑
-
-**工作区**
-- 内置终端
-- 文件右键菜单：用外部程序打开、复制路径
-- 右侧栏可停靠终端 / 网页 / 预览
-
-**插件**
-- 插件可以往侧边栏、右侧栏、消息流里添加区块，也可以只注册一条命令
-- 内置插件：子智能体、网页搜索与获取、Agent 循环、终端、语音输入（实验性）
-- 带命令面板
-
-**桌面能力**
-- 托盘常驻、单实例、开机自启
-- 文件关联（.md / .json 等）
-- 自动更新
-- 界面语言：简体中文、English、日本語、Español、Français、Deutsch、Русский、Português
-
-## 已知问题
-
-- 未签名，SmartScreen 会拦截
-- macOS / Linux 暂时没有可用的发布包
-- 部分插件标了「实验性」，默认关闭
-- 更新完成后需要重启应用
-
-## 反馈
-
-- 启动失败：把数据目录里的 `logs\startup-error.log` 一起贴上来
-- 问题与建议：<仓库 Issues 地址>
+[查看测试范围与已知限制](https://github.com/sakikoTGW/DSH-MyGo.Ver/blob/main/updates/2026-12-25-release.md)

@@ -3,23 +3,41 @@
   src: url("./assets/fonts/NotoSansSC-Medium.otf") format("opentype");
   font-style: normal;
   font-weight: 500;
-  font-display: swap;
+  font-display: block;
 }
-
+@font-face {
+  font-family: "Manrope Promo";
+  src: url("./assets/fonts/Manrope-VF.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 200 800;
+  font-display: block;
+}
+@font-face {
+  font-family: "Plex Serif Promo";
+  src: url("./assets/illustration-library/fonts/IBMPlexSerif-Italic.ttf") format("truetype");
+  font-style: italic;
+  font-weight: 400;
+  font-display: block;
+}
 :root {
-  --paper: #f3f5f4;
+  --paper: #f4f3ed;
   --paper-light: #fbfcfb;
   --metal: #e5e9e9;
-  --ink: #171b20;
-  --ink-soft: #46505a;
-  --muted: #626c74;
+  --ink: #171f22;
+  --ink-soft: #465054;
+  --muted: #545e61;
   --line: #c9d0d1;
-  --blue: #3566dc;
+  --blue: #2a4d9b;
   --blue-soft: #e3ebff;
-  --white: #ffffff;
-  --font-main: "Noto Sans SC Promo", "Noto Sans SC", "Microsoft YaHei", sans-serif;
-  --radius-frame: 14px;
-  --shadow-frame: 0 20px 52px rgba(30, 40, 46, .17), 0 2px 7px rgba(30, 40, 46, .08);
+  --white: #fff;
+  --font-main: "Noto Sans SC Promo", "Microsoft YaHei", sans-serif;
+  --font-latin: "Manrope Promo", sans-serif;
+  --font-numeral: "Plex Serif Promo", serif;
+  --poster-brand: 40px;
+  --poster-display: 32px;
+  --poster-copy: 24px;
+  --radius-frame: 0;
+  --shadow-frame: none;
   --space-1: 8px;
   --space-2: 16px;
   --space-3: 24px;
@@ -27,5 +45,4 @@
   --space-5: 48px;
   --space-6: 64px;
 }
-
 * { box-sizing: border-box; }

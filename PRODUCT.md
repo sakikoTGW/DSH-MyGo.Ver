@@ -8,7 +8,7 @@ Windows desktop
 
 ## Stack
 
-This task is a static 4:5 promotional poster, authored in HTML/CSS and exported as PNG; no application framework.
+This task is a static 4:5 promotional poster. Its editable layout is HTML/CSS; an original hand-drawn display alphabet is rendered in the existing Blender tracing-table scene. The browser exports the 1080×1350 PNG and 2160×2700 master. No application framework.
 
 ## Users
 
@@ -16,19 +16,20 @@ Existing DeepSeek Harness users and developers who use AI agents and may want a 
 
 ## Product Purpose
 
-DSH-MyGo is a Go implementation recreating the DeepSeek Harness desktop experience. It brings conversation, workspace files, tool activity, and desktop workflows into a single Windows application.
+DSH-MyGo reimplements the DeepSeek Harness desktop interface for Windows in Go with MyGo and connects it to the DSH runtime. Conversations, traces, terminal/file workflows, and subagents are existing DSH capabilities; MyGo's contribution is the Windows desktop UI, runtime integration, and packaging—not inventing those workflows.
 
 ## Positioning
 
-A familiar DeepSeek Harness desktop workflow, rebuilt in Go and shaped around real desktop work: following task activity, coordinating subagents, using the terminal, and scheduling tasks.
+A Go/MyGo Windows desktop implementation of DSH: DSH provides the underlying workflows and runtime; MyGo provides their Windows desktop presentation and integration.
 
 ## Operating Context
 
-The primary product target is Windows x64. Users work in project folders and move between conversations, task traces, files, terminal, team work, and scheduled tasks.
+The primary product target is Windows x64. Users work with existing DSH workflows—including conversations, traces, files, terminal, teams, and scheduled tasks—through MyGo's desktop interface. Do not frame those workflows or a single-window experience as newly created by MyGo.
 
 ## Capabilities and Constraints
 
-- Confirmed product areas include conversations and trajectories, native terminal and file workflows, subagent teams, scheduled tasks, plugins, tray behavior, and update support.
+- Existing DSH capabilities shown in this project include conversations and trajectories, terminal/file workflows, subagent teams, scheduled tasks, and DSH plugins. Do not describe them—or a single-window workflow—as features invented by MyGo.
+- MyGo-specific work includes the Go/MyGo Windows desktop UI, DSH runtime integration, packaging, and Windows desktop integration.
 - The desktop visual language follows DeepSeek Harness; its dark interface is inherited from that product. Promotional artwork may use a separate pale aluminum material language, but must not imply that the application's actual UI is white.
 - Current Windows builds are unsigned verification builds. Do not imply code signing, security certification, or a published download URL.
 - Do not claim speed, user counts, customer endorsements, or measured productivity gains without evidence.
@@ -48,7 +49,7 @@ These are the user's hard product targets. They are requirements, not a statemen
 1. Completely abandon Chromium; redraw DeepSeek Harness pixel-for-pixel in MyGo.
 2. Directly support the existing ecosystem at the protocol layer.
 3. Deliver stronger, more effective interaction expression and feedback.
-4. Make the interfaces/API a superset of the official capability.
+4. Make the interfaces/API a superset of the official interfaces/API.
 
 ## Evidence on Hand
 

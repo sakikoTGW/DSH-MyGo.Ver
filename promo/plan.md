@@ -2,7 +2,9 @@
 
 ## 一句话
 
-**给 DeepSeek Harness 用户的原生 Windows 桌面端，用 Go 写，不是 WebView 套壳。**
+**给 DeepSeek Harness 用户的 Go / MyGo Windows 桌面实现：重做界面，接入 DSH 已有运行时与工作流。**
+
+宣传时必须把两边都说全：会话、轨迹、终端、文件、子智能体等工作流属于 DSH；MyGo 用 Go + MyGo 重做 Windows 桌面界面、接入 DSH 运行时，并实现托盘、窗口交互等桌面集成。不要声称 MyGo 把这些 DSH 原有能力首次集中到一个窗口，也不要虚构 DSH 用户需要在浏览器、终端和文件管理器间切换的痛点。
 
 ## 这轮打哪
 
@@ -15,8 +17,10 @@
 
 ## 节奏
 
+以下是发布安排；远端发布状态尚未核实，未勾选项不能直接作为平台未完成的证据。已核实的本地产物见「素材状态」。
+
 **T-3 天**
-- [ ] 建仓库，上传源码和 `promo/` 目录
+- [ ] 核对远端仓库，提交并上传源码和 `promo/` 目录
 - [ ] README 换成定稿，补仓库简介 + topics
 - [ ] 打 tag，传 Release 包，算好 SHA256 填进文案
 - [ ] 录制素材（见 `bilibili/script.md` 第七节）
@@ -45,19 +49,24 @@
 
 | 文件 | 状态 |
 | --- | --- |
-| `promo/assets/cover.png` 1146×717 | ✅ B 站封面 |
-| `promo/assets/github-hero.png` 1280×640 | ✅ README 头图 / 社交预览 |
-| `promo/bilibili/script.md` | ✅ 正片 + 60 秒版 + 文案 |
-| `promo/release-notes.md` | ✅ 发布说明模板 |
-| `README.md` | ✅ 仓库门面 |
+| `promo/assets/cover.png` 1146×717 | ✅ 已有 B 站封面 |
+| `promo/assets/github-hero.png` 1280×640 | ✅ 已有 README 头图 / 社交预览 |
+| `promo/poster.png` 1080×1350、`promo/poster-2x.png` 2160×2700 | ✅ 翻刻台海报及高清母版；四条标注为未来目标 |
+| `promo/assets/illustration-library/` | ✅ 原创场景、配对线稿、字体及许可、素材目录图、哈希清单 |
+| `promo/bilibili/script.md` | ✅ 正片 + 60 秒版 + 文案；仓库链接已补齐，待实际录制 |
+| `promo/release-notes.md` | ✅ 发布说明模板；Issues 地址已补齐，版本及包哈希待定 |
+| `README.md` | ✅ 已有仓库门面；目标状态、MIT 说明已同步，BV 号待补 |
 
-## 还缺的输入（需要你给）
+## 已核实的项目输入
 
-1. **仓库地址**：README 里 `<你的用户名>`、Issue 链接、下载链接都要替换
-2. **版本号**：Release 文案和文件名里的 `<版本>`
-3. **许可证**：开源（MIT / Apache-2.0）还是只发二进制？README 里留了 TODO
-4. **真机冷启动时间**：视频里那句"冷启动 X 秒"要真数，别编
-5. **BV 号**：视频发出来后，README 顶部的"B 站演示"要接上
+- 仓库地址：本地 `git remote -v` 为 `https://github.com/sakikoTGW/DSH-MyGo.Ver.git`。宣传文案中的仓库占位符已替换；这不代表远端 Release 状态已核实。
+- 许可证：根目录 `LICENSE` 已是 MIT（Copyright 2026 sakikoTGW），无需重新选择。
+
+## 仍待确定的发布输入
+
+1. **正式版本与发布包**：当前预览版发布完整 ZIP、桌面 ZIP 和独立运行时。校验值以发布页的 `SHA256SUMS` 为准。
+2. **真机冷启动时间**：视频里的“冷启动 X 秒”须用真实测量替换。
+3. **视频成片与 BV 号**：当前有脚本和截图，尚未提供录制成片或真实 BV 号；视频发布后再补 README 演示链接。
 
 ## 两个会影响转化的坑
 

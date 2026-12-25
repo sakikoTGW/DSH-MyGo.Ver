@@ -1,0 +1,75 @@
+/* DSH-MyGo · 设计变量
+   产品页的一把尺子：近黑底色、纸白、蓝图蓝点缀。
+   颜色、字号、间距、圆角都从这里取，页面里不写散值。 */
+
+:root {
+  /* 底色与纸面 */
+  --ink: #08090b;
+  --ink-2: #101216;
+  --ink-3: #171a1f;
+  --paper: #f4f3ed;
+  --paper-2: #eceae1;
+
+  /* 文字 */
+  --fg: #f5f4ef;
+  --fg-dim: #a8a79e;
+  --fg-3: #7b7a72;
+  --fg-ink: #14161a;
+  --fg-ink-dim: #57595e;
+
+  /* 线 */
+  --line: rgba(245, 244, 239, 0.16);
+  --line-soft: rgba(245, 244, 239, 0.09);
+  --line-paper: rgba(20, 22, 26, 0.16);
+  --line-paper-soft: rgba(20, 22, 26, 0.09);
+
+  /* 点缀 */
+  --accent: #a3bde4;
+  --accent-ink: #3b5882;
+
+  /* 字体 */
+  --font-display: "Manrope", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-body: "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", "SF Mono", monospace;
+
+  /* 字号阶梯：12 / 14 / 17 / 21 / 28 / 56 / 112 */
+  --t-micro: 12px;
+  --t-small: 14px;
+  --t-body: 17px;
+  --t-lede: 21px;
+  --t-h3: 28px;
+  --t-h2: 56px;
+  --t-display: clamp(44px, 8.6vw, 112px);
+
+  /* 间距 */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 24px;
+  --s-6: 32px;
+  --s-7: 48px;
+  --s-8: 64px;
+  --s-9: 96px;
+  --s-10: 128px;
+
+  /* 形状 */
+  --r-sm: 10px;
+  --r-md: 18px;
+  --r-lg: 24px;
+  --r-pill: 999px;
+
+  /* 版心与栏高 */
+  --max: 1160px;
+  --pad: clamp(20px, 4vw, 40px);
+  --nav-h: 44px;
+  --localnav-h: 52px;
+}
+
+@media (max-width: 900px) {
+  :root {
+    --t-h2: 34px;
+    --t-lede: 19px;
+    --nav-h: 56px;
+  }
+}

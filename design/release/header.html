@@ -1,0 +1,18 @@
+<!doctype html><meta charset=utf-8><style>
+*{box-sizing:border-box}body{margin:0;background:#e3f0ff;overflow:hidden;color:#0a2861;font-family:'Segoe UI','Microsoft YaHei'}
+main{width:1600px;height:458px;background:radial-gradient(ellipse 48% 180% at 79% 0%,#fdfdf9 0%,transparent 66%),radial-gradient(ellipse 55% 110% at 20% 0%,#fff 0%,transparent 80%),linear-gradient(159deg,#f9fafc 0%,#ecf6ff 38%,#cce7ff 68%,#7fbaf3 102%);position:relative;overflow:hidden}
+article{position:absolute;top:91px;left:112px}
+h1{font-size:128px;font-weight:700;letter-spacing:-4px;margin:10px 0 26px;line-height:1.27;color:#092960}
+header{font-size:21px;letter-spacing:3.75px;text-transform:uppercase;font-weight:600;color:#41608a}
+p{font-size:36px;letter-spacing:1.8px;margin:0;color:#294c79}
+img{width:410px;position:absolute;top:18px;right:178px}
+svg{position:absolute;inset:0}
+</style><main><svg width=1600 height=458 viewBox="0 0 1600 458" id=waves></svg><article><header>DeepSeek Harness &nbsp; / &nbsp; Windows</header><h1>DSH-MyGo</h1><p>把桌面上的东西，随手带进对话。</p></article><img src="../../design/mygo-cat-whale/DSH-MyGo.png"></main>
+<script>
+let paths=''
+for(let n=0;n<49;n++){
+ let z=n/48, s=509-65*Math.cos(z*3.14159);
+ paths+='<path d="M-10 '+s+' C 414 '+(457-9*z)+' 638 '+(420+122*z)+' 910 '+(321+169*z)+' S 1460 '+(198+268*z)+' 1677 '+(39+177*z)+'" fill="none" stroke="white" stroke-width="1.7" opacity="'+(.32+.42*(1-z))+'"/>'
+}
+waves.innerHTML=paths
+</script>

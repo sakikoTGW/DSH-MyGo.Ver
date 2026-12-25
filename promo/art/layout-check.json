@@ -1,0 +1,49 @@
+{
+  "size": [
+    1080,
+    1350
+  ],
+  "master": [
+    2160,
+    2700
+  ],
+  "composition": "Original contour lettering and recomposed tracing-table geometry; editable HTML copy.",
+  "future_goal_count": 4,
+  "current_screenshot_crops": 1,
+  "screenshot_source_crop": [
+    704,
+    420,
+    1872,
+    1059
+  ],
+  "letterform_source_sha256": "dfac87eb38cf877b30f4b89b04acdfa9267622e6436f1b1238ae42ac86d4972b",
+  "hero_sha256": "4703ac43ae905069097fe7bd8302b7a759d58c2c8d292bc60c1a3b918fd75398",
+  "visible_copy": [
+    "DSH-MyGo",
+    "DeepSeek Harness",
+    "Go 原生 Windows 桌面端",
+    "重写目标",
+    "01",
+    "完全抛弃 Chromium",
+    "在 MyGo 中逐像素重绘 DSH",
+    "02",
+    "协议层直接兼容",
+    "原有生态",
+    "03",
+    "更强而有效的",
+    "交互表达与反馈",
+    "04",
+    "接口为官方的超集",
+    "DSH 已有工作流，由 MyGo 桌面界面呈现",
+    "会话与轨迹 · 文件工作区 · 内置终端",
+    "插件扩展 · 定时任务 · 子智能体协作",
+    "DSH 工作流",
+    "Go + MyGo 重写界面，",
+    "接入 DSH 运行时。",
+    "Windows 10 / 11 · x64",
+    "github.com/sakikoTGW/DSH-MyGo.Ver",
+    "查看项目"
+  ],
+  "browser_layout_check": "Use check_design on poster.html at 1080x1350; raster artwork also requires visual review.",
+  "requires_visual_review": true
+}

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { buildManifest, checkManifest } from './lib/promo-exports.mjs'
+import { EXPORTS, buildManifest, checkManifest } from './lib/promo-exports.mjs'
 
 const workspace = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const tempBase = path.join(workspace, '.temp')
@@ -40,7 +40,23 @@ try {
   assert.equal(missing.length, 1, 'A deleted artefact must fail the gate.')
   assert.match(missing[0], /artefact is missing/)
 
-  console.log('GREEN promo export gate tests: stale source, refreshed export and missing artefact all behave.')
+  const overview = EXPORTS.find(entry => entry.output === 'promo/overview/index.html')
+  assert.ok(overview, 'The generated overview must be in the export gate.')
+  for (const name of [overview.output, ...overview.sources]) {
+    await mkdir(path.dirname(path.join(fixture, name)), { recursive: true })
+    await write(name, 'original')
+  }
+  const page = await buildManifest(fixture, [overview])
+  assert.deepEqual(await checkManifest(fixture, page, [overview]), [])
+  for (const source of ['promo/overview/_build/source.html', 'updates/assets/2026-12-25-release/shelf.png']) {
+    await write(source, 'changed')
+    const failures = await checkManifest(fixture, page, [overview])
+    assert.equal(failures.length, 1)
+    assert.ok(failures[0].includes(source), 'Changed overview copy and screenshots must invalidate the export.')
+    await write(source, 'original')
+  }
+
+  console.log('GREEN promo export gate tests: stale source, refreshed export, missing artefact and overview images all behave.')
 } finally {
   await rm(resolved, { recursive: true, force: true })
 }
