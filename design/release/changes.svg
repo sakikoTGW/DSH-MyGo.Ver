@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="112" height="44" viewBox="0 0 112 44" role="img" aria-labelledby="title">
+  <title id="title">更新日志</title>
+  <style>
+    rect{fill:#eaf2ff;stroke:#d4e4fa}
+    svg{color:#10459e}
+    @media (prefers-color-scheme: dark){rect{fill:#192d4b;stroke:#304568}svg{color:#c8e0ff}}
+  </style>
+  <rect x=".5" y=".5" width="111" height="43" rx="13"/>
+  <text x="17" y="27.4" fill="currentColor" font-family="Segoe UI, Microsoft YaHei, PingFang SC, sans-serif" font-size="14" font-weight="600">更新日志</text>
+  <path d="M83 22h11m-5-5 5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

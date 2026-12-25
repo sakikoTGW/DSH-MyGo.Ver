@@ -1,40 +1,41 @@
-<h1 align="center"><img src="updates/assets/2026-12-25-release/hero.png" alt="DSH-MyGo · 把桌面上的东西，随手带进对话。" width="100%"></h1>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="design/release/showcase-night.png">
+    <img src="design/release/showcase-day.png" width="100%" alt="DSH-MyGo · 把桌面上的东西，随手带进对话。左边是原生会话，右边的 Pocket 选中了路线和旅行清单。">
+  </picture>
+</p>
 
 <p align="center">
   <strong>DeepSeek Harness 的社区原生 Windows 客户端</strong><br>
-  Go + MyGo　·　Windows 10 / 11 x64　·　MIT
+  <sub>0.2.3-beta.1　·　DSH 0.3.0-rc.4　·　Windows x64　·　MIT</sub>
 </p>
 <p align="center">
-  <a href="https://github.com/sakikoTGW/DSH-MyGo.Ver/releases/download/nightly/DSH-MyGo-0.2.3-beta.1%2Bdsh-0.3.0-rc.4-windows-amd64.zip"><strong>下载 Windows 完整包 ↓</strong></a>　　<a href="https://github.com/sakikoTGW/DSH-MyGo.Ver/releases/tag/nightly">版本说明</a>　　<a href="#pocket">Pocket</a>　　<a href="#bench">性能实测</a>　　<a href="https://github.com/sakikoTGW/DSH-MyGo.Ver/issues">反馈</a>
+  <a href="https://github.com/sakikoTGW/DSH-MyGo.Ver/releases/download/nightly/DSH-MyGo-0.2.3-beta.1%2Bdsh-0.3.0-rc.4-windows-amd64.zip"><img src="design/release/download.svg" width="192" alt="下载 Windows 完整包"></a>&nbsp;
+  <a href="CHANGELOG.md"><img src="design/release/changes.svg" width="112" alt="更新日志"></a>
+</p>
+<p align="center">
+  <a href="#pocket">Pocket</a> · <a href="#plugins">DSH 插件</a> · <a href="#bench">性能实测</a> · <a href="#install">安装指南</a> · <a href="https://github.com/sakikoTGW/DSH-MyGo.Ver/issues">反馈</a>
 </p>
 
-## 想法从一次拖拽开始
+**能指给 Agent 看的东西，就不用再解释一遍。** 周末要去海边，路线在上周的对话里，旅行清单在电脑上。把两份材料拖进 Pocket，选中它们，再点预先存好的「整理旅行笔记」。草稿里有路线、有附件，也留着你刚写到一半的那句话。
 
-你在上周的对话里定了排版要求，今天又收到一张需要修改的截图。把那句话和截图都拖进 Pocket，选中两项，排好顺序，再点存好的「核对排版」提示词。两份材料一起进入当前草稿，写到一半的话也还在。
-
-我们希望在电脑上和 Agent 合作时，**能指给它看的东西，就不用重新解释一遍**。先收下材料，想好要做什么再组合。最后一次发送，留给你。
-
-![原生会话界面。周末路线示例中，补充要求已经进入当前轮次，输入框还能继续写下一条。](updates/assets/2026-12-25-release/conversation.png)
-
-<sub>MyGo 的原生渲染截图，使用隔离的旅行笔记示例。气泡下方的「等待下一步处理」表示 DSH 已收到插话，当前步骤仍在运行。</sub>
+> **[0.2.3-beta.1 有哪些变化？](CHANGELOG.md)**　Pocket 可以从主窗口拖出来了。运行中插话，点 ↑ 就能看到送达状态。账号、设置和插件管理默认复用会话的 DSH 连接。[查看发布页](https://github.com/sakikoTGW/DSH-MyGo.Ver/releases/tag/nightly)
 
 <a id="pocket"></a>
-## Pocket，桌面上随手可取的一小格
 
-点击标题栏的 **Pocket** 或按 <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>B</kbd>。拖住左侧六点手柄，可以把小栏取下，放在你正处理的文档旁边。再拖回标题栏，就接回主窗口。
+## Pocket，让材料跟着你走
+
+点击标题栏的 **Pocket** 或按 <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>B</kbd>。拖住六点手柄，把小栏放在正在看的文档旁边。拖回标题栏，就接回主窗口。
 
 <p align="center">
   <img src="updates/assets/2026-12-25-release/shelf.png" width="31%" alt="暂存板按选择顺序组合文字和文件"> &nbsp;
-  <img src="updates/assets/2026-12-25-release/prompts.png" width="31%" alt="提示词保存常用指令"> &nbsp;
-  <img src="updates/assets/2026-12-25-release/favorites.png" width="31%" alt="收藏夹保留需要再看的内容">
+  <img src="updates/assets/2026-12-25-release/favorites.png" width="31%" alt="收藏夹保留需要再看的内容"> &nbsp;
+  <img src="updates/assets/2026-12-25-release/prompts.png" width="31%" alt="提示词保存常用指令">
 </p>
 
-| 你现在想做的事 | 在 MyGo 里 |
-| --- | --- |
-| 留住一段关键结论 | 从消息操作栏拖出整条消息，也可以只暂存选区。收藏保留来源，原会话仍可用时能跳回原处。 |
-| 用同一套要求处理下一份材料 | 把常用指令存成提示词。下次拖入新材料，检查组合出的草稿再发。 |
-| 让 Agent 在本轮改方向 | 点排队消息右边的 **↑**。插话立即显示，DSH 在当前步骤结束后处理，正在运行的命令会继续。 |
-| 顺着答复查原文 | 点带行号的文件引用跳到对应行，右键能把文件带回对话。 |
+- **暂存板**　从消息操作栏拖出整条回答，或者只留选中的一句话。材料可以排好顺序再放入草稿。
+- **收藏夹**　存下关键结论，保留出处。只要原会话还在，就能从收藏跳回当时的位置。
+- **提示词**　把常用的要求保存一次。下次选好材料，点击提示词完成组合，确认后再发送。
 
 <details>
 <summary><strong>随身听与桌面歌词</strong>　·　收起 Pocket 也能控制播放</summary>
@@ -46,15 +47,36 @@
 <p align="center"><img src="updates/assets/2026-12-25-release/player.png" width="43%" alt="Pocket 随身听界面示例"></p>
 </details>
 
+<a id="plugins"></a>
+
+## DSH 插件
+
+从左侧 **插件 → 添加插件** 进入，填入 npm 包名、Git 仓库地址或本地目录。插件能以你的权限在本机运行，确认来源可信后再安装。需要额外批准的安装脚本会单独提示。
+
+**以「自动电脑操作」为例**，在插件页开启功能，回到当前对话决定是否允许操作。授权后可以预览目标窗口。记住过选择的应用，可以回到插件页改为「再次询问」。
+
+<details>
+<summary><strong>安装后没看到入口？</strong>　查看支持范围与排查方式</summary>
+
+| 看到了什么 | 可以检查哪里 |
+| --- | --- |
+| 只有「已安装」，找不到「发现」 | 「发现」需要 DSH 的插件市场服务。也可以直接用「添加插件」指定来源。 |
+| 插件已经安装，缺少某个界面 | DSH 负责加载和执行插件。依赖官方客户端界面的部分，需要 MyGo 逐项适配。反馈时请附上包名、版本和缺少的入口。 |
+| 找不到 MyGo 原生插件的设置 | 在插件页展开对应插件，设置跟随它的主入口显示。 |
+
+开发者可从 [DSH 客户端适配](internal/plugins/dshclient)、[MyGo 原生插件](internal/plugins/nativeplugin) 和 [共享接口](internal/plugins/shared) 开始。[了解插件分层](internal/plugins/README.md)
+</details>
+
 ## DSH 与 MyGo 各自做什么
 
-**DeepSeek Harness** 提供会话、模型调用、工具执行、轨迹、文件与终端工作流、子智能体、定时任务和插件生态。**DSH-MyGo** 用 Go 和 MyGo 原生绘制主窗口，连接这些能力，负责桌面上的呈现、操作和反馈。主界面无需启动 Chromium 或 WebView，DSH 仍在 Node.js 上运行。
+**DeepSeek Harness** 提供会话、模型调用、工具执行、轨迹、文件与终端工作流、子智能体、定时任务和插件生态。**DSH-MyGo** 用 Go 和 MyGo 原生绘制主窗口，连接 DSH 运行时，实现 Windows 拖放、文件菜单、托盘和独立小窗。主界面无需启动 Chromium 或 WebView，DSH 仍在 Node.js 上运行。
 
-- **读长对话**　用按需绘制的列表显示可见消息，流式回复尽量只更新正在变化的部分。工具步骤可以展开，正文仍然方便阅读。
-- **从一个窗口到另一个**　MyGo 接入 Windows 拖放、文件菜单、托盘与独立小窗。草稿按工作区和会话保存，晚到的发送回执只清理已提交的内容。
-- **保留升级空间**　把 DSH Host、客户端适配、MyGo 自有能力与插件分层。需要客户端界面的官方插件要逐项适配，实际支持以当前版本为准。[插件边界与贡献方式](internal/plugins/README.md)
+- **读长对话**　按需绘制可见消息，流式回复尽量只更新正在变化的部分。点击工具步骤就能展开细节。
+- **运行中插话**　点击排队消息右边的 ↑，补充要求立即出现在会话里。「等待下一步处理」表示 DSH 已收到这句话，当前命令仍会继续。[看完整会话截图](updates/assets/2026-12-25-release/conversation.png)
+- **从答复跳回文件**　打开带行号的引用，直达对应行。右键可以把该文件带回对话。
 
 <a id="bench"></a>
+
 ## 性能实测
 
 **同一台 Windows 11 电脑，两个真实桌面端，同一版 DSH。** 2026 年 12 月 22 日，官方 DeepSeek Harness 桌面端和当时的 MyGo 开发版各跑三次，每次四轮。使用本地模拟模型固定输出内容与节奏，采集 438 个样本。图中数据来自 **DSH 0.3.0-rc.3**，本次预览包已升级到 **rc.4**，下图仅作历史对照。
@@ -79,6 +101,8 @@
 
 [测量方法](benchmarks/2026-12-22/daily-use/README.md) · [六次运行](benchmarks/2026-12-22/daily-use/runs.csv) · [分阶段数据](benchmarks/2026-12-22/daily-use/phases.csv) · [全部采样](benchmarks/2026-12-22/daily-use/samples.csv) · [图表生成脚本](benchmarks/2026-12-22/daily-use/render.mjs)
 </details>
+
+<a id="install"></a>
 
 ## 安装与更新
 
@@ -118,7 +142,7 @@ go test ./tools/check-architecture ./internal/core/workspace
 | 消息、输入、Pocket、窗口 | [桌面装配](internal/app) · [会话与组件](internal/features) |
 | DSH 连接与事件 | [Host 接入](internal/host/dsh) · [工作区状态](internal/core/workspace) |
 | 插件与原生控件 | [插件架构](internal/plugins/README.md) · [MyGo 本地源码](third_party/mygo) |
-| 版本与验收 | [发布通道](ops/release-channels.md) · [本版验证记录](updates/2026-12-25-release.md) |
+| 版本与验收 | [更新日志](CHANGELOG.md) · [发布通道](ops/release-channels.md) · [本版验证记录](updates/2026-12-25-release.md) |
 
 提交改动时，请附对应的复现用例或验证步骤。界面改动欢迎附浅色、深色和小窗口效果。
 

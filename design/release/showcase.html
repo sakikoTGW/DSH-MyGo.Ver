@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>DSH-MyGo · GitHub</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:"Segoe UI","Microsoft YaHei",sans-serif;overflow:hidden}
+main{width:1680px;height:1090px;position:relative;isolation:isolate;overflow:hidden;border-radius:38px;
+  color:#082956;background:
+  radial-gradient(ellipse 32% 44% at 79% 20%,#fffbed 1%,transparent 79%),
+  radial-gradient(ellipse 62% 95% at 3% 1%,white,transparent 80%),
+  linear-gradient(154deg,#e5f5ff 4%,#c3e3ff 57%,#83b9f4 82%,#3465b7)}
+main.night{color:#f1f7ff;background:
+  radial-gradient(ellipse 24% 31% at 79% 21%,#fffcea 1%,#b6e4ff 25%,#498bdb9e 56%,transparent 95%),
+  radial-gradient(ellipse 85% 73% at 66% 58%,#487dce 0%,#174179 52%,transparent 88%),
+  linear-gradient(148deg,#06112b,#11244a 70%,#0b142d)}
+#sky{position:absolute;inset:0;z-index:-1}
+header{position:absolute;left:112px;top:66px}
+h1{font-size:134px;letter-spacing:-5px;line-height:1.16;margin:0 0 22px -5px;font-weight:700}
+p{margin:0;font-size:39px;letter-spacing:1.6px;color:#25497a;font-weight:500}
+.night p{color:#cee5ff}
+.mark{position:absolute;top:1px;left:1134px;width:339px}
+.window{position:absolute;left:114px;top:370px;display:block;width:1010px;border-radius:21px;
+ box-shadow:0 2px 4px #081d4740,0 22px 50px #00174136,0 40px 85px #04327736;
+ outline:1.5px solid #ffffff60}
+.shelf{position:absolute;top:414px;right:114px;display:block;width:391px;
+ filter:drop-shadow(0 2px 3px #01346725) drop-shadow(0 20px 26px #01275947)}
+.night .window{box-shadow:0 5px 14px #03091b59,0 30px 80px #02071acf;outline:1.5px solid #ffffff40}
+.night .shelf{filter:drop-shadow(0 6px 23px #0510284d) drop-shadow(0 30px 58px #01061666)}
+</style>
+<main>
+  <svg width="1680" height="1090" id="sky" viewBox="0 0 1680 1090" aria-hidden="true"></svg>
+  <header><h1>DSH-MyGo</h1><p>把桌面上的东西，随手带进对话。</p></header>
+  <img class="mark" src="../mygo-cat-whale/DSH-MyGo.png" alt="猫鲸">
+  <img class="window" src="../../updates/assets/2026-12-25-release/conversation.png" alt="周末的海边散步">
+  <img class="shelf" src="../../updates/assets/2026-12-25-release/shelf.png" alt="组合路线和旅行清单">
+</main>
+<script>
+const night = location.search === '?night'
+if(night) document.querySelector('main').classList.add('night')
+let paths = ''
+for(let i=0;i<46;i++){
+  const t=i/45, y=390+400*t
+  paths+='<path d="M-25 '+y+' C380 '+(292+t*420)+' 798 '+(647+t*529)+' 1180 '+(365+t*387)+' S1500 '+(183+t*411)+' 1740 '+(65+t*400)+'" fill="none" stroke="'+(night?'#addfff':'#fff')+'" stroke-width="1.6" opacity="'+((night?.32:.88)*(1-.85*t))+'"/>'
+}
+for(let i=0;i<29;i++){
+  const t=i/28
+  paths+='<path d="M-40 '+(885+t*280)+' Q470 '+(1086+t*432)+' 1024 '+(942+t*117)+' T1720 '+(765+t*211)+'" fill="none" stroke="#fff" stroke-width="1.3" opacity="'+((night?.12:.42)*(1-.92*t))+'"/>'
+}
+let seed = 3109
+const rnd=()=>((seed=seed*16807%2147483647)/2147483647)
+if (night) for (let i=0;i<135;i++){
+ const x=1680*rnd(), y=410*rnd()
+ if (x<848 && y<325) continue
+ paths+='<circle cx="'+x+'" cy="'+y+'" r="'+(.65+rnd()*1.2)+'" fill="#effaff" opacity="'+(.25+rnd()*.63)+'"/>'
+}
+for(const [x,y,s] of [[940,206,13],[1085,95,6],[1534,105,10],[842,278,5],[1575,329,6]]){
+ paths+='<path transform="translate('+x+','+y+') scale('+s+')" d="M0 -1.2 Q.04 -.04 1 0 Q.04 .04 0 1.2 Q-.04 .04 -1 0 Q-.04 -.04 0 -1.2" fill="'+(night?'#f5faff':'#568dd7')+'"/>'
+}
+document.getElementById('sky').innerHTML=paths
+</script>
+</html>
