@@ -71,12 +71,12 @@ func (a *desktop) timelineView(c *ui.Context) {
 		a.reviewTabView(c)
 		return
 	}
-	if a.activeTab == "trajectory" && !a.codeViewEnabled() {
+	if a.activeTab == "trajectory" && !a.trajectoryVisible() {
 		// A persisted or already-open trajectory view must fall back when the
 		// code view is disabled outside the settings toggle frame.
 		a.activeTab, a.trajectoryFocus = "", ""
 	}
-	if a.activeTab == "trajectory" && a.codeViewEnabled() {
+	if a.activeTab == "trajectory" && a.trajectoryVisible() {
 		a.trajectoryView(c)
 		return
 	}

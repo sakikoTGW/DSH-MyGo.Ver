@@ -104,6 +104,10 @@ type settingsState struct {
 	updateChannel, updateStatus string
 	updateLatest, updateError   string
 	developerTools              bool
+	// trajectoryAlways keeps the 轨迹 tab available even when the official
+	// 显示代码工作视图 switch is off. Off unless the user opts in.
+	trajectoryAlways bool
+	trajectoryLoaded bool
 	// Last confirmed ui-settings.enabled, independent of interactive HTML previews.
 	codeView             *bool
 	revealCodeView       bool
@@ -561,6 +565,7 @@ func (a *desktop) settingsGeneral(c *ui.Context) {
 	a.settingsAppearanceRow(c, theme)
 	a.settingsOfficialTypography(c, theme)
 	a.settingsGeneralConversationOptions(c)
+	a.settingsTrajectoryRow(c)
 }
 
 // settingsGeneralEntry returns the Host-served namespace, or an empty entry when
@@ -1298,6 +1303,7 @@ func (a *desktop) preferencesPath() string {
 	return filepath.Join(a.stateDir, "client-preferences.json")
 }
 func (a *desktop) loadClientPreferences() {
+	a.loadTrajectoryPreference()
 	if a.settings.theme != "" {
 		return
 	}
@@ -1340,6 +1346,30 @@ func (a *desktop) loadClientPreferences() {
 	a.settings.creationInfoDismissed = p.CreationInfoDismissed
 	a.loadFilesSearchPreferences(p.SidebarFilesSearch)
 }
+
+// loadTrajectoryPreference reads the desktop-only 始终显示轨迹 option once,
+// independently of the theme guard in loadClientPreferences. Absent means off,
+// which keeps the official code-view gate as the default.
+func (a *desktop) loadTrajectoryPreference() {
+	if a.settings.trajectoryLoaded {
+		return
+	}
+	a.settings.trajectoryLoaded = true
+	if a.stateDir == "" {
+		return
+	}
+	data, err := os.ReadFile(a.preferencesPath())
+	if err != nil {
+		return
+	}
+	var p struct {
+		TrajectoryAlways *bool `json:"trajectoryAlways"`
+	}
+	if json.Unmarshal(data, &p) != nil || p.TrajectoryAlways == nil {
+		return
+	}
+	a.settings.trajectoryAlways = *p.TrajectoryAlways
+}
 func (a *desktop) saveClientPreferences() error {
 	a.loadClientPreferences()
 	return a.saveClientPreferencesWithUpdateChannel(a.settings.updateChannel)
@@ -1365,7 +1395,8 @@ func (a *desktop) saveClientPreferencesWithUpdateChannelAndPruneFilesSearch(chan
 		OpenInAppChoice       string         `json:"openInAppChoice,omitempty"`
 		SidebarFilesSearch    map[string]any `json:"sidebarFilesSearch,omitempty"`
 		CreationInfoDismissed bool           `json:"creationInfoDismissed"`
-	}{a.settings.theme, a.settings.locale, channel, a.settings.developerTools, a.settings.codeView, a.settings.runtimeDirPreference, a.settings.openInAppChoice, a.savedFilesSearchPreferences(), owner.settings.creationInfoDismissed}, "", "  ")
+		TrajectoryAlways      bool           `json:"trajectoryAlways"`
+	}{a.settings.theme, a.settings.locale, channel, a.settings.developerTools, a.settings.codeView, a.settings.runtimeDirPreference, a.settings.openInAppChoice, a.savedFilesSearchPreferences(), owner.settings.creationInfoDismissed, a.settings.trajectoryAlways}, "", "  ")
 	if err == nil {
 		// Preserve deployment-owned and future fields (including mandatory policy)
 		// rather than replacing them with this version's subset of preferences.

@@ -133,7 +133,7 @@ func (a *desktop) conversationHeader(c *ui.Context) {
 			ui.Row(c).FillWidth().Margin(10, 0, 0, 0).Padding(0, 0, 0, 8).
 				Gap(20).Justify(ui.Start).AlignItems(ui.Start).Children(func() {
 				a.conversationTab(c, "", "对话")
-				if a.codeViewEnabled() {
+				if a.trajectoryVisible() {
 					a.conversationTab(c, "trajectory", "轨迹")
 				}
 				// ui-deliverables ReviewTab: a Changes view joins the conversation

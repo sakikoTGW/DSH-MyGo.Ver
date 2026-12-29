@@ -411,7 +411,7 @@ func (a *desktop) settingsDeveloperToolsRow(c *ui.Context) {
 			toggle := ui.Switch(c, &on).Label(officialText(c, "开发者工具"))
 			if toggle.Changed() {
 				a.settings.developerTools = on
-				if !a.codeViewEnabled() && a.activeTab == "trajectory" {
+				if !a.trajectoryVisible() && a.activeTab == "trajectory" {
 					a.activeTab, a.trajectoryFocus = "", ""
 				}
 				a.saveClientPreferences()

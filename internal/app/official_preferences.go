@@ -50,9 +50,10 @@ func (a *desktop) setSettingsFieldError(ns string, path []string, message string
 	}
 }
 
-// Only a confirmed setting may change trajectory visibility. The cached value
-// covers startup before the lazy settings Host connects. Older preferences
-// only have developerTools, which still controls interactive HTML separately.
+// The official code view is the default gate for trajectory visibility; the
+// desktop-only 始终显示轨迹 option can opt out of that gate without changing
+// the cached value. Older preferences only have developerTools, which still
+// controls interactive HTML separately.
 func (a *desktop) codeViewEnabled() bool {
 	if a.settings.codeView != nil {
 		return *a.settings.codeView
@@ -60,8 +61,15 @@ func (a *desktop) codeViewEnabled() bool {
 	return a.settings.developerTools
 }
 
+// trajectoryVisible reports whether the 轨迹 tab is reachable: either the
+// official code view is on or the user opted into the desktop-only always-show
+// option. Default behavior stays identical to the official gate.
+func (a *desktop) trajectoryVisible() bool {
+	return a.codeViewEnabled() || a.settings.trajectoryAlways
+}
+
 func (a *desktop) showTrajectoryOrSettings(focus string) {
-	if !a.codeViewEnabled() {
+	if !a.trajectoryVisible() {
 		a.openSettings("general")
 		a.settings.revealCodeView = true
 		return
@@ -77,7 +85,7 @@ func (a *desktop) syncOfficialClientPreferences() {
 		}
 		if json.Unmarshal(entry.Value, &saved) == nil && saved.Enabled != nil {
 			a.settings.codeView = saved.Enabled
-			if !*saved.Enabled && a.activeTab == "trajectory" {
+			if !*saved.Enabled && !a.settings.trajectoryAlways && a.activeTab == "trajectory" {
 				a.activeTab, a.trajectoryFocus = "", ""
 			}
 		}
