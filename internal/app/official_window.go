@@ -262,6 +262,9 @@ func (a *desktop) installWindowChrome() {
 	// activation brings the hidden window back (main.ts:1505-1507).
 	if runtime.GOOS == "windows" {
 		a.installTray()
+		if !automationBuild {
+			a.installSessionNotifications()
+		}
 	} else {
 		mygo.App.OnActivate(func(hasVisibleWindows bool) {
 			if !hasVisibleWindows {

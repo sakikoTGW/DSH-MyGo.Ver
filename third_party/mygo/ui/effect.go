@@ -61,6 +61,18 @@ func layerSide(n int) int {
 	return min((n+effectLayerStep-1)/effectLayerStep*effectLayerStep, maxEffectLayer)
 }
 
+// Short, wide cached rows spend most of a 64-pixel slab on transparent
+// padding. Round their height more tightly while keeping the width and
+// the resize hysteresis unchanged. Transient layers and filters retain
+// the normal allocation policy.
+func (e *node) layerHeight(w, h int) int {
+	if e.cache != nil && e.effect == nil && e.blur == 0 && w >= 4*h && h <= 2*effectLayerStep {
+		const step = 16
+		return (h + step - 1) / step * step
+	}
+	return layerSide(h)
+}
+
 // paintEffect paints e through its effect, or blurred (Blur), and reports
 // whether it did: e's subtree rendered into its state's canvas, then the
 // effect over its box, or the canvas blurred. It paints nothing of e
@@ -159,10 +171,10 @@ func (p *Painter) layer(e *node, from Rect, s float32) (cv *Canvas, x0, y0 float
 	cv = e.st.effectLayer
 	switch {
 	case cv == nil:
-		cv = NewCanvas(layerSide(w), layerSide(h))
+		cv = NewCanvas(layerSide(w), e.layerHeight(w, h))
 		e.st.effectLayer = cv
 	case cv.img.W < w || cv.img.H < h || cv.img.W-w >= 2*effectLayerStep || cv.img.H-h >= 2*effectLayerStep:
-		cv.resize(layerSide(w), layerSide(h))
+		cv.resize(layerSide(w), e.layerHeight(w, h))
 	}
 	// Drawn anew whenever it shows, unless kept (Cache).
 	cv.img.Transient = e.cache == nil

@@ -388,6 +388,7 @@ func (a *desktop) markSessionRead(id string) {
 	}
 	delete(a.completedSessions, id)
 	delete(a.failedSessions, id)
+	a.sessionAlerts.dismiss(id)
 }
 
 // subagentOrigin is the runtime's mark on a Session another Session created

@@ -160,8 +160,53 @@ func TestImportOverlayExplainsAnEmptySniff(t *testing.T) {
 		a.importOverlay(c)
 	}, 900, 700)
 	view.Frame()
-	if !view.HasText("本机没有发现可导入的 home。") {
+	if !view.HasText("本机未找到可导入的 DSH 会话。") || view.HasText("home") {
 		t.Fatalf("empty result has no explanation: %v", view.Texts())
+	}
+	if b, ok := view.AccessByRole(ui.RoleButton, "选择文件夹"); !ok || b.Offscreen || !view.HasText("拖到这里") {
+		t.Fatalf("empty result must offer both drop and folder selection: %v", view.Texts())
+	}
+}
+
+func TestImportFolderChoiceRespectsCancellationAndGeneration(t *testing.T) {
+	a := &desktop{importOpen: true, importGeneration: 2, importLoading: true, importError: "initial"}
+	home, _ := importTestHome()
+	a.finishImportHomeChoice(1, home, nil, "empty")
+	if !a.importLoading || len(a.importHomes) != 0 {
+		t.Fatal("late folder choice changed a newer scan")
+	}
+	a.finishImportHomeChoice(2, importer.Home{}, nil, "empty")
+	if a.importError != "initial" || a.importLoading {
+		t.Fatal("cancelled folder choice lost the previous result")
+	}
+	a.finishImportHomeChoice(2, importer.Home{Path: t.TempDir()}, nil, "empty")
+	if a.importError != "empty" || len(a.importHomes) != 0 {
+		t.Fatal("empty folder was accepted")
+	}
+	a.finishImportHomeChoice(2, home, nil, "empty")
+	if a.importError != "" || len(a.importHomes) != 1 || len(a.importSelected) != 0 || a.importBusy {
+		t.Fatal("choosing a valid folder should only list the home")
+	}
+}
+
+func TestImportEmptyPickerOffersFolderAndDrop(t *testing.T) {
+	for _, locale := range []string{"zh-CN", "en"} {
+		a := &desktop{importOpen: true}
+		v := ui.NewTester(a.importOverlay, 520, 600)
+		v.SetLocale(locale)
+		for _, failure := range []string{"", "scan failed"} {
+			a.importError = failure
+			v.Frame()
+			label := localizedTextForLanguage(locale, "选择文件夹", "Choose folder")
+			b, ok := v.AccessByRole(ui.RoleButton, label)
+			hint := localizedTextForLanguage(locale, "将包含 sessions 的 DSH 数据文件夹拖到这里。", "Drop the DSH data folder containing sessions here.")
+			if !ok || b.Offscreen || b.Bounds.X+b.Bounds.W > 520 || !v.HasText(hint) || v.HasText("home") {
+				t.Fatalf("folder picker has no visible next step: %v", v.Texts())
+			}
+			if failure != "" && !v.HasText(failure) {
+				t.Fatal("scan failure disappeared")
+			}
+		}
 	}
 }
 

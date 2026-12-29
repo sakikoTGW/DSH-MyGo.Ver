@@ -51,13 +51,12 @@ func officialStreamMarkdownTheme(theme *markdown.Theme, dark bool, textSize, cod
 	theme.TableMaxColumn = em(320)
 	theme.TableCellPadding = [2]float32{em(16), em(10)} // :260-278
 
-	// Heading ladder: 21/30, 19/28, 18/26, 14/24, and base-strong for h5/h6
-	// (gradient-shadow-text.css:65-105), with the 32px/16px and 16px/16px
-	// margins MarkdownText.module.css:16-39 gives them.
+	// gradient-shadow-text.css applies the body font delta to each level.
+	// Preserve that hierarchy when the user enlarges the conversation.
 	headings := [6]markdown.HeadingStyle{
-		{Size: 21.0 / body, Weight: 700, Top: em(32), Bottom: em(16)},
-		{Size: 19.0 / body, Weight: 700, Top: em(32), Bottom: em(16)},
-		{Size: 18.0 / body, Weight: 700, Top: em(32), Bottom: em(16)},
+		{Size: em(body + 7), Weight: 700, Top: em(32), Bottom: em(16)},
+		{Size: em(body + 5), Weight: 700, Top: em(32), Bottom: em(16)},
+		{Size: em(body + 4), Weight: 700, Top: em(32), Bottom: em(16)},
 		{Size: 1, Weight: 600, Top: em(16), Bottom: em(16)},
 		{Size: 1, Weight: 600, Top: em(16), Bottom: em(16)},
 		{Size: 1, Weight: 600, Top: em(16), Bottom: em(16)},

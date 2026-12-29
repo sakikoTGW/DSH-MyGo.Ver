@@ -2243,9 +2243,7 @@ var McpOAuthAuthorization = class {
 			const redirectUri = webServer.getOrigin() + path;
 			const redirect = new URL(redirectUri);
 			attempt.removeCallback = this.ctx.effect(() => {
-				// rc5 WebServer exposes exact routes; it does not emit the newer request waterfall.
-				const remove = webServer.register({ kind: "exact", path, handler: async (req, res) => {
-					const next = async () => { res.writeHead(404).end(); };
+				const callback = async (req, res, next) => {
 					let received;
 					try {
 						received = new URL(req.url ?? "/", `${redirect.protocol}//${req.headers.host ?? ""}`);
@@ -2299,7 +2297,13 @@ var McpOAuthAuthorization = class {
 						iss: parameters.get("iss") ?? void 0
 					});
 					reply(200, "received");
-				} });
+				};
+				// New hosts dispatch OAuth callbacks on the official request
+				// waterfall. Older hosts expose only exact route registration.
+				const remove = typeof webServer.authPolicy === "function"
+					? this.ctx.on("webserver/request", callback)
+					: webServer.register({ kind: "exact", path, handler: (req, res) =>
+						callback(req, res, async () => { res.writeHead(404).end(); }) });
 				return async () => {
 					attempt.controller.abort();
 					try {
@@ -2698,7 +2702,8 @@ async function apply(ctx, config) {
 	const reconnect = resolveReconnectPolicy(config.reconnect, `mcp-client(${config.serverName}): reconnect`);
 	let status;
 	ctx.effect(() => {
-		const owner = scopeOf(ctx) ?? ctx.root;
+		// Cordis moved the root context to a symbol in newer Harness SDKs.
+		const owner = scopeOf(ctx) ?? (typeof Context.root === "symbol" ? ctx[Context.root] : ctx.root);
 		let names = activeServerNames.get(owner);
 		if (!names) {
 			names = /* @__PURE__ */ new Set();

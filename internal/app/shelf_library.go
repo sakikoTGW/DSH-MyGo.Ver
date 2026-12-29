@@ -31,70 +31,95 @@ func (s *shelfController) visibleItems() shelf.Collection {
 		return f.rows
 	}
 	*f = shelfFilter{first: first, size: len(items), tab: s.tab, query: s.search}
+	query := strings.ToLower(strings.TrimSpace(s.search))
 	for _, v := range items {
 		if (s.tab == shelfPrompts) != (v.Kind == shelf.Prompt) || s.tab == shelfPinned && !v.Pinned {
 			continue
 		}
-		if v.Matches(s.search) {
+		if v.Matches(query) || materialSourceMatches(v.Origin, query) {
 			f.rows = append(f.rows, v)
 		}
 	}
 	return f.rows
 }
 
+// The conversation title is already indexed by Item.Matches. Search the
+// visible speaker and turn in either language, without exposing internal IDs.
+func materialSourceMatches(o shelf.Origin, query string) bool {
+	if o.Role == "" && o.Turn <= 0 {
+		return false
+	}
+	o.Conversation = ""
+	return strings.Contains(o.Label(false), query) || strings.Contains(strings.ToLower(o.Label(true)), query)
+}
+
+func (s *shelfController) closeLibrarySearch() {
+	s.searchOpen, s.findFocus, s.search = false, false, ""
+	s.scroll = ui.ListState{}
+}
+
+func (s *shelfController) librarySearch(c *ui.Context) {
+	s.searchOpen = true
+	find := s.tr("搜索内容和来源", "Search items and sources")
+	input := pocketInput(c, &s.search).Grow(1).MinWidth(0).Height(32).Label(find).Placeholder(find).FontSize(metaSize)
+	if s.findFocus {
+		input.Focus()
+		s.findFocus = false
+	}
+	if input.Changed() {
+		s.scroll = ui.ListState{}
+	}
+	if shelfIcon(c, "close-outline-regular", s.tr("关闭搜索", "Close search"), false).Clicked() {
+		s.closeLibrarySearch()
+	}
+}
+
+func (s *shelfController) selectionSummary(c *ui.Context) {
+	if len(s.selection) != 0 {
+		label := fmt.Sprintf(s.tr("已选 %d", "%d selected"), len(s.selection))
+		ui.Row(c).Shrink(0).Gap(2).AlignItems(ui.Center).Children(func() {
+			b := ui.ButtonBase(c).Label(label).Tooltip(s.tr("查看、排序或拖出已选内容", "Review, reorder or drag your selection")).Cursor(ui.CursorPointer).TextColor(shelfAccent(c)).Height(28).Center()
+			b.Children(func() { appText(c, label).FontSize(12).SingleLine() })
+			s.app.shelfSource(b, s.selected())
+			shelfObserveActionDrag(c, b)
+			s.appendTarget(c, b)
+			if b.Clicked() {
+				s.review = true
+				s.reviewScroll = ui.ListState{}
+			}
+			if shelfIcon(c, "close-outline-regular", s.tr("取消全部选择", "Clear selection"), false).Size(22, 26).Clicked() {
+				s.clearSelection()
+			}
+		})
+	}
+}
+
 func (s *shelfController) library(c *ui.Context) {
-	ui.Row(c).FillWidth().Height(40).Shrink(0).Padding(0, 16).AlignItems(ui.Center).Gap(6).Children(func() {
-		find := s.tr("搜索内容和来源", "Search items and sources")
-		input := pocketInput(c, &s.search).Grow(1).MinWidth(0).Height(32).Label(find).Placeholder(find).FontSize(metaSize)
-		if s.findFocus {
-			input.Focus()
-			s.findFocus = false
-		}
-		if input.Changed() {
-			s.scroll = ui.ListState{}
-		}
-		if s.search != "" && shelfIcon(c, "close-outline-regular", s.tr("清空搜索", "Clear search"), false).Clicked() {
-			s.search = ""
-			s.scroll = ui.ListState{}
-		}
-		if len(s.selection) != 0 {
-			label := fmt.Sprintf(s.tr("已选 %d", "%d selected"), len(s.selection))
-			ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
-				b := ui.ButtonBase(c).Label(label).Tooltip(s.tr("查看、排序或拖出已选内容", "Review, reorder or drag your selection")).Cursor(ui.CursorPointer).TextColor(shelfAccent(c)).Height(28).Center()
-				b.Children(func() { appText(c, label).FontSize(12).SingleLine() })
-				s.app.shelfSource(b, s.selected())
-				s.appendTarget(c, b)
-				if b.Clicked() {
-					s.review = true
-					s.reviewScroll = ui.ListState{}
-				}
-				if shelfIcon(c, "close-outline-regular", s.tr("取消全部选择", "Clear selection"), false).Size(22, 26).Clicked() {
-					s.clearSelection()
-				}
-			})
-		}
-	})
 	rows := s.visibleItems()
 	zone := ui.Column(c).FillWidth().Grow(1).MinHeight(0).Padding(10, 12)
 	d, over, dropped := shelfDrop(zone, true)
-	if over {
-		zone.Background(shelfTint(c)).Border(1, shelfAccent(c)).Radius(9)
+	// Items already in this library can move to an action or a prompt, but
+	// dropping them back in the list does nothing. Do not invite that drop.
+	accept := len(d.items) == 0 || d.items[0].ID == ""
+	if over && accept {
+		shelfActionDragState(c).active = true
+		zone.Background(c.Theme().SurfaceHover).Radius(9)
 	}
 	zone.Children(func() {
 		if len(rows) == 0 {
-			s.empty(c, over)
+			s.empty(c, over && accept)
 			return
 		}
 		s.scroll.Key = func(i int) any { return rows[i].ID }
 		ui.List(c, &s.scroll, len(rows), func(i int) { s.itemRow(c, rows[i]) }).Grow(1).FillWidth().MinHeight(0)
 	})
-	if dropped && (len(d.items) == 0 || d.items[0].ID == "") {
+	if dropped && accept {
 		s.take(d, shelfIntent{favorite: s.tab == shelfPinned, makePrompt: s.tab == shelfPrompts, gather: s.tab == shelfAll})
 	}
 	if s.loadErr != nil || s.busy || s.hotkeyErr != "" || (s.status != "" && c.Now().Before(s.statusUntil)) {
 		s.statusLine(c)
 	}
-	if len(s.selection) > 0 || s.question != "" {
+	if len(s.selection) > 0 || s.question != "" || shelfActionDragging(c) {
 		s.actions(c)
 	}
 }
@@ -102,19 +127,26 @@ func (s *shelfController) library(c *ui.Context) {
 func (s *shelfController) empty(c *ui.Context, over bool) {
 	ui.Column(c).Fill().Center().Gap(12).Children(func() {
 		label := s.tr("拖入消息、图片或文件", "Drop messages, images or files")
+		searching := strings.TrimSpace(s.search) != ""
 		switch {
-		case s.search != "":
+		case searching:
 			label = s.tr("没有匹配的内容", "No matches")
 		case s.tab == shelfPinned:
 			label = s.tr("拖入想收藏的内容", "Drop something to keep")
 		case s.tab == shelfPrompts:
 			label = s.tr("拖入文字，或点 + 新建", "Drop text or select + to write")
 		}
+		ink := c.Theme().TextMuted
 		if over {
 			label = s.tr("松开添加", "Release to add")
+			ink = shelfAccent(c)
 		}
-		pocketIcon(c, s.activePocketApp(), 32).TextColor(c.Theme().TextMuted)
-		appText(c, label).FontSize(metaSize).TextColor(labelSecondary)
+		if !over && searching {
+			glyph(c, "search-outline-regular", 26).TextColor(ink)
+		} else {
+			pocketIcon(c, s.activePocketApp(), 32).TextColor(ink)
+		}
+		appText(c, label).FontSize(metaSize).TextColor(ink)
 	})
 }
 
@@ -163,38 +195,51 @@ func (s *shelfController) detail(v shelf.Item) (icon, info string) {
 }
 
 func (s *shelfController) itemRow(c *ui.Context, v shelf.Item) {
+	if v.Kind == shelf.Prompt {
+		s.promptLibraryRow(c, v)
+		return
+	}
 	index := slices.Index(s.selection, v.ID)
-	prompt := v.Kind == shelf.Prompt
-	title := v.Title()
-	icon, info := s.detail(v)
-	row := ui.Row(c).FillWidth().Height(57).Padding(0, 4, 0, 8).Radius(9).AlignItems(ui.Center).Gap(2)
-	if index >= 0 {
-		pocketSelection(c, row)
-	} else if row.Hovered() {
+	jump := s.tab == shelfPinned && v.Origin.Session != ""
+	height := float32(58)
+	if v.Kind == shelf.Image {
+		height = 72
+	}
+	row := ui.Row(c).FillWidth().Height(height).Padding(0, 4, 0, 8).Radius(11).AlignItems(ui.Center).Gap(2)
+	title, icon, info := s.materialRowText(row, v)
+	// The numbered marker already carries selection and its order. Keep
+	// the row itself available for pointer and keyboard feedback.
+	if row.Hovered() {
 		row.Background(c.Theme().SurfaceHover)
 	}
-	var d shelfDrag
-	var over, drop bool
-	if prompt {
-		d, over, drop = shelfDrop(row, true)
-		if len(d.items) == 1 && d.items[0].ID == v.ID {
-			over, drop = false, false
+	menu := func(m *ui.Menu) {
+		label := s.tr("固定", "Pin")
+		if v.Pinned {
+			label = s.tr("取消固定", "Unpin")
 		}
-		if over {
-			row.Background(shelfTint(c)).Border(1, shelfAccent(c))
-			info = s.tr("松开以生成草稿", "Release to prepare draft")
+		if m.Item(label).Chosen() {
+			s.pin(v)
 		}
+		s.itemMenu(m, v)
 	}
 	row.Children(func() {
 		verb := s.tr("选择", "Select")
-		if index >= 0 {
+		if jump {
+			verb = s.tr("回到来源对话", "Open source conversation")
+			if v.Origin.Job != "" {
+				verb = s.tr("回到后台任务", "Return to background job")
+			}
+		} else if index >= 0 {
 			verb = s.tr("取消选择", "Deselect")
 		}
-		if prompt {
-			verb = s.tr("套用提示词", "Apply prompt")
+		b := ui.ButtonBase(c.Key("material")).Grow(1).MinWidth(0).Height(height - 4).Cursor(ui.CursorPointer).
+			Label(verb + " " + title).Description(info).Radius(8)
+		if b.Pressed() && !b.Dragging() {
+			b.Background(c.Theme().SurfacePressed)
+		} else if b.FocusVisible() {
+			b.Background(shelfTint(c))
 		}
-		b := ui.ButtonBase(c).Grow(1).MinWidth(0).Height(53).Cursor(ui.CursorPointer).Label(verb + " " + title).Radius(8)
-		if !prompt {
+		if !jump {
 			b.Role(ui.RoleCheckBox).Checked(index >= 0)
 		}
 		batch := shelf.Collection{v}
@@ -202,55 +247,62 @@ func (s *shelfController) itemRow(c *ui.Context, v shelf.Item) {
 			batch = s.selected()
 		}
 		s.app.shelfSource(b, batch)
-		b.ContextMenu(func(m *ui.Menu) { s.itemMenu(m, v) })
+		shelfObserveActionDrag(c, b)
+		b.ContextMenu(menu)
 		b.Children(func() {
 			ui.Row(c).Fill().AlignItems(ui.Center).Gap(10).Children(func() {
-				if index >= 0 {
-					ui.Box(c).Size(22, 22).Margin(0, 2).Radius(11).Center().Background(shelfAccent(c)).TextColor(c.Theme().AccentText).Children(func() { appText(c, fmt.Sprint(index+1)).FontSize(12).FontWeight(600) })
-				}
-				if image := s.picture(v, false); image != nil {
-					ui.Image(c, image).Size(36, 36).Fit(ui.Cover).Radius(6).Shrink(0)
-				} else if index < 0 {
-					ui.Box(c).Size(26, 26).Center().Children(func() {
-						g := glyph(c, icon, 18).TextColor(c.Theme().TextMuted)
-						if prompt {
-							g.TextColor(shelfAccent(c))
-						}
-					})
-				}
+				s.materialIcon(c, v, icon)
 				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-					appText(c, title).FontSize(14).FontWeight(500).FillWidth().SingleLine()
-					appText(c, info).FontSize(12).TextColor(c.Theme().TextMuted).FillWidth().SingleLine()
+					if jump && s.favoriteSource(c, v, title, info) {
+						label := appText(c, title).FillWidth().SingleLine().FontSize(13).TextColor(c.Theme().TextMuted).Tooltip(title)
+						if v.IsReference() {
+							label.TruncateMiddle()
+						}
+						return
+					}
+					name := appText(c, title).FontSize(14).FontWeight(500).FillWidth().FixedLineHeight(20).Tooltip(title)
+					if info == "" && !v.IsReference() {
+						name.Wrap().MaxLines(2)
+					} else {
+						name.SingleLine()
+						if v.IsReference() {
+							name.TruncateMiddle()
+						}
+					}
+					if info != "" {
+						sub := appText(c, info).FontSize(13).TextColor(c.Theme().TextMuted).FillWidth().SingleLine().Tooltip(info)
+						if v.IsFile() && v.Path != "" && (info == v.Path || info == filepath.Dir(v.Path)) {
+							sub.TruncateStart()
+						}
+					}
+				})
+				if n := len(v.Sources()); n > 0 {
+					s.materialAttachments(c, b, n)
+				}
+				// A fixed slot keeps the thumbnail and text still when selected.
+				ui.Box(c).Size(22, 22).Center().Shrink(0).Children(func() {
+					switch {
+					case index >= 0:
+						ui.Box(c).Fill().Radius(11).Center().Background(c.Theme().Text).Children(func() {
+							appText(c, fmt.Sprint(index+1)).FontSize(12).FontWeight(600).TextColor(c.Theme().Surface)
+						})
+					case jump:
+						glyph(c, "chevron-right-outline-regular", 14).TextColor(c.Theme().TextMuted)
+					case v.Pinned && s.tab != shelfPinned:
+						glyph(c, "pin-fill-regular", 14).TextColor(c.Theme().TextMuted)
+					}
 				})
 			})
 		})
-		if b.Clicked() && !drop {
-			if prompt {
-				s.usePrompt(v)
-			} else if s.tab == shelfPinned && v.Origin.Session != "" {
+		if b.Clicked() {
+			if jump {
 				s.openOrigin(v)
 			} else {
 				s.toggle(v.ID)
 			}
 		}
-		pin, label := "pin-outline-regular", s.tr("固定", "Pin")
-		if prompt {
-			label = s.tr("固定为快捷提示词", "Pin as quick prompt")
-		}
-		if v.Pinned {
-			pin, label = "pin-fill-regular", s.tr("取消固定", "Unpin")
-		}
-		if shelfIcon(c, pin, label, v.Pinned).Clicked() {
-			s.pin(v)
-		}
-		if prompt && shelfIcon(c, "edit-outline-regular", s.tr("编辑提示词", "Edit prompt"), false).Clicked() {
-			s.editItem(v)
-		}
-		shelfIcon(c, "ellipsis-outline-regular", s.tr("更多操作", "More actions"), false).Menu(func(m *ui.Menu) { s.itemMenu(m, v) })
+		shelfIcon(c.Key("more"), "ellipsis-outline-regular", s.tr("更多操作", "More actions"), false).Description(title).Menu(menu)
 	})
-	if drop {
-		s.take(d, shelfIntent{insert: true, quote: true, instruction: v.Text, prepend: v.Sources()})
-	}
 }
 
 func (s *shelfController) itemMenu(m *ui.Menu, v shelf.Item) {
@@ -282,7 +334,7 @@ func (s *shelfController) itemMenu(m *ui.Menu, v shelf.Item) {
 			s.openOrigin(v)
 		}
 		if !v.IsReference() && m.Item(s.tr("存为提示词", "Save as prompt")).Chosen() {
-			s.editPrompt(v.Text)
+			s.editPromptWithFiles(v)
 		}
 	} else if m.Item(s.tr("只插入提示词原文", "Insert prompt text only")).Chosen() {
 		s.take(shelfDrag{items: shelf.Collection{v.WithSources(nil)}}, shelfIntent{insert: true})
@@ -297,7 +349,10 @@ func (s *shelfController) itemMenu(m *ui.Menu, v shelf.Item) {
 }
 
 func (s *shelfController) editPrompt(text string) {
-	s.editItem(shelf.Item{Kind: shelf.Prompt, Name: shelf.Preview(text, 24), Text: text})
+	s.editPromptWithFiles(shelf.Item{Text: text})
+}
+func (s *shelfController) editPromptWithFiles(v shelf.Item) {
+	s.editItem(shelf.Item{Kind: shelf.Prompt, Name: shelf.Preview(v.Text, 24), Text: v.Text}.WithSources(v.Sources()))
 }
 func (s *shelfController) editItem(v shelf.Item) {
 	if s.entry != nil {
@@ -327,7 +382,14 @@ func (s *shelfController) editorTitle() string {
 	if v.ID == "" {
 		return s.tr("新建便签", "New note")
 	}
+	if v.Kind == shelf.Text && v.Origin.Job == "" {
+		return s.tr("编辑便签", "Edit note")
+	}
 	return s.tr("编辑条目", "Edit item")
+}
+
+func shelfMarkdown(v shelf.Item) bool {
+	return v.Kind == shelf.Prompt || v.Kind == shelf.Text && v.Origin.Job == "" && len(v.Text) <= shelf.MaxPrompt
 }
 
 func (s *shelfController) editor(c *ui.Context) {
@@ -344,7 +406,11 @@ func (s *shelfController) editor(c *ui.Context) {
 			s.entryFocus = false
 		}
 		var body ui.Element
-		if !v.IsFile() {
+		// Keep the active buffer, caret and undo history even if a paste
+		// takes a short note past the threshold for the paged editor.
+		if s.editPages.live != nil || len(s.editPages.parts) == 0 && shelfMarkdown(*v) {
+			body = s.promptEditorView(c, v)
+		} else if !v.IsFile() {
 			text := s.tr("内容", "Content")
 			body = pocketField(c, s.entryBody(c, v)).FillWidth().Grow(1).MinHeight(0).Radius(12).Label(text).Placeholder(text).FontSize(bodySize)
 		} else {
@@ -355,20 +421,25 @@ func (s *shelfController) editor(c *ui.Context) {
 			appText(c, path).FillWidth().Wrap().Selectable().Grow(1).TextColor(c.Theme().TextMuted)
 			appText(c, s.tr("只更改暂存板中的显示名称", "Only the display name will change")).FontSize(12)
 		}
+		if prompt || v.Kind == shelf.Text && v.Origin.Job == "" {
+			s.editorDrop(c, body, v)
+		}
 		if prompt {
 			s.promptSources(c, v)
-			appText(c, s.tr("材料会填入 {{内容}} 的位置。没有标记时，材料放在末尾。", "Sources replace {{内容}} or appear at the end if omitted.")).FillWidth().Wrap().FontSize(12).TextColor(c.Theme().TextMuted)
+		} else if items := v.Sources(); len(items) > 0 {
+			s.promptAttachments(c, items, v)
 		}
 		if s.problem && s.status != "" {
 			appText(c, s.status).FillWidth().Wrap().MaxLines(2).TextColor(c.Theme().Danger).FontSize(12)
 		}
+		composing := s.editPages.live != nil && s.editPages.live.state.Composing()
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 			if !prompt {
 				ui.Checkbox(c, &v.Pinned, s.tr("固定到本机", "Pin"))
-			} else if !strings.Contains(s.editedEntry().Text, shelf.Placeholder) {
-				if pocketButton(c, s.tr("插入材料标记", "Insert slot"), false).KeepFocus().Clicked() {
-					_, at := body.TextSelection()
-					body.ReplaceText(at, at, shelf.Placeholder).Focus()
+			} else if !s.editPages.live.hasSlot {
+				if pocketButton(c, s.tr("插入材料标记", "Insert slot"), false).Tooltip(s.tr("没有标记时，材料放在末尾。", "Without a slot, sources appear at the end.")).KeepFocus().Disabled(composing).Clicked() {
+					s.editPages.live.insertSlot(v)
+					body.Focus()
 				}
 			}
 			ui.Box(c).Grow(1)
@@ -377,7 +448,7 @@ func (s *shelfController) editor(c *ui.Context) {
 				s.status = ""
 				return
 			}
-			if pocketButton(c, s.tr("保存", "Save"), true).Clicked() && s.saveEntry(s.editedEntry()) {
+			if pocketButton(c, s.tr("保存", "Save"), true).Disabled(composing || s.busy).Clicked() && s.saveEntry(s.editedEntry()) {
 				s.finishEdit()
 			}
 		})
@@ -391,29 +462,12 @@ func (s *shelfController) promptSources(c *ui.Context, v *shelf.Item) {
 	if len(items) == 0 {
 		if n := len(s.selection); n > 0 {
 			if pocketButton(c, fmt.Sprintf(s.tr("带上已选的 %d 项材料", "Include %d selected sources"), n), false).FillWidth().Clicked() {
-				*v = v.WithSources(s.selected())
+				*v = v.WithSources(s.selected().ExpandNotes())
 			}
 		}
 		return
 	}
-	_, height := c.Size()
-	h := min(max(64, height-401), 147, 35+float32(len(items))*34)
-	ui.Column(c).FillWidth().Height(h).Shrink(0).Background(shelfTint(c)).Radius(8).Padding(5, 9).Children(func() {
-		label := fmt.Sprintf(s.tr("随提示词保存 %d 项，本地文件只记路径", "Save %d sources. Local files by path only."), len(items))
-		appText(c, label).Height(24).FontSize(12).TextColor(shelfAccent(c)).SingleLine().Tooltip(label)
-		ui.Scroll(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
-			for _, part := range items {
-				ui.Row(c).Key(part.ID).FillWidth().Height(34).AlignItems(ui.Center).Gap(8).Children(func() {
-					icon, info := s.detail(part)
-					glyph(c, icon, 15).TextColor(c.Theme().TextMuted)
-					appText(c, part.Title()).Grow(1).MinWidth(0).SingleLine().FontSize(13).Tooltip(part.Title() + "\n" + info)
-					if shelfIcon(c, "close-outline-regular", s.tr("取消附带 ", "Exclude ")+part.Title(), false).Size(24, 24).Clicked() {
-						*v = v.WithSources(items.Remove([]string{part.ID}))
-					}
-				})
-			}
-		})
-	})
+	s.promptAttachments(c, items, v)
 }
 
 func (s *shelfController) currentPreview() (shelf.Item, bool) {
@@ -447,9 +501,16 @@ func (s *shelfController) preview(c *ui.Context) {
 		appText(c, v.Title()).FontSize(bodySize).FontWeight(600).Grow(1).MinWidth(0).SingleLine().Tooltip(v.Title())
 	})
 	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Padding(0, 16, 16, 16).Gap(10).Children(func() {
-		_, info := s.detail(v)
-		appText(c, info).FillWidth().SingleLine().TextColor(c.Theme().TextMuted).FontSize(12)
-		if len(v.Text) > shelfLongLine && len(v.Sources()) == 0 {
+		// A prompt's detail is an excerpt of the raw template. Don't repeat
+		// it above the formatted document.
+		if !shelfMarkdown(v) {
+			if _, info := s.detail(v); info != "" {
+				appText(c, info).FillWidth().SingleLine().TextColor(c.Theme().TextMuted).FontSize(12)
+			}
+		}
+		if shelfMarkdown(v) {
+			promptMarkdown(c, v.Text)
+		} else if len(v.Text) > shelfLongLine {
 			s.longPreview(c, v)
 		} else {
 			ui.Scroll(c).Key(v.ID).FillWidth().Grow(1).MinHeight(0).Children(func() {
@@ -475,30 +536,10 @@ func (s *shelfController) preview(c *ui.Context) {
 				if strings.TrimSpace(text) != "" {
 					appText(c, text).FillWidth().Wrap().Selectable()
 				}
-				// Large prompts can have dozens of images. Inspect just the one
-				// requested, and retain each original drag payload independently.
-				for i, part := range v.Sources() {
-					icon, info := s.detail(part)
-					b := ui.ButtonBase(c).Key(part.ID).Label(s.tr("查看材料 ", "View source ")+part.Title()).Cursor(ui.CursorPointer).FillWidth().Height(55).Margin(8, 0, 0, 0).Padding(0, 10).Radius(10).Background(c.Theme().SurfaceHover)
-					if b.Hovered() {
-						b.Background(c.Theme().SurfacePressed)
-					}
-					s.app.shelfSource(b, shelf.Collection{part})
-					b.Children(func() {
-						ui.Row(c).Fill().AlignItems(ui.Center).Gap(8).Children(func() {
-							glyph(c, icon, 17).TextColor(shelfAccent(c))
-							ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-								appText(c, fmt.Sprintf("%d · %s", i+1, part.Title())).FontSize(13).FontWeight(500).SingleLine().FillWidth()
-								appText(c, info).FontSize(12).TextColor(c.Theme().TextMuted).FillWidth().SingleLine()
-							})
-							glyph(c, "chevron-right-outline-regular", 15).TextColor(c.Theme().TextMuted)
-						})
-					})
-					if b.Clicked() {
-						s.previewPart = part.ID
-					}
-				}
 			})
+		}
+		if items := v.Sources(); len(items) > 0 {
+			s.promptAttachments(c, items, nil)
 		}
 		ui.Row(c).Gap(8).FillWidth().Children(func() {
 			ui.Box(c).Grow(1)

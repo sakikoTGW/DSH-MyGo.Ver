@@ -28,6 +28,8 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
+
+	"dsh-mygo/internal/host/sessionsearch"
 )
 
 //go:embed administration.mjs bridge.mjs bridge_binary.mjs bridge_output.mjs native_account_notices.mjs native_actions.mjs native_actions_creation.mjs native_actions_creation_guides.mjs native_actions_generated.mjs native_boot_cache.mjs native_draft.mjs native_compat.mjs native_connectors.mjs native_connectors_cli.mjs native_connectors_cli_executor.mjs native_connectors_cli_runtime.mjs native_connectors_mcp.mjs native_connectors_mcp_locales.mjs native_liveshare_auth.mjs native_liveshare_viewer.mjs native_mcp.mjs native_mcp_client.mjs native_mcp_manager.mjs native_mcp_runtime.mjs native_optional_transport.mjs native_platform.mjs native_profile.mjs native_profile_hosts.mjs native_services.mjs native_status.mjs presentation.mjs remote_arguments.mjs session_markdown.mjs session_operations.mjs terminal_stream.mjs
@@ -108,6 +110,9 @@ type Config struct {
 	// HeapMB is Node's max old-space size in MiB: 0 (automatic) or 1024..32768.
 	// It takes effect when New starts this process, not on an existing client.
 	HeapMB int
+	// CompactYoungGeneration is a MyGo launch preference for the workspace
+	// process. It leaves the user's old-space selection alone.
+	CompactYoungGeneration bool
 	// ProxyURL explicitly selects one HTTP(S) proxy for both HTTP and HTTPS.
 	// Empty means direct; system proxy variables are never inherited. The
 	// official profile boot installs this policy once, before mounting plugins.
@@ -492,6 +497,7 @@ type response struct {
 
 // Client owns one DSH Cordis process, its exact session operations, and events.
 type Client struct {
+	messages               *sessionsearch.Index
 	unified                bool
 	pluginManagerAvailable bool
 	moduleRelease          *ModuleRelease
@@ -546,16 +552,15 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	arguments := []string{cfg.BridgePath}
-	if cfg.HeapMB != 0 {
-		arguments = append([]string{"--max-old-space-size=" + strconv.Itoa(cfg.HeapMB)}, arguments...)
-	}
-	cmd := exec.Command(cfg.NodePath, arguments...)
+	cmd := exec.Command(cfg.NodePath, cfg.nodeArguments()...)
 	cmd.Dir = cfg.WorkingDirectory
 	// The SDK runtime is a console program. A packaged Windows build has no
 	// console of its own, so starting it plainly flashes a black console window;
 	// create it without a console instead.
 	cmd.SysProcAttr = hiddenChildProcess()
+	// Start the optional file reads while preparing the independent bridge.
+	stopReadAhead := readAheadOnBoot(ctx, cfg)
+	defer stopReadAhead()
 	if err := prepareBridge(cfg); err != nil {
 		return nil, err
 	}
@@ -582,7 +587,6 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("dsh: start Node bridge: %w", err)
 	}
-
 	c := &Client{
 		unified:         cfg.Unified,
 		proxyRedactions: newProxyRedactions(cfg.ProxyURL),
@@ -592,6 +596,9 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 		streams: make(map[string]*TerminalStream), maxLine: cfg.MaxMessageBytes,
 		startup: newStartupRecorder(cfg, started), stderrDone: make(chan struct{}),
 	}
+	if cfg.Unified {
+		c.messages = sessionsearch.New(cfg.StateDir)
+	}
 	// The first summary lands once state preparation succeeded, so a crash after
 	// this point names the phase it reached.
 	c.startup.persist(false, "")
@@ -600,31 +607,37 @@ func New(ctx context.Context, cfg Config) (*Client, error) {
 	go c.readStdout(ready)
 	go c.readStderr()
 	go c.waitProcess()
+	failed := func(cause error) (*Client, error) {
+		stopReadAhead()
+		c.awaitStderr()
+		_, progress := c.startup.snapshot()
+		c.startup.finish(cause)
+		// EOF can reach either the stdout reader or the process waiter first.
+		// Retry only a rejected Node option, before any DSH code ran.
+		if ctx.Err() == nil && progress == 0 && cfg.rejectedMemoryOption(c.stderrSummary()) {
+			cfg.CompactYoungGeneration = false
+			return New(ctx, cfg)
+		}
+		return nil, c.startupError(cause)
+	}
 	select {
 	case err := <-ready:
 		if err != nil {
 			_ = c.terminate()
 			c.awaitExit()
-			c.awaitStderr()
-			c.startup.finish(err)
-			return nil, c.startupError(err)
+			return failed(err)
 		}
 		c.startup.finish(nil)
 	case <-ctx.Done():
 		_ = c.terminate()
 		c.awaitExit()
-		c.awaitStderr()
-		cause := ctx.Err()
-		c.startup.finish(cause)
-		return nil, c.startupError(cause)
+		return failed(ctx.Err())
 	case <-c.done:
 		cause := c.startupFailure()
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			cause = ctxErr
 		}
-		c.awaitStderr()
-		c.startup.finish(cause)
-		return nil, c.startupError(cause)
+		return failed(cause)
 	}
 	return c, nil
 }
@@ -651,7 +664,11 @@ func prepareBridge(cfg Config) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("dsh: create bridge directory: %w", err)
 	}
-	for _, name := range bridgeSourceNames {
+	files := bridgeSourceNames
+	// The adapter modules are independent files. Overlap a
+	// bounded number of cold reads while still holding statePrepareMu until
+	// every repair has finished. Never launch Node with a partial adapter.
+	prepare := func(name string) error {
 		data, err := bridgeSources.ReadFile(name)
 		if err != nil {
 			return err
@@ -660,13 +677,29 @@ func prepareBridge(cfg Config) error {
 		// repaired on launch even when its size and mtime are unchanged.
 		path := filepath.Join(dir, name)
 		if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, data) {
-			continue
+			return nil
 		}
 		if err := os.WriteFile(path, data, 0o600); err != nil {
 			return fmt.Errorf("dsh: materialize %s: %w", name, err)
 		}
+		return nil
 	}
-	return nil
+	var wg sync.WaitGroup
+	errs := make([]error, len(files))
+	const workers = 4
+	for offset := range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := offset; i < len(files); i += workers {
+				if errs[i] = prepare(files[i]); errs[i] != nil {
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return errors.Join(errs...)
 }
 
 func ensureIsolatedState(stateDir, agentsDir string) error {
@@ -2397,8 +2430,15 @@ func (c *Client) dispatchEvents() {
 	}
 }
 
+// MessageIndex belongs to this local workspace Host, including its isolation
+// boundary. Other transports continue to use the session/search endpoint.
+func (c *Client) MessageIndex() *sessionsearch.Index { return c.messages }
+
 func (c *Client) waitProcess() {
 	_ = c.cmd.Wait()
+	if c.messages != nil {
+		c.messages.Close()
+	}
 	c.failTransport(c.startupFailure())
 	c.closed.Store(true)
 	close(c.done)

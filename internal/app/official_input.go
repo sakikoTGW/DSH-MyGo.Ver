@@ -54,6 +54,7 @@ func (a *desktop) canManageQueue() bool {
 
 type composerGestureState struct {
 	pending, accelerated, composing bool
+	submitted                       composerTriggerOwner
 	recall                          *composerPromptPosition
 }
 
@@ -179,6 +180,9 @@ func (a *desktop) composerRichKey(menu *composerTriggerMenu, state *composerGest
 	// follows that key; another key means it never came (an input method took
 	// it), so it must not strip a later space.
 	a.pendingComposerSpaceStrip = false
+	if key == ui.KeyEnter && (mods == 0 || mods == ui.Cmd) && (a.composerComposing || a.sending[a.sessionID]) {
+		return true
+	}
 	// The richtext editor pastes text itself and takes Cmd+V in its own key
 	// handling (ui/richtext/input.go:376-386), before any window shortcut sees
 	// the key: ask for the clipboard's file list here first, as InputBar's
@@ -195,41 +199,35 @@ func (a *desktop) composerRichKey(menu *composerTriggerMenu, state *composerGest
 	if mods == 0 && (key == ui.KeyUp || key == ui.KeyDown) {
 		return a.recallComposerPrompt(menu, state, key == ui.KeyUp)
 	}
-	if key == ui.KeyEnter && (mods == 0 || mods == ui.Cmd) && menu != nil {
-		// A native source that claimed the line owns Enter before the Host
-		// command directory and the ordinary send path.
-		a.composerDraftDocument()
-		if a.submitNativeCommandClaim(mods == ui.Cmd) {
-			return true
-		}
-		// While one enter adjudication runs, a further Enter must wait for it
-		// rather than falling through to the ordinary send.
-		if a.enterAttempt != nil {
-			return true
-		}
-	}
-	if key == ui.KeyEnter && (mods == 0 || mods == ui.Cmd) && menu != nil && menu.submitCommand != nil {
-		// The command adjudication reads desktop.draft, and a key can arrive
-		// before the frame that would reconcile it with the document (an app
-		// wrote the draft in the previous frame's build): reconcile first, so
-		// an app-written draft wins and the user's edit reaches the check.
-		a.composerDraftDocument()
-		if composerMenuSubmitCommand(menu, mods == ui.Cmd) {
-			return true
-		}
-	}
-	if key == ui.KeyEnter && (mods == 0 || mods == ui.Cmd) && menu != nil {
-		// Only a line the Host command directory declined reaches the sources'
-		// matchEnter, as the official roster polls the command source first.
-		if a.startNativeEnterAdjudication(mods == ui.Cmd) {
-			return true
-		}
-	}
 	if key != ui.KeyEnter || mods != 0 && mods != ui.Cmd {
 		return false
 	}
+	if a.composerCommandHandled(menu, mods == ui.Cmd) {
+		return true
+	}
+	// Bind the pending key to the live editor at keydown, not the previous
+	// paint. A navigation or new edit before consumption must not be sent.
+	state.submitted = a.richComposerMenuOwner(a.composerDraftDocument())
 	state.pending, state.accelerated = true, mods == ui.Cmd
 	return true
+}
+
+// InputBar and the editor both submit through the same command machine.
+// Only slash drafts need the Host menu's revision-sensitive callback. For
+// plain text the last input event can legitimately be newer than the menu.
+func (a *desktop) composerCommandHandled(menu *composerTriggerMenu, accelerated bool) bool {
+	doc := a.composerDraftDocument()
+	if menu != nil && menu.owner.doc != nil && (menu.owner.doc != doc ||
+		menu.owner.draft != (composerDraftKey{a.project.Path, a.sessionID})) {
+		return true
+	}
+	if a.composerSubmissionLocked() || a.sending[a.sessionID] || a.submitNativeCommandClaim(accelerated) {
+		return true
+	}
+	if _, _, slash := splitCommandLine(a.draft); slash && composerMenuSubmitCommand(menu, accelerated) {
+		return true
+	}
+	return a.startNativeEnterAdjudication(accelerated)
 }
 
 // composerRichGesture reports the Enter composerRichKey queued, after the
@@ -422,9 +420,6 @@ func (a *desktop) applyRichComposerTriggerPick(menu *composerTriggerMenu) (chang
 // composerSubmitGesture path; the two forms must change together.
 func (a *desktop) trackRichComposerTrigger(doc *richtext.Document, input ui.Element, menu *composerTriggerMenu) (changed bool) {
 	a.bindRichComposerMenu(doc, menu)
-	// Plain-text mentions on a source's lexicon are colored in place; the
-	// decoration never enters the undo history.
-	a.decorateComposerTypedReferences(doc)
 	// A claimed command line that no longer starts with its token has lost its
 	// owner: drop it before the menu reads the draft.
 	a.nativeComposerClaimActive()
@@ -468,8 +463,9 @@ func (a *desktop) trackRichComposerTrigger(doc *richtext.Document, input ui.Elem
 	}
 	// Trigger spans use document rune offsets: expanding earlier atoms to
 	// their clipboard mentions would shift the caret and replacement range.
-	draft := doc.Text().String()
-	if a.stripClaimedComposerSpace(doc) {
+	a.stripClaimedComposerSpace(doc)
+	draft := a.typedRefDraft
+	if doc != a.typedRefDoc || doc.Version() != a.typedRefVersion {
 		draft = doc.Text().String()
 	}
 	if draft == "" || !input.Focused() {
@@ -482,7 +478,13 @@ func (a *desktop) trackRichComposerTrigger(doc *richtext.Document, input ui.Elem
 		return false
 	}
 	_, caret := doc.Selection()
-	hit, ok := detectInputTrigger(draft, caret)
+	// Binding resets these fields whenever the draft or document revision
+	// changes. Candidate items still refresh when a source replies.
+	if version := doc.Version(); !menu.scanned || menu.scanCaret != caret || menu.scanVersion != version {
+		menu.scanHit, menu.scanOK = detectInputTrigger(draft, caret)
+		menu.scanCaret, menu.scanVersion, menu.scanned = caret, version, true
+	}
+	hit, ok := menu.scanHit, menu.scanOK
 	if !ok {
 		menu.stopNativeTrigger()
 		menu.dismissed = ""

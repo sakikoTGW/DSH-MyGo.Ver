@@ -90,7 +90,7 @@ func (a *desktop) welcomeView(c *ui.Context) {
 			return
 		}
 		ui.Column(c).Grow(1).MinHeight(0).AlignItems(ui.Center).Justify(ui.Center).Gap(0).Children(func() {
-			ui.Image(c, officialIcon("wordmark")).Size(472, 40).Fit(ui.Contain).TextColor(colors.primary)
+			brandWordmarkNameDraw(c, 40).TextColor(colors.primary)
 			ui.Box(c).Height(24)
 			if a.welcomePage == "account" {
 				a.welcomeAuthStatus(c)

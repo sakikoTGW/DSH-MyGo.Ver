@@ -30,10 +30,10 @@ func registerCommands() func() {
 			ID: ID + ".commands", Owner: ID, Order: 0, Provide: defaultCommands,
 		}),
 		slots.RegisterShortcutCommands(slots.ShortcutCommandsContribution{
-			ID: ID + ".workspaces", Owner: ID, Order: 100, Provide: workspaceCommands,
+			ID: ID + ".workspaces", Owner: ID, Order: 100, NavigationTargets: true, Provide: workspaceCommands,
 		}),
 		slots.RegisterShortcutCommands(slots.ShortcutCommandsContribution{
-			ID: ID + ".sessions", Owner: ID, Order: 200, Provide: sessionCommands,
+			ID: ID + ".sessions", Owner: ID, Order: 200, NavigationTargets: true, Provide: sessionCommands,
 		}),
 	}
 	return func() {
@@ -56,7 +56,12 @@ func command(host slots.CommandHost, id, label, shortcut string) slots.Command {
 }
 
 func defaultCommands(host slots.CommandHost) []slots.Command {
-	state := host.HostCommandContext()
+	var state slots.CommandContext
+	if summary, ok := host.(interface{ HostCommandSummary() slots.CommandContext }); ok {
+		state = summary.HostCommandSummary()
+	} else {
+		state = host.HostCommandContext()
+	}
 	commands := make([]slots.Command, 0, 13)
 	if state.CanPickProject {
 		commands = append(commands, command(host, CommandOpenWorkspace, "打开项目文件夹", "Ctrl+O"))

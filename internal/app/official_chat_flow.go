@@ -99,22 +99,34 @@ type chatProjection struct {
 	expanded             map[string]bool
 }
 
-// A text delta changes neither the order of the rows nor the turn marks.
-// Only patch the independent live reply at the tail. Hidden, grouped or
-// non-tail blocks must go back through the normal projection.
+// A delta can extend a standalone reply or the last reasoning block of
+// an active process. Neither changes grouping, keys, or turn marks. Fall
+// back for a hidden, folded, replaced or non-tail block.
 func (t *transcript) refreshLiveReply(i int) bool {
 	if t.chat == nil || len(t.chat.rows) == 0 || i != len(t.rows)-1 {
 		return false
 	}
 	msg := &t.rows[i]
-	if !msg.Live || msg.Role != "assistant" || msg.Kind != "text" || len(msg.Attachments) != 0 {
+	if !msg.Live || msg.Role != "assistant" || len(msg.Attachments) != 0 || !chatMessageVisible(*msg) {
 		return false
 	}
 	row := &t.chat.rows[len(t.chat.rows)-1]
-	if !row.response || row.process || row.contextGroup || row.turnHeader || len(row.messages) != 1 {
+	if row.contextGroup || row.turnHeader || len(row.messages) == 0 {
 		return false
 	}
-	reply := &row.messages[0]
+	switch msg.Kind {
+	case "text":
+		if !row.response || row.process || len(row.messages) != 1 {
+			return false
+		}
+	case "reasoning":
+		if !row.process || row.stepClosed || row.turnBody {
+			return false
+		}
+	default:
+		return false
+	}
+	reply := &row.messages[len(row.messages)-1]
 	if !reply.Live || reply.ID != msg.ID || reply.Kind != msg.Kind {
 		return false
 	}

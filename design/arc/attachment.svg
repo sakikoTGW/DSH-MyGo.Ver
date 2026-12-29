@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1080" height="280" viewBox="0 0 1080 280" role="img" aria-labelledby="title desc">
+  <title id="title">MyGo Arc · 把启动记录拖入草稿</title>
+  <desc id="desc">分开时文件与草稿各自完整。靠近时草稿边缘朝文件抬起。松手后两者共用一条连续的曲线，草稿没有发送。</desc>
+  <defs>
+    <g id="source">
+      <path d="M3 0h15l9 9v20q0 4-4 4H3q-3 0-3-3V3q0-3 3-3" fill="#dbeaf8"/>
+      <path d="M18 0v6q0 3 3 3h6" fill="#90b7db"/>
+      <path d="M7 15h13M7 20h13M7 25h7" fill="none" stroke="#204a7a" stroke-width="1.8" stroke-linecap="round"/>
+      <text x="42" y="23" font-size="19" font-weight="600" fill="#192738">启动记录.log</text>
+    </g>
+    <g id="draft">
+      <text x="0" y="0" font-size="19" fill="#fff">先跟上一版对比</text>
+    </g>
+    <g id="file">
+      <rect width="276" height="62" rx="16" fill="#fff" stroke="#d4e0ec"/>
+      <use xlink:href="#source" x="18" y="14"/>
+    </g>
+    <path id="next" d="M0 0h21m-7-7 7 7-7 7" fill="none" stroke="#829bb4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  </defs>
+  <rect width="1080" height="280" rx="24" fill="#edf2f7"/>
+  <g font-family="'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', sans-serif" fill="#192738">
+    <g font-size="20" font-weight="600">
+      <text x="42" y="42">分开</text>
+      <text x="402" y="42">靠近</text>
+      <text x="762" y="42">引用</text>
+    </g>
+    <use xlink:href="#next" x="349" y="139"/>
+    <use xlink:href="#next" x="709" y="139"/>
+    <g transform="translate(42 0)">
+      <use xlink:href="#file" y="67"/>
+      <rect y="151" width="276" height="62" rx="16" fill="#204a7a"/>
+      <use xlink:href="#draft" x="18" y="189"/>
+    </g>
+    <g transform="translate(402 0)">
+      <use xlink:href="#file" x="-10" y="70"/>
+      <path d="M0 163Q0 151 12 151
+        c14 0 28 0 42 -2s28 -6 42 -8s28 -2 42 0s28 6 42 8s28 2 42 2h30
+        Q276 151 276 163V197Q276 213 260 213H16Q0 213 0 197Z" fill="#204a7a"/>
+      <use xlink:href="#draft" x="18" y="189"/>
+      <path d="M109 112l4 32 7-8 7 12 6-4-7-11 11-2Z" fill="#192738" stroke="#fff" stroke-width="2.4" stroke-linejoin="round"/>
+    </g>
+    <g transform="translate(762 0)">
+      <!-- Identical cubic segments on both faces, with a 2-unit seam. -->
+      <path d="M0 128Q0 140 12 140
+        c14 0 28 0 42 -2s28 -6 42 -6s28 4 42 8s28 8 42 8s28 -4 42 -6s28 -2 42 -2
+        Q276 140 276 128V83Q276 67 260 67H16Q0 67 0 83Z" fill="#fff" stroke="#d4e0ec"/>
+      <use xlink:href="#source" x="18" y="87"/>
+      <path d="M215 98h16l-5-5m5 5-5 5m-11-5v8q0 5 5 5h16" fill="none" stroke="#50749a" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" transform="translate(451 0) scale(-1 1)"/>
+      <path d="M0 154Q0 142 12 142
+        c14 0 28 0 42 -2s28 -6 42 -6s28 4 42 8s28 8 42 8s28 -4 42 -6s28 -2 42 -2
+        Q276 142 276 154V197Q276 213 260 213H16Q0 213 0 197Z" fill="#204a7a"/>
+      <use xlink:href="#draft" x="18" y="186"/>
+    </g>
+    <g font-size="16" fill="#425c76">
+      <text x="42" y="252">文件和草稿各自独立</text>
+      <text x="402" y="252">只有接收文件的边缘抬起</text>
+      <text x="762" y="252">文件已附在草稿中，尚未发送</text>
+    </g>
+  </g>
+</svg>

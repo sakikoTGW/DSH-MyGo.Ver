@@ -53,6 +53,39 @@ func trajectoryTestView(a *desktop) *ui.Tester {
 	}, 900, 700)
 }
 
+func TestTrajectoryCompactSearchAndControls(t *testing.T) {
+	for _, locale := range []string{"zh-CN", "en"} {
+		a := trajectoryTestDesktop()
+		a.trajectoryHasMore = true
+		v := ui.NewTester(func(c *ui.Context) {
+			ui.Column(c).Width(520).FillHeight().Children(func() { a.trajectoryView(c) })
+		}, 1100, 620)
+		v.SetLocale(locale)
+		v.Frame()
+		label := localizedTextForLanguage(locale, "搜索轨迹", "Search trajectory")
+		for _, query := range []string{"", "READ"} {
+			field, ok := v.AccessByRole(ui.RoleTextField, label)
+			if !ok || field.Bounds.W < 84 || field.Bounds.X+field.Bounds.W > 520 {
+				t.Fatalf("%s field out of bounds: %+v", label, field.Bounds)
+			}
+			if query == "" {
+				v.ClickAt(field.Bounds.X+12, field.Bounds.Y+10)
+				v.Type("READ")
+				v.Frame()
+			}
+		}
+		for _, label := range []string{
+			localizedTextForLanguage(locale, "清除搜索", "Clear search"),
+			localizedTextForLanguage(locale, "收起全部", "Collapse all"),
+			localizedTextForLanguage(locale, "加载更早", "Load earlier"),
+		} {
+			if b, ok := v.AccessByRole(ui.RoleButton, label); !ok || b.Bounds.X+b.Bounds.W > 520 || b.Offscreen {
+				t.Errorf("%s missing or clipped: %+v", label, b.Bounds)
+			}
+		}
+	}
+}
+
 func trajectoryTextIndex(texts []string, want string) int {
 	for i, text := range texts {
 		if text == want {

@@ -27,7 +27,8 @@ const (
 // A window of metadata or hidden tool events can have no visible rows even
 // though the session has older messages. Keep the conversation and its pager.
 func (a *desktop) hasChatHistory() bool {
-	return len(a.transcript.rows) != 0 || a.hasOlderHistory()
+	return len(a.transcript.rows) != 0 || a.hasOlderHistory() ||
+		len(a.queueDockRows()) != 0 || len(a.pendingSteering()) != 0
 }
 
 func (a *desktop) hasOlderHistory() bool {
@@ -69,7 +70,12 @@ func (a *desktop) earlierHistoryButton(c *ui.Context) {
 	}
 }
 
-const chatBottomSize = 34
+const (
+	chatBottomSize   = 34
+	chatBottomOffset = 16
+	chatEdgeInset    = 12
+	chatSideGutter   = chatEdgeInset + chatBottomSize + 2
+)
 
 // chatTailStamp identifies the latest assistant reply we have shown at the
 // live tail. Stream text grows under one live ID; the settled row replaces it
@@ -100,13 +106,21 @@ func (a *desktop) latestChatTailStamp() chatTailStamp {
 // from the live tail. It is called before the list draws so the scroll-to-bottom
 // control can show the pending reply in the same frame that receives it.
 func (a *desktop) updateChatTailNotice() {
-	if a.chatTailSession != a.sessionID {
+	if a.chatTailSession != a.sessionID || a.chatTailProject != a.project.Path {
 		a.chatTailSession = a.sessionID
+		a.chatTailProject = a.project.Path
 		a.chatTailSeen = a.latestChatTailStamp()
 		a.chatTailUnread = false
 		return
 	}
 	tail := a.latestChatTailStamp()
+	if a.chatTailUnread {
+		// A view can be rebuilt before the list consumes ScrollToInset. Until
+		// the new position is laid out, AtEnd can still refer to the last chat.
+		if _, _, ready := a.timeline.VisibleAnchor(); !a.chatLaidOut || !ready {
+			return
+		}
+	}
 	if !a.chatLaidOut || a.timeline.AtEnd() {
 		a.chatTailSeen = tail
 		a.chatTailUnread = false
@@ -118,26 +132,25 @@ func (a *desktop) updateChatTailNotice() {
 	}
 }
 
-func chatBottomInset(width float32) float32 {
-	if width >= 360 && width <= 900 {
-		return 48 // compact turn rail with a gap
+// chatReadingWidth mirrors the centered row's cap and the two rail gutters.
+func (a *desktop) chatReadingWidth(c *ui.Context) float32 {
+	width, _ := c.Size()
+	width -= a.sidebarWidth(c) + a.rightbarColumnWidth(c)
+	if a.sessionPanel.overlay {
+		width -= a.sessionPanelLayout(c).inset
 	}
-	if width > 900 {
-		return 40 // turn rail
-	}
-	return 12 // narrow scrollbar only
+	return max(0, min(a.conversationWidth(c), width-2*chatSideGutter))
 }
 
 func (a *desktop) returnToBottom(c *ui.Context, bounds ui.Rect) {
-	if a.timeline.AtEnd() || bounds.H < 50 {
+	if a.timeline.AtEnd() || bounds.H < chatBottomOffset+chatBottomSize {
 		return
 	}
 	label := officialStreamText(c, "回到底部", "Scroll to bottom")
 	unread := a.chatTailUnread
 	// Prefer the gutter so the button doesn't cover the last line of a
 	// right-aligned question. Leave room for the scrollbar in narrow panes.
-	gutter := (bounds.W - a.conversationWidth(c)) / 2
-	inset := max(chatBottomInset(bounds.W), gutter-chatBottomSize-12)
+	gutter := max(float32(chatSideGutter), (bounds.W-a.conversationWidth(c))/2)
 	showLabel := false
 	labelText := ""
 	pillWidth := float32(chatBottomSize)
@@ -146,16 +159,18 @@ func (a *desktop) returnToBottom(c *ui.Context, bounds ui.Rect) {
 		fonts := a.chatFonts()
 		w, _ := ui.ShapeText(labelText, ui.Font{Family: fonts.textFamily, Size: 12, LineHeight: 20.0 / 12}, 1_000_000).Size()
 		pillWidth = 12 + 16 + 6 + w + 12 + 8
-		if gutter >= pillWidth+12 {
+		if gutter >= pillWidth+2*chatEdgeInset {
 			showLabel = true
-			inset = max(chatBottomInset(bounds.W), gutter-pillWidth-12)
+		} else {
+			pillWidth = chatBottomSize
 		}
 	}
 	tooltip := label
 	if unread {
 		tooltip = officialStreamText(c, "回到底部 · 有新回复", "Scroll to bottom · New reply")
 	}
-	button := ui.ButtonBase(c.Key("chat-bottom")).Absolute().Right(inset).Bottom(16).
+	inset := max(float32(chatEdgeInset), gutter-pillWidth-chatEdgeInset)
+	button := ui.ButtonBase(c.Key("chat-bottom")).Absolute().Right(inset).Bottom(chatBottomOffset).
 		Height(chatBottomSize).MinWidth(chatBottomSize).Radius(chatBottomSize/2).Cursor(ui.CursorPointer).Label(label).Tooltip(tooltip).
 		Background(c.Theme().Surface).Border(.5, officialBorderL2(c.Theme().Dark)).
 		Shadow(0, 2, 8, 0, ui.RGBA(0, 0, 0, .15))

@@ -1103,7 +1103,7 @@ if (servesManagement) {
 // that owns their data: Session reading on the project runtime, connector
 // accounts on the administration runtime that loads enabled bundles.
 await emitStartup("services");
-await installNativeServices(root, { administration, inspect });
+await installNativeServices(root, { administration, inspect, followers, emitEvent });
 // The Plugins page follows connector accounts through the official watch
 // stream (ui-connector-account/src/index.ts:105-135). The native protocol is
 // request/response, so this runtime subscribes once and forwards each frame as

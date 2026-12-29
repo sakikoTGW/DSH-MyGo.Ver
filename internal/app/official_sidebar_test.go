@@ -43,7 +43,6 @@ func workspaceSwitchFixture(t *testing.T) (a *desktop, current, next workspace.P
 	client := &dsh.Client{}
 	a = &desktop{
 		ctx:      context.Background(),
-		window:   &mygo.Window{},
 		store:    store,
 		stateDir: t.TempDir(),
 		projects: store.Snapshot().Projects,
@@ -61,6 +60,10 @@ func workspaceSwitchFixture(t *testing.T) (a *desktop, current, next workspace.P
 	// ask for starts loaded, so the frame never launches a Host request.
 	a.account.loaded = true
 	a.settings.presetsLoaded, a.settings.modelsLoaded, a.settings.permissionsLoaded = true, true, true
+	// This placeholder has no native event loop. Cache the initial caption
+	// theme before attaching it, as in the workspace navigation list fixture.
+	a.syncTitleButtons(surfaceIsDark(railChromeBackground))
+	a.window = &mygo.Window{}
 	return a, current, next
 }
 
@@ -160,6 +163,10 @@ func TestWorkspaceSwitchesFromEveryEntryKeepTheShell(t *testing.T) {
 	for _, entry := range entries {
 		t.Run(entry.name, func(t *testing.T) {
 			a, current, next := workspaceSwitchFixture(t)
+			// Observe the synchronous switch with cached rows. A zero-value Host
+			// cannot supply a later refresh or post to a native application loop.
+			a.ctx = t.Context()
+			a.runtimeUI = func(func()) {}
 			entry.pick(t, a, next)
 			requireWorkspaceSwitchKeptTheShell(t, a, current, next)
 		})
@@ -213,10 +220,12 @@ func TestNewSessionInAnotherConnectedWorkspaceStartsDuringSwitch(t *testing.T) {
 // sees, including its retry and 打开项目文件夹 actions (view.go startupView).
 func TestFirstConnectionStillShowsTheStartupScreen(t *testing.T) {
 	a := &desktop{
-		window:     &mygo.Window{},
 		project:    workspace.Project{Path: `C:\工作区\甲工作区`, Name: "甲工作区"},
 		connecting: true,
 	}
+	// As in workspaceSwitchFixture, no native event loop owns this placeholder.
+	a.syncTitleButtons(surfaceIsDark(railChromeBackground))
+	a.window = &mygo.Window{}
 	view := ui.NewTester(a.view, 1448, 838)
 	view.SetLocale("zh-CN")
 	if !view.HasText("正在启动 DSH…") {

@@ -50,8 +50,12 @@ func uploadPathForClient(ctx context.Context, client *dsh.Client, sessionID, pat
 	if err != nil {
 		return composerUpload{}, err
 	}
+	return uploadFileBytesForClient(ctx, client, sessionID, data, filepath.Base(path))
+}
+
+func uploadFileBytesForClient(ctx context.Context, client *dsh.Client, sessionID string, data []byte, name string) (composerUpload, error) {
 	encoded := base64.StdEncoding.EncodeToString(data)
-	raw, err := client.Call(ctx, "fileUploads", "upload", sessionID, encoded, filepath.Base(path))
+	raw, err := client.Call(ctx, "fileUploads", "upload", sessionID, encoded, name)
 	if err != nil {
 		return composerUpload{}, err
 	}

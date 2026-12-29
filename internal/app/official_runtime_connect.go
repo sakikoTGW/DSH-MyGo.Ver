@@ -99,6 +99,7 @@ func (a *desktop) startProjectRuntime(path string, aliases ...string) (*projectR
 					var missing runtimeMissingError
 					if !errors.As(err, &missing) || !missing.provisioning {
 						a.notice = hostStartFailureNotice(err)
+						a.startupHelp = startupRecoveryFor(err, cfg.NodePath, a.notice)
 					}
 				}
 			} else {
@@ -107,6 +108,7 @@ func (a *desktop) startProjectRuntime(path string, aliases ...string) (*projectR
 				go a.follow(path, runtime)
 				if selected {
 					a.client, a.connecting = client, false
+					a.finishStartupRecovery()
 					// Ask this Host for the real catalog before queuing history and
 					// waiting for the first connected frame to draw the picker.
 					a.loadModelCatalog()

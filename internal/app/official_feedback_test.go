@@ -5,11 +5,37 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"dsh-mygo/internal/host/dsh"
 	"github.com/egoist/mygo/ui"
 )
+
+func TestFeedbackDisclosureSurvivesLongDraft(t *testing.T) {
+	a := &desktop{sessionID: "s1"}
+	meta := &sessionMeta{}
+	a.sessionMetas = map[string]*sessionMeta{"s1": meta}
+	a.openSessionFeedback()
+	draft := a.sessionState().FeedbackDialog
+	draft.Text = strings.Repeat("输入长文后仍能看到日志说明。\n", 24)
+	draft.Failure = "反馈保存失败"
+	v := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(workbenchTheme)
+		a.feedbackOverlay(c)
+	}, 520, 600)
+	v.Frame()
+	for _, label := range []string{"提交时会附带当前对话的日志。", "提交", draft.Failure} {
+		if box, ok := v.Find(label); !ok || box.Y < 0 || box.Y+box.H > 600 {
+			t.Errorf("%q clipped or missing: %+v", label, box)
+		}
+	}
+	a.dismissFeedbackDialog()
+	a.openSessionFeedback()
+	if a.sessionState().FeedbackDialog == draft {
+		t.Fatal("reopened dialog shares state with an outstanding submission")
+	}
+}
 
 // feedbackTestMessageUUID stands in for one AssistantMessage.id
 // (packages/llm/llm/src/message.ts:246-252): per-message feedback addresses
@@ -121,10 +147,10 @@ func feedbackRatingLabels(view *ui.Tester) []string {
 // against a target the Host will reject.
 func TestConversationFeedbackGatesRowsWithoutMessageUUID(t *testing.T) {
 	a := &desktop{}
-	a.transcript.rows = []transcriptMessage{
+	a.transcript.set([]transcriptMessage{
 		{ID: "1", Role: "user", Kind: "text", Text: "问题"},
 		{ID: "2", Role: "assistant", Kind: "text", Text: "回答"},
-	}
+	})
 	a.sessionMeta = sessionMeta{
 		messageTurns: map[int64]int{2: 1},
 		turnStarts:   map[int]int64{1: 1000},
@@ -141,7 +167,12 @@ func TestConversationFeedbackGatesRowsWithoutMessageUUID(t *testing.T) {
 	}
 	// The durable assistant/message event replaces that row with one carrying
 	// the message's own id; the pair appears for exactly that message.
-	a.transcript.rows[1].MessageID = feedbackTestMessageUUID
+	// Use the durable projection path. Mutating a private row in place
+	// bypasses the transcript's index and projection invalidation.
+	a.transcript.projectBlock("2", json.RawMessage(`{"type":"text","text":"回答"}`), nil, false, feedbackTestMessageUUID)
+	if len(a.transcript.rows) != 2 || a.transcript.rows[1].MessageID != feedbackTestMessageUUID {
+		t.Fatal("durable feedback target did not replace the existing response")
+	}
 	view.Frame()
 	labels := feedbackRatingLabels(view)
 	if len(labels) != 2 {

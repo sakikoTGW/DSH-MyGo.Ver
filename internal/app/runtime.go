@@ -73,9 +73,8 @@ func (a *desktop) follow(path string, r *projectRuntime) {
 			if a.runtimes[path] == r {
 				selected := a.client == client
 				for _, event := range batch {
-					if event.Type == "native/cua-preview" {
-						// Ephemeral UI notifications must never be replayed as
-						// session history or create entries in the active set.
+					if event.Type == "native/cua-preview" || event.Type == "native/session-result" || event.Type == "native/session-start" {
+						// Native UI signals are not transcript events.
 						a.dispatchHostEvent(r, event)
 						continue
 					}
@@ -104,6 +103,7 @@ func (a *desktop) follow(path string, r *projectRuntime) {
 			}
 			aliases := a.detachProjectRuntime(r)
 			for session := range r.active {
+				a.sessionAlerts.dismiss(session)
 				delete(a.running, session)
 				delete(a.pending, session)
 				delete(a.sending, session)
@@ -163,11 +163,12 @@ func (a *desktop) projectStatus(path string) string {
 // resetConversationView releases only the outgoing view. Saved drafts and
 // per-session projections must remain available on a later reopen.
 func (a *desktop) resetConversationView() {
+	a.rememberChatPlace()
 	a.draftSession = nil
 	a.closeComputerPreview()
 	a.modelRequest++
 	a.presetRequest++
-	a.modelPicker.open, a.modelPicker.pane, a.modelPicker.query = false, "", ""
+	a.modelPicker = modelPickerState{}
 	a.settings.permissionOpen = false
 	a.expanded = make(map[string]bool)
 	// The current accessibility tree still references timeline.frame until the
@@ -231,6 +232,7 @@ func (a *desktop) showSession(session dsh.Session) {
 		}
 	}
 	a.timeline.ScrollToEnd()
+	a.restoreChatPlace()
 	a.focusInput = true
 }
 
@@ -278,6 +280,24 @@ func (a *desktop) readDisplayMetadata(raw json.RawMessage) {
 }
 
 func (a *desktop) applyEvent(event dsh.Event) {
+	// Opening a session replays buffered events into its transcript. Only
+	// dispatchHostEvent supplies a live source for system notifications.
+	a.applySessionEvent(nil, event)
+}
+
+func (a *desktop) applySessionEvent(source *projectRuntime, event dsh.Event) {
+	id := event.SessionID
+	if id != "" && event.Type == "turn/end" && !a.observeSessionEnd(source, event) && source != nil {
+		// An earlier snapshot or a status-only event can overlap the stream.
+		// The transcript deduplicates its own records independently.
+		if id == a.sessionID {
+			a.transcript.applyEvent(event)
+			a.readDisplayMetadata(event.Raw)
+		} else {
+			a.cacheSessionMetadata(id, event.Raw)
+		}
+		return
+	}
 	if event.SessionID == a.sessionID && a.computerPreview != nil {
 		switch event.Type {
 		case "turn/end":
@@ -309,7 +329,6 @@ func (a *desktop) applyEvent(event dsh.Event) {
 		a.applyConnectorAccounts(event.Raw)
 		return
 	}
-	id := event.SessionID
 	if id != "" && id != a.sessionID {
 		a.cacheSessionMetadata(id, event.Raw)
 	}
@@ -322,9 +341,12 @@ func (a *desktop) applyEvent(event dsh.Event) {
 			// Keep false distinct from an unknown status so a delayed catalog
 			// response cannot resurrect a turn that just finished.
 			a.running[id] = event.Type == "turn/start" || event.Type == "status" && event.Status == "running"
-			if s := a.shelf; s != nil && s.window != nil && !s.closed {
-				s.window.Invalidate()
-			}
+		}
+	}
+	switch event.Type {
+	case "status", "turn/start", "turn/end", "error", "approval", "question", "approval-resolved", "question-resolved":
+		if s := a.shelf; id != "" && s != nil && s.window != nil && !s.closed {
+			s.window.Invalidate()
 		}
 	}
 	switch event.Type {
@@ -333,24 +355,18 @@ func (a *desktop) applyEvent(event dsh.Event) {
 			a.finishTurnInteractions(id)
 		}
 	case "turn/start":
-		a.markSessionRead(id)
+		if id != "" {
+			a.sessionAlerts.dismiss(id)
+		}
 	case "turn/end", "error":
 		a.finishTurnInteractions(id)
 		if event.Type == "turn/end" && id != "" {
 			a.observeQuotaEnd(event)
 		}
-		if id != "" && (id != a.sessionID || id != a.nativeWorkspace.sidebar.viewing || a.panel != "" || a.nativeMainPanelKey != "" || a.activeTab != "") {
-			if event.Type == "turn/end" {
-				if a.completedSessions == nil {
-					a.completedSessions = map[string]bool{}
-				}
-				a.completedSessions[id] = true
-			} else {
-				if a.failedSessions == nil {
-					a.failedSessions = map[string]bool{}
-				}
-				a.failedSessions[id] = true
-			}
+		if event.Type == "error" && id != "" && (event.Error == nil || event.Error.Code != "agent/error") {
+			// A follower transport error can have no turn/end. Keep its local
+			// marker, but never report it as the result of a model turn.
+			a.rememberSessionEnd(id, true)
 		}
 		// api-session/error mirrors the turn failure without its specific code.
 		// Its transcript row already shows the failure until turn/end arrives.
@@ -359,15 +375,20 @@ func (a *desktop) applyEvent(event dsh.Event) {
 			a.notice = event.Error.Message
 		}
 	case "approval":
+		newRequest := a.findInteraction(id, event.CallID) == nil
 		a.enqueueInteraction(id, &interaction{
 			ID: event.CallID, Label: "DSH 请求授权 · " + event.ToolName, ToolName: event.ToolName,
 			Text:    event.Reason,
 			Choices: []interactionChoice{{"rejected", "拒绝"}, {"allowed-once", "允许一次"}},
 		})
+		if newRequest {
+			a.notifyInteraction(source, event)
+		}
 	case "question":
 		if p := a.findInteraction(id, event.CallID); p != nil {
 			if event.Status == "continued" {
 				a.continueQuestionInteraction(p)
+				a.sessionAlerts.dismissRequest(id, event.CallID)
 			}
 			break
 		}
@@ -377,6 +398,7 @@ func (a *desktop) applyEvent(event dsh.Event) {
 				a.continueQuestionInteraction(p)
 			}
 			a.enqueueInteraction(id, p)
+			a.notifyInteraction(source, event)
 			// Restored requests already have an open/continued state. Only a
 			// newly submitted plan opens a document; replay never reopens it.
 			if id == a.sessionID && event.Status == "" {
@@ -460,6 +482,7 @@ func (a *desktop) findInteraction(sessionID, requestID string) *interaction {
 // next queued request takes its place, so a late receipt cannot clear a newer
 // request the user has not answered yet.
 func (a *desktop) resolveInteraction(sessionID, requestID string) {
+	a.sessionAlerts.dismissRequest(sessionID, requestID)
 	defer a.promoteVisibleInteraction(sessionID)
 	if current := a.pending[sessionID]; current != nil && current.ID == requestID {
 		delete(a.pending, sessionID)
@@ -480,6 +503,7 @@ func (a *desktop) resolveInteraction(sessionID, requestID string) {
 
 // clearInteractions drops every pending request of a session.
 func (a *desktop) clearInteractions(sessionID string) {
+	a.sessionAlerts.dismissRequest(sessionID, "")
 	delete(a.pending, sessionID)
 	delete(a.pendingQueue, sessionID)
 }

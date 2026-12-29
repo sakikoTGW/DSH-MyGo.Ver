@@ -127,6 +127,10 @@ func (a *desktop) setNativePluginEnabled(dir string, enabled bool) error {
 			_ = runtime.Close()
 			return errors.New("工作区隔离插件标识不匹配")
 		}
+		if filepath.Base(dir) == memoryPluginDir && runtime.PluginName() != memoryPluginName {
+			_ = runtime.Close()
+			return errors.New("内存优化插件标识不匹配")
+		}
 		if err := saveNativePluginActivation(dir, info, true); err != nil {
 			_ = runtime.Close()
 			return err

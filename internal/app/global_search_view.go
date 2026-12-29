@@ -14,6 +14,52 @@ func (a *desktop) globalSearchButton(c *ui.Context) {
 	}
 }
 
+// Keep a single backdrop sample for the whole palette. The input, results
+// and tabs share the same blurred background, including at the separators.
+func searchPanelSurface(c *ui.Context, backdrop, panel ui.Element) {
+	white := ui.Hex("#ffffff")
+	fill := settingsMenuFill(c)
+	scrim, shadow := ui.RGBA(24, 31, 43, .18), ui.RGBA(15, 24, 40, .16)
+	rim, base := white.Alpha(.91), white.Alpha(.36)
+	if c.Theme().Dark {
+		scrim, shadow = ui.RGBA(0, 0, 0, .32), ui.RGBA(0, 0, 0, .38)
+		rim, base = white.Alpha(.26), white.Alpha(.08)
+	}
+	backdrop.Background(scrim)
+	panel.Radius(18).Clip()
+	if prefs := c.Preferences(); prefs.HighContrast || prefs.ReduceTransparency {
+		panel.Background(c.Theme().Surface).Border(1, c.Theme().Border)
+		return
+	}
+	panel.BackdropBlur(16).
+		LinearGradient(ui.LinearGradient{Angle: 160, Stops: []ui.GradientStop{
+			{At: 0, Color: fill.Mix(white, .11).Alpha(.84)},
+			{At: .48, Color: fill.Alpha(.50)},
+			{At: 1, Color: fill},
+		}}).
+		Border(1, ui.Transparent).BorderLinearGradient(ui.LinearGradient{From: rim, To: base, Angle: 165}).
+		Shadow(0, 3, 9, 0, shadow.Alpha(.08)).
+		Shadow(0, 16, 44, -6, shadow)
+}
+
+func searchCloseButton(c *ui.Context, muted ui.Color) bool {
+	label := localizedText(c, "关闭搜索", "Close search")
+	b := ui.ButtonBase(c.Key("close-search")).Size(42, 36).Shrink(0).Radius(9).Center().
+		Label(label).Tooltip(label).Cursor(ui.CursorPointer)
+	ink := c.Theme().Text
+	fill, line := ink.Alpha(.025), ink.Alpha(.14)
+	if b.Pressed() {
+		fill, muted = ink.Alpha(.14), ink
+	} else if b.Hovered() || b.FocusVisible() {
+		fill, muted = ink.Alpha(.08), ink
+	}
+	b.Children(func() {
+		appText(c, "Esc").FontSize(11).FontWeight(500).TextColor(muted).
+			FixedLineHeight(18).Padding(2, 7).Radius(6).Background(fill).Border(.5, line)
+	})
+	return b.Clicked()
+}
+
 func (a *desktop) globalSearchView(c *ui.Context) {
 	s := &a.globalSearch
 	tr := func(zh, en string) string { return localizedText(c, zh, en) }
@@ -31,14 +77,13 @@ func (a *desktop) globalSearchView(c *ui.Context) {
 			s.open = false
 			return
 		}
-		surface := ui.RGBA(252, 252, 253, .94)
-		if c.Theme().Dark {
-			surface = ui.RGBA(27, 27, 29, .93)
+		panel.Label(tr("全局搜索", "Global search")).Column().Width(width).Height(height)
+		searchPanelSurface(c, backdrop, panel)
+		border := c.Theme().Text.Alpha(.09)
+		muted := hostDisplayAliases(c.Theme().Dark).LabelSecondary
+		if c.Preferences().HighContrast {
+			muted, border = c.Theme().Text, c.Theme().Border
 		}
-		border := c.Theme().Text.Alpha(.105)
-		muted := c.Theme().TextMuted
-		backdrop.Background(ui.RGBA(0, 0, 0, .23))
-		panel.Label(tr("全局搜索", "Global search")).Column().Width(width).Height(height).Radius(17).Clip().Background(surface).BackdropBlur(26).Border(1, border)
 		if panel.Shortcut(0, ui.KeyTab) {
 			s.tab = (s.tab + 1) % searchCategory(len(tabs))
 			s.resetSelection()
@@ -48,9 +93,9 @@ func (a *desktop) globalSearchView(c *ui.Context) {
 			s.resetSelection()
 		}
 		var input ui.Element
-		ui.Row(c).FillWidth().Height(52).Shrink(0).AlignItems(ui.Center).Padding(0, 16).Gap(12).Children(func() {
+		ui.Row(c).FillWidth().Height(56).Shrink(0).AlignItems(ui.Center).Padding(0, 12, 0, 18).Gap(10).Children(func() {
 			glyph(c, "search-outline-regular", 18).TextColor(muted)
-			input = ui.TextInputBase(c.Key("global-query"), &s.query).Grow(1).MinWidth(0).Height(42).Padding(0).FontSize(16).AutoFocus().Label(tr("搜索内容", "Search query")).Placeholder(placeholders[s.tab])
+			input = ui.TextInputBase(c.Key("global-query"), &s.query).Grow(1).MinWidth(0).Height(42).Padding(0).FontSize(16).AutoFocus().Label(tr("搜索内容", "Search query")).Placeholder(placeholders[s.tab]).PlaceholderColor(muted)
 			if input.Changed() {
 				s.resetSelection()
 			}
@@ -60,13 +105,18 @@ func (a *desktop) globalSearchView(c *ui.Context) {
 					s.resetSelection()
 					input.Focus()
 				}
-			} else {
-				appText(c, "Esc").FontSize(11).TextColor(muted).Padding(2, 6).Radius(5).Border(.5, border)
+			}
+			if searchCloseButton(c, muted) {
+				s.open = false
 			}
 		})
-		ui.Box(c).FillWidth().Height(1).Shrink(0).Background(border)
+		if !s.open {
+			return
+		}
+		ui.Box(c).Height(1).Margin(0, 16).Shrink(0).Background(border)
 		items, busy, status := a.searchEntries(c)
-		if len(items) == 0 {
+		n := items.len()
+		if n == 0 {
 			empty := tr("没有匹配结果", "No matches")
 			switch {
 			case busy:
@@ -83,15 +133,15 @@ func (a *desktop) globalSearchView(c *ui.Context) {
 			}
 			ui.Column(c).FillWidth().Grow(1).Center().Children(func() { appText(c, empty).FontSize(14).TextColor(muted) })
 		} else {
-			if s.selected != "" {
-				for i := range items {
-					if items[i].key == s.selected {
+			if s.selected != "" && (s.index >= n || !items.matches(s.index, s.selected)) {
+				for i := range n {
+					if items.matches(i, s.selected) {
 						s.index = i
 						break
 					}
 				}
 			}
-			s.index = min(s.index, len(items)-1)
+			s.index = min(s.index, n-1)
 			move := 0
 			if input.Shortcut(0, ui.KeyUp) {
 				move = -1
@@ -100,17 +150,17 @@ func (a *desktop) globalSearchView(c *ui.Context) {
 				move = 1
 			}
 			if move != 0 {
-				s.index = (s.index + move + len(items)) % len(items)
-				s.selected = items[s.index].key
+				s.index = (s.index + move + n) % n
+				s.selected = items.at(s.index).key
 				s.list.ScrollIntoView(s.index)
 			}
 			if input.Submitted() {
-				run = items[s.index].run
+				run = items.action(a, s.index)
 			}
-			ui.List(c, &s.list, len(items), func(i int) {
-				item := items[i]
+			ui.List(c, &s.list, n, func(i int) {
+				item := items.at(i)
 				ui.Column(c.Key(item.key)).FillWidth().Padding(0, 6).Children(func() {
-					if i == 0 || items[i-1].group != item.group {
+					if items.startsGroup(i, item.group) {
 						appText(c, item.group).FontSize(12).FontWeight(500).TextColor(muted).Padding(10, 10, 5).SingleLine()
 					}
 					row := ui.ButtonBase(c.Key(item.key)).Row().FillWidth().Padding(6, 10).MinHeight(36).Gap(10).Radius(9).AlignItems(ui.Center).Label(item.title).Cursor(ui.CursorPointer)
@@ -121,13 +171,25 @@ func (a *desktop) globalSearchView(c *ui.Context) {
 					}
 					row.Children(func() {
 						glyph(c, item.icon, 15).TextColor(muted)
-						ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-							title := appText(c, item.title).FontSize(14).FixedLineHeight(22).FillWidth().SingleLine()
+						// Preserve grayscale coverage without caching the empty space
+						// between short filenames and the folder on the right.
+						compact := items.lazyFile(i)
+						line := ui.Column(c).Grow(1).MinWidth(0).Gap(2)
+						if !compact {
+							line.Cache()
+						}
+						line.Children(func() {
+							title := ui.Text(c, item.title).FontSize(14).FixedLineHeight(22).SingleLine()
+							if compact {
+								title.AlignSelf(ui.Start).MaxWidthPercent(100).Cache()
+							} else {
+								title.FillWidth()
+							}
 							if i == s.index {
 								title.FontWeight(500)
 							}
 							if item.detail != "" {
-								appText(c, strings.Join(strings.Fields(item.detail), " ")).FontSize(12).FixedLineHeight(18).TextColor(muted).FillWidth().SingleLine()
+								ui.Text(c, strings.Join(strings.Fields(item.detail), " ")).FontSize(12).FixedLineHeight(18).TextColor(muted).FillWidth().SingleLine()
 							}
 						})
 						if item.hint != "" {
@@ -138,7 +200,7 @@ func (a *desktop) globalSearchView(c *ui.Context) {
 						}
 					})
 					if row.Clicked() {
-						run = item.run
+						run = items.action(a, i)
 					}
 				})
 			}).FillWidth().Grow(1).MinHeight(0)
@@ -147,18 +209,27 @@ func (a *desktop) globalSearchView(c *ui.Context) {
 			appText(c, status).SingleLine().FontSize(12).TextColor(muted).Padding(4, 16)
 		}
 		ui.Box(c).FillWidth().Height(1).Shrink(0).Background(border)
-		ui.Row(c).FillWidth().Height(43).Shrink(0).Padding(0, 7).AlignItems(ui.Center).Gap(2).Children(func() {
+		ui.Row(c).FillWidth().Height(46).Shrink(0).Padding(0, 8).AlignItems(ui.Center).Gap(2).Children(func() {
 			for i, label := range tabs {
 				tab := searchCategory(i)
 				padding := float32(11)
 				if width < 520 {
 					padding = 6
 				}
-				b := ui.ButtonBase(c.Key("category-"+label)).Height(31).Padding(0, padding).Radius(9).Center().Label(label).Cursor(ui.CursorPointer)
+				b := ui.ButtonBase(c.Key("category-"+label)).Height(31).Padding(0, padding).Radius(9).Center().Label(label).AccessSelected(tab == s.tab).Cursor(ui.CursorPointer)
 				ink := muted
 				if tab == s.tab {
-					b.Background(c.Theme().Text.Alpha(.09))
+					fill := ui.RGBA(255, 255, 255, .76)
+					if c.Theme().Dark {
+						fill = ui.RGBA(255, 255, 255, .13)
+					}
 					ink = c.Theme().Text
+					if c.Preferences().HighContrast {
+						b.Background(c.Theme().Accent)
+						ink = c.Theme().AccentText
+					} else {
+						b.Background(fill).Shadow(0, 1, 4, 0, ui.RGBA(0, 0, 0, .09))
+					}
 				} else if b.Hovered() {
 					b.Background(c.Theme().SurfaceHover)
 				}

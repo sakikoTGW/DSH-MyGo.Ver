@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -91,7 +92,7 @@ func (a *desktop) conversationHeader(c *ui.Context) {
 	if a.sessionID == "" || !a.hasChatHistory() {
 		// Keep the blank header's 40px height and the workspace control.
 		// The title, Session actions and tabs need conversation history.
-		ui.Row(c).FillWidth().Shrink(0).MinHeight(40).Padding(10, 28, 0, 20).
+		ui.Row(c).FillWidth().Shrink(0).MinHeight(40).Padding(10, 12, 0, 20).
 			Justify(ui.End).AlignItems(ui.Center).Children(func() {
 			a.forkProgress(c)
 			a.conversationRightbarExpand(c)
@@ -99,20 +100,29 @@ func (a *desktop) conversationHeader(c *ui.Context) {
 		return
 	}
 
-	// ConversationRoot.module.css .header: min-height 76px, padding 10px 28px 0 20px,
-	// bottom 0.5px border; .headerBlank drops the height and the border.
+	// ConversationRoot.module.css: the right corner extends 16px into
+	// the 28px inset. The current crumb and tabs share an 8px indent.
 	// ConversationHeader.tsx: the header grid is `auto minmax(0, 1fr)` — the
 	// leading slot holds navigation, and the session-header slot holds the title
 	// row (title, mode, utilities) above the view tabs.
+	width, _ := c.Size()
+	titleWidth := width - a.sidebarWidth(c) - a.rightbarColumnWidth(c) - 20 - 28
+	rightInset := float32(28)
+	if a.nativeWorkspacePaneAvailable() && !a.rightbarPaneOpen() {
+		rightInset = 12
+	}
 	header := ui.Row(c).MinHeight(76).FillWidth().Shrink(0).
-		Padding(10, 28, 0, 20).AlignItems(ui.Stretch)
+		Padding(10, rightInset, 0, 20).AlignItems(ui.Stretch)
 	header.Children(func() {
 		ui.Column(c).Grow(1).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
-			ui.Row(c).Height(30).FillWidth().Justify(ui.Start).AlignItems(ui.Center).Children(func() {
-				ui.Row(c).Grow(1).MinWidth(0).Gap(10).Justify(ui.Start).AlignItems(ui.Center).Children(func() {
-					appText(c, a.sessionDisplayTitle(a.sessionID, a.sessionTitle)).FontSize(14).FontWeight(500).
-						SingleLine().Shrink(1).MaxWidth(420)
-					a.agentPresetLabel(c)
+			ui.Row(c).Height(30).FillWidth().Gap(8).Justify(ui.Start).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Grow(1).MinWidth(0).Padding(0, 12, 0, 8).Gap(10).Justify(ui.Start).AlignItems(ui.Center).Children(func() {
+					title := a.sessionDisplayTitle(a.sessionID, a.sessionTitle)
+					appText(c, title).FontSize(14).FontWeight(500).FixedLineHeight(20).
+						SingleLine().Shrink(1).MinWidth(0).MaxWidth(420).Tooltip(title)
+					if titleWidth > 540 {
+						a.agentPresetLabel(c)
+					}
 				})
 				a.forkProgress(c)
 
@@ -173,20 +183,19 @@ func (a *desktop) conversationTab(c *ui.Context, id, label string) {
 	// 35px box with 10/9px vertical padding whose -10px top margin cancels the
 	// row's 10px lead, 10px inline hit padding, and a 2px underline inset to the
 	// padding edges and sitting on the -1px bottom edge.
-	button := ui.ButtonBase(c).Column().Height(35).Padding(10, 10, 9).Margin(-10, -10, 0, -10).
+	button := ui.ButtonBase(c.Key("conversation-tab/"+id)).Column().Height(35).Padding(10, 10, 9).Margin(-10, -10, 0, -10).
 		Gap(0).Shrink(0).Justify(ui.Start).AlignItems(ui.Stretch).Label(label).Cursor(ui.CursorPointer)
+	selected := chatTransition(c, button, "selected", active)
 	button.Children(func() {
-		color := labelCaption
-		if active {
-			// Selected tabs ride the business blue in both themes
-			// (ConversationRoot.module.css:285-288).
-			color = c.Theme().Accent
-		}
+		color := c.Theme().TextMuted.Mix(c.Theme().Accent, selected)
 		appText(c, label).FontSize(13).FontWeight(500).FixedLineHeight(16).
 			TextColor(color).Shrink(0)
-		if active {
-			ui.Box(c).Height(2).Absolute().Left(10).Right(10).Bottom(-1).
+		if selected > 0 {
+			line := ui.Box(c).Height(2).Absolute().Left(10).Right(10).Bottom(-1).
 				Radius(2).Background(c.Theme().Accent)
+			if selected < 1 {
+				line.Scale(.45+.55*selected, 1).Opacity(selected)
+			}
 		}
 	})
 	if button.Clicked() {
@@ -195,17 +204,29 @@ func (a *desktop) conversationTab(c *ui.Context, id, label string) {
 	}
 }
 
+func (a *desktop) hasScrollableDecision() bool {
+	p := a.pending[a.sessionID]
+	return p != nil && !p.Hidden && !p.Minimized &&
+		(len(p.Questions) == 0 || computerUseQuestion(p) == nil && planReviewQuestion(p) == nil)
+}
+
 func (a *desktop) composer(c *ui.Context) {
 	// InputBar.module.css:2-11 pads the root 0 var(--dsh-composer-side-clearance)
 	// 4px: 16px beside the card (ConversationRoot.module.css:519) and 4px below
 	// it. No top pad: the composer stack's 6px gap owns the space above
 	// (ConversationRoot.module.css:421-429).
-	ui.Column(c).FillWidth().Shrink(0).Padding(0, composerSideClearance, composerRootBottomPad).
-		AlignItems(ui.Center).Children(func() {
+	root := ui.Column(c).FillWidth().Shrink(0).Padding(0, composerSideClearance, composerRootBottomPad).
+		AlignItems(ui.Center)
+	// Pass the actual space left by the header, notices and footer down to
+	// the decision's scroll area. The draft and its Stop button stay intact.
+	if a.hasScrollableDecision() {
+		root.Shrink(1).MinHeight(0).Padding(8, composerSideClearance, composerRootBottomPad)
+	}
+	root.Children(func() {
 		stack := ui.Column(c).Width(a.composerCardWidth(c)).MaxWidthPercent(100).
-			AlignItems(ui.Stretch).Gap(6)
+			AlignItems(ui.Stretch).MinHeight(0).Gap(6)
 		stack.Children(func() {
-			ui.Column(c).FillWidth().Padding(0, 16).Gap(6).Children(func() {
+			ui.Column(c).FillWidth().MinHeight(0).Padding(0, 16).Gap(6).Children(func() {
 				if pending := a.pending[a.sessionID]; pending != nil && !pending.Hidden {
 					a.pendingView(c, pending)
 					// Queued requests stay visible: the user answers them in turn
@@ -218,7 +239,10 @@ func (a *desktop) composer(c *ui.Context) {
 				a.taskDock(c)
 				a.goalDock(c)
 			})
-			a.queueDock(c)
+			// Chat shows the pending messages and their actions inline.
+			if a.activeTab == "trajectory" || a.activeTab == "changes" && a.sessionHasChangedFiles() {
+				a.queueDock(c)
+			}
 			a.composerCard(c)
 		})
 	})
@@ -245,26 +269,34 @@ func (a *desktop) composerModelCompact(c *ui.Context, modelLabel, effortLabel st
 	if card <= composerCompactCardWidth {
 		gap = composerCompactRowGap
 	}
-	fonts := a.chatFonts()
-	font := ui.Font{Family: fonts.textFamily, Size: 13, LineHeight: 20.0 / 13}
-	text := func(value string) float32 {
+	text := func(value string, size float32, weight int) float32 {
 		if value == "" {
 			return 0
 		}
-		width, _ := ui.ShapeText(value, font, 1_000_000).Size()
+		width, _ := c.MeasureText(0, ui.Span{Text: value, Size: size, Weight: weight})
 		return width
 	}
-	plan := 2*planChipPadX + 14 + planChipGap + text(officialText(c, "计划"))
-	permission := float32(12 + 4 + 16 + 4 + 14)
-	if row > composerPermissionLabelWidth {
-		permission += text(a.permissionLabel(c))
+	icon, showLabel := a.permissionTriggerParts(row)
+	permission := float32(12 + 4 + 14)
+	if icon != "" {
+		permission += 16 + 4
 	}
-	model := float32(12) + text(modelLabel) + 14 + gap
+	if showLabel {
+		permission += 4 + text(a.permissionLabel(c), 13, 500)
+	}
+	leading := composerControlSize + gap + min(permission, 220)
+	if a.sessionMeta.planModeTarget() {
+		plan := 2*planChipPadX + 14 + planChipGap + text(officialText(c, "计划"), planChipFont, 500)
+		leading += gap + max(planChipMinW, plan)
+		if a.sessionMeta.PlanError != "" {
+			leading += gap + text(a.sessionMeta.PlanError, 12, 400)
+		}
+	}
+	model := float32(12+14+4) + text(modelLabel, 13, 400)
 	if effortLabel != "" {
-		model += gap + text(effortLabel)
+		model += 4 + text(effortLabel, 13, 400)
 	}
 	model = min(model, float32(360))
-	leading := composerControlSize + gap + plan + gap + permission
 	trailing := model + gap + composerControlSize
 	if a.isRunning() && !a.composerEmpty() {
 		// A draft keeps Stop beside Send; account for both the extra control
@@ -274,7 +306,7 @@ func (a *desktop) composerModelCompact(c *ui.Context, modelLabel, effortLabel st
 		if a.inputDeliveryMode(false) == "steer" {
 			label = "插话发送"
 		}
-		trailing += gap + composerControlSize + gap + 40 + text(officialText(c, label))
+		trailing += gap + 20 + composerSendGlyphSize + 4 + text(officialText(c, label), 12, 500)
 	}
 	return leading+gap+trailing > row
 }
@@ -308,6 +340,9 @@ func (a *desktop) composerCardVariant(c *ui.Context, hero bool) {
 	if a.readOnlySession {
 		// The opening notice can be dismissed. Keep the reason beside the
 		// disabled send control and keep any existing draft available to copy.
+		if a.composerDrag != nil {
+			a.composerDrag.Reset()
+		}
 		a.composerFocused, a.composerComposing = false, false
 		ui.Row(c.Key("history-read-only")).FillWidth().Padding(12, 16).Gap(12).AlignItems(ui.Center).
 			Radius(20).Background(composerInputSurface(c.Theme().Dark)).Children(func() {
@@ -345,8 +380,7 @@ func (a *desktop) composerCardVariant(c *ui.Context, hero bool) {
 	// MyGo's native file entry points come first: the drag-over state the
 	// overlay and the rail read is current in this frame, and the root is the
 	// window-wide drop target the official document-level listeners stand for.
-	a.composerAttachmentIntake(c, c.Root())
-	a.composerDropOverlay(c)
+	drag, over := a.composerAttachmentIntake(c, c.Root())
 	fonts := a.chatFonts()
 	_, viewportHeight := c.Size()
 	draftMinHeight := composerDraftMinHeight
@@ -357,12 +391,19 @@ func (a *desktop) composerCardVariant(c *ui.Context, hero bool) {
 	// --dsw-specific-input-major fill, and the soft elevation: a 0.5px hairline
 	// (--dsw-alias-border-l2) plus two faint glows, drawn as shadows so it costs
 	// no layout (ui-theme/src/styles/gradient-shadow-text.css:25-34).
-	card := ui.Column(c).FillWidth().Gap(composerCardGap).Padding(composerCardTopPad, 0, 0, 0).
+	card := ui.Column(c).FillWidth().Shrink(0).Gap(composerCardGap).Padding(composerCardTopPad, 0, 0, 0).
 		Radius(composerCardRadius).Background(composerInputSurface(c.Theme().Dark)).
 		Shadow(0, 0, 0, 0.5, c.Theme().Border).
 		Shadow(0, 4, 16, 0, ui.RGBA(0, 0, 0, 0.03)).
 		Shadow(0, 0, 24, 0, ui.RGBA(0, 0, 0, 0.03))
-	a.shelfComposerTarget(c, card)
+	if direct, onCard := a.shelfComposerTarget(c, card); onCard {
+		drag, over = direct, true
+	}
+	if over {
+		a.composerDropHint(c, card, drag)
+	} else if a.composerDrag.Active() {
+		a.composerDropOverlay(c, card)
+	}
 	card.Children(func() {
 		a.composerAttachmentRail(c)
 		placeholderText := officialTextFrom(c, "dsh-client-ui-conversation", "发消息或创建任务, / 调用指令, @ 文件或对话")
@@ -380,6 +421,11 @@ func (a *desktop) composerCardVariant(c *ui.Context, hero bool) {
 		// window additionally keeps the draft under 45% of the viewport so the
 		// transcript never disappears behind the capsule.
 		maxHeight := min(composerDraftMaxHeight, max(composerDraftMinHeight, viewportHeight*.45))
+		if !hero && a.hasScrollableDecision() {
+			// Show up to three lines while answering a request. The same
+			// scrollable editor keeps the rest of the draft and its selection.
+			maxHeight = min(maxHeight, 3*(fonts.textSize+10))
+		}
 		// The draft is a richtext document so the next step can put inline
 		// reference chips in it; desktop.draft stays the last-synced plain text
 		// for the draft store, the send path and the existing tests
@@ -389,8 +435,8 @@ func (a *desktop) composerCardVariant(c *ui.Context, hero bool) {
 		font := ui.Font{Family: fonts.textFamily, Size: fonts.textSize, LineHeight: (fonts.textSize + 10) / fonts.textSize}
 		doc := a.composerDraftDocument()
 		draftText := a.composerDraftText()
-		draftHeight := a.composerDraftAreaHeight(c, doc, draftText, font,
-			a.composerCardWidth(c)-composerDraftLeftPad-composerDraftRightPad, draftMinHeight, maxHeight)
+		draftWidth := a.composerCardWidth(c) - composerDraftLeftPad - composerDraftRightPad
+		draftHeight := a.composerDraftAreaHeight(c, doc, draftText, font, draftWidth, draftMinHeight, maxHeight)
 		var input ui.Element
 		var menu *composerTriggerMenu
 		var keyState *composerGestureState
@@ -403,17 +449,18 @@ func (a *desktop) composerCardVariant(c *ui.Context, hero bool) {
 		// EditorBase's text starts at its own box origin: its Theme.Padding note
 		// says the room around the text is the app's, so the official insets
 		// (InputBar.module.css .input padding 4px 8px 0 14px) come from the
-		// editor's margin, which moves the box the text is laid out in.
+		// editor's margin. Stretch subtracts both margins from the available
+		// width so wrapping and composerDraftAreaHeight use the same measure.
 		// The draft and the control row are keyed: the rail above them comes and
 		// goes with the staged files, and an element's identity is its parent
 		// and slot otherwise (ui/context.go:269-289), so an unkeyed editor would
 		// lose its state and the focus each time the rail appeared.
-		ui.Column(c.Key("composer-draft")).FillWidth().Children(func() {
+		ui.Column(c.Key("composer-draft")).FillWidth().Clip().Children(func() {
 			editor := richtext.EditorBase(c, doc, richtext.EditorOptions{
 				Label:      officialText(c, "消息"),
 				Font:       font,
 				NoMarkdown: true,
-				ReadOnly:   a.composerLocked(),
+				ReadOnly:   a.composerLocked() || a.sending[a.sessionID],
 				Menu:       a.shelfDraftMenu(c, doc),
 				OnLink: func(link string) {
 					// A typed mention the lexicon colored opens through the
@@ -449,12 +496,15 @@ func (a *desktop) composerCardVariant(c *ui.Context, hero bool) {
 					a.composerComposing = preedit != ""
 					c.Invalidate()
 				},
-			}).FillWidth().Height(draftHeight).MinHeight(draftMinHeight).MaxHeight(maxHeight).
+			}).AlignSelf(ui.Stretch).MinWidth(0).Height(draftHeight).MinHeight(draftMinHeight).MaxHeight(maxHeight).
 				Margin(composerDraftTopPad, composerDraftRightPad, 0, composerDraftLeftPad).
 				// InputBar.module.css keeps the prompt transparent and moves the
 				// focus affordance to the card (`.card:focus-within`), so the
 				// editor's own ring would draw a second, inner text box.
-				FocusRing(false)
+				FocusRing(false).
+				// Like appText, smooth on a transparent layer. Only the clipped
+				// editor viewport is cached, regardless of the draft length.
+				Cache()
 			keyState = ui.Local(editor, "composer-submit-gesture", func() composerGestureState { return composerGestureState{} })
 			menu = ui.Local(editor, "composer-trigger-menu", newComposerTriggerMenu)
 			input = editor
@@ -468,6 +518,21 @@ func (a *desktop) composerCardVariant(c *ui.Context, hero bool) {
 			if a.applyRichComposerMenuPick(doc, menu) {
 				c.Invalidate()
 			}
+			// Link decoration changes only attributes. Keep Enter and a
+			// directory descent bound across that exact revision only.
+			before := a.richComposerMenuOwner(doc)
+			a.decorateComposerTypedReferences(doc)
+			if version := doc.Version(); version != before.revision {
+				if keyState.pending && keyState.submitted == before {
+					keyState.submitted.revision = version
+				}
+				if menu.owner == before {
+					menu.owner.revision = version
+				}
+				if pos := keyState.recall; pos != nil && pos.owner == before {
+					pos.owner.revision = version
+				}
+			}
 			if a.trackRichComposerTrigger(doc, input, menu) {
 				c.Invalidate()
 			}
@@ -476,7 +541,7 @@ func (a *desktop) composerCardVariant(c *ui.Context, hero bool) {
 				a.composerDraftChanged()
 				a.prepareDraftSession()
 			}
-			if submit, accelerated := composerRichGesture(keyState); submit {
+			if submit, accelerated := composerRichGesture(keyState); submit && keyState.submitted == a.richComposerMenuOwner(doc) {
 				a.syncComposerDraftFromDocument()
 				a.sendWithGesture(accelerated)
 			}
@@ -486,6 +551,16 @@ func (a *desktop) composerCardVariant(c *ui.Context, hero bool) {
 			// under it (the official composer hides its placeholder while the
 			// editor is composing).
 			if draftText == "" && !a.composerComposing {
+				// Drop the optional slash and mention hints as a pair rather
+				// than cutting a hint in half. Keep plan copy and hero intact.
+				if !hero {
+					if lead, _, ok := strings.Cut(placeholderText, ", /"); ok {
+						w, _ := c.MeasureText(0, ui.Span{Text: placeholderText, Font: fonts.textFamily, Size: fonts.textSize})
+						if w > draftWidth {
+							placeholderText = lead
+						}
+					}
+				}
 				// The overlay shares the draft column, whose origin already sits
 				// below the card's top padding: adding that padding again dropped
 				// the placeholder below the line the caret occupies.
@@ -564,7 +639,7 @@ func (a *desktop) composerCardVariant(c *ui.Context, hero bool) {
 						label = "插话发送"
 					}
 					send := busyComposerSendButton(c, officialText(c, label), sendable)
-					if send.Clicked() && sendable {
+					if send.Clicked() && sendable && !a.composerCommandHandled(menu, false) {
 						a.send()
 					}
 					return
@@ -574,7 +649,7 @@ func (a *desktop) composerCardVariant(c *ui.Context, hero bool) {
 				// staged.
 				sendable := a.composerSendable()
 				send := primaryComposerButton(c, "arrow-up", officialText(c, "发送消息 · Ctrl+Enter"), sendable)
-				if send.Clicked() && sendable {
+				if send.Clicked() && sendable && !a.composerCommandHandled(menu, false) {
 					a.send()
 				}
 			})
@@ -646,7 +721,7 @@ func primaryComposerButton(c *ui.Context, icon, label string, enabled bool) ui.E
 		button.Background(composerSendHover(dark))
 	}
 	button.Children(func() {
-		glyph(c, icon, composerSendGlyphSize).TextColor(composerSendInk)
+		composerButtonGlyph(c, button, icon, composerSendGlyphSize, composerSendInk, enabled)
 	})
 	return button
 }
@@ -664,7 +739,7 @@ func secondaryComposerButton(c *ui.Context, icon, label string, enabled bool) ui
 		button.Background(surfaceSelectorHover(dark))
 	}
 	button.Children(func() {
-		glyph(c, icon, composerAddGlyphSize).TextColor(c.Theme().Text)
+		composerButtonGlyph(c, button, icon, composerAddGlyphSize, c.Theme().Text, enabled)
 	})
 	return button
 }
@@ -685,7 +760,7 @@ func busyComposerSendButton(c *ui.Context, label string, enabled bool) ui.Elemen
 		button.Background(composerSendHover(dark))
 	}
 	button.Children(func() {
-		glyph(c, "arrow-up", composerSendGlyphSize).TextColor(composerSendInk)
+		composerButtonGlyph(c, button, "arrow-up", composerSendGlyphSize, composerSendInk, enabled)
 		appText(c, label).FontSize(12).FontWeight(500).FixedLineHeight(20).
 			TextColor(composerSendInk).SingleLine()
 	})

@@ -16,6 +16,7 @@ func TestNativePluginSwitchPersistsAndReconciles(t *testing.T) {
 		installBundledNativePlugins(root)
 		a := nativePluginPageTestDesktop()
 		a.stateDir = root
+		a.memoryPlugin = memoryPluginEnabled(root)
 		isolated, err := workspaceIsolationEnabled(dir)
 		if err != nil {
 			t.Fatal(err)
@@ -43,8 +44,9 @@ func TestNativePluginSwitchPersistsAndReconciles(t *testing.T) {
 		if enabled {
 			want = 1
 		}
-		if len(a.nativePlugins.Runtimes) != want || len(a.nativePlugins.Disabled) != 1-want ||
-			len(nativeplugin.Contributions(mygoFeatureDomain)) != want || len(a.nativePlugins.SlotCleanups) != want {
+		active := bundledPluginCount(t) - 1 + want
+		if len(a.nativePlugins.Runtimes) != active || len(a.nativePlugins.Disabled) != 1-want ||
+			len(nativeplugin.Contributions(mygoFeatureDomain)) != want || len(a.nativePlugins.SlotCleanups) != active {
 			t.Fatalf("switch, runtimes and registered slots diverged; enabled=%t texts=%v", enabled, page.Texts())
 		}
 	}
@@ -143,6 +145,7 @@ func TestNativePluginInstalledAlongsideBundles(t *testing.T) {
 	installBundledNativePlugins(root)
 	a := pluginHomeFixture()
 	a.stateDir = root
+	a.memoryPlugin = memoryPluginEnabled(root)
 	a.plugins.Bundles = append(a.plugins.Bundles, pluginBundle{Name: "mygo.a-dsh-package", Installed: true, Meta: pluginMeta{Title: pluginText(`"普通插件"`)}})
 	a.plugins.Entries = []pluginEntry{{ModuleName: "@deepseek-ai/dsh-plugin-market", Enabled: true, FiberPhase: "active"}}
 	runtimes, failures, index, err := loadNativePluginsIn(root, a.nativePluginHostServices())
@@ -164,7 +167,7 @@ func TestNativePluginInstalledAlongsideBundles(t *testing.T) {
 			entries++
 		}
 	}
-	if headers != 1 || marks != 1 || entries != 1 {
+	if headers != 1 || marks != bundledPluginCount(t) || entries != 1 || !view.HasText("查看 内存优化") {
 		t.Fatalf("unexpected grouping: %v", view.Texts())
 	}
 	dsh, ok := view.AccessByRole(ui.RoleSwitch, "启用 普通插件")
@@ -214,7 +217,8 @@ func TestNativePluginInstalledAlongsideBundles(t *testing.T) {
 	}
 	a.plugins.Status = "unavailable"
 	view.Frame()
-	if !view.HasText("实验性插件") || !view.HasText("查看 工作区隔离") || view.HasText("已安装插件") {
-		t.Fatalf("lost isolation without DSH inventory: %v", view.Texts())
+	if !view.HasText("实验性插件") || !view.HasText("查看 工作区隔离") ||
+		!view.HasText("已安装插件") || !view.HasText("查看 内存优化") || view.HasText("普通插件") {
+		t.Fatalf("incorrect native plugins without DSH inventory: %v", view.Texts())
 	}
 }

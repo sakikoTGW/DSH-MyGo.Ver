@@ -15,10 +15,13 @@ type composerDraft struct {
 	doc *richtext.Document
 	// synced is the plain text desktop.draft held when the document and the
 	// field last agreed.
-	synced    string
-	owner     composerDraftKey
-	saved     workspace.DraftSnapshot
-	bySession map[composerDraftKey]workspace.DraftSnapshot
+	synced string
+	// The document owns immutable text snapshots. Selection, caret blinks
+	// and streamed chat frames do not change the snapshot.
+	syncedText richtext.Text
+	owner      composerDraftKey
+	saved      workspace.DraftSnapshot
+	bySession  map[composerDraftKey]workspace.DraftSnapshot
 	// height, textWidth, rootWidth and version are what the draft area was
 	// last laid out at and for, and font is the editor's text font; the
 	// composer asks for one more frame when a content, width or font change
@@ -37,6 +40,7 @@ func (a *desktop) composerDraftState() *composerDraft {
 			saved:     workspace.DraftSnapshot{Text: a.savedDraft},
 			bySession: make(map[composerDraftKey]workspace.DraftSnapshot),
 		}
+		a.composerState.syncedText = a.composerState.doc.Text()
 	}
 	return a.composerState
 }
@@ -55,11 +59,7 @@ func (a *desktop) composerDraftDocument() *richtext.Document {
 	}
 	// The plain view includes a reference atom as its plain mention, so the
 	// draft keeps the characters a text area would have held.
-	if text := composerDraftPlainText(state.doc.Text()); text != a.draft {
-		// The user edited the document: the plain text follows it.
-		state.synced = text
-		a.draft = text
-	}
+	a.syncComposerDraftDocument(state)
 	return state.doc
 }
 
@@ -67,7 +67,8 @@ func (a *desktop) composerDraftDocument() *richtext.Document {
 // richtext.Text.PlainText leaves out attachments, so a later chip contributes
 // its mention text through the document to whatever the send builds.
 func (a *desktop) composerDraftText() string {
-	return composerDraftPlainText(a.composerDraftDocument().Text())
+	a.composerDraftDocument()
+	return a.draft
 }
 
 // setComposerDraftText restores a draft the app owns, as a project switch or a
@@ -75,6 +76,7 @@ func (a *desktop) composerDraftText() string {
 func (a *desktop) setComposerDraftText(text string) {
 	state := a.composerDraftState()
 	state.doc.SetText(richtext.NewText(text))
+	state.syncedText = state.doc.Text()
 	state.synced = text
 	a.draft = text
 }
@@ -122,7 +124,10 @@ func (a *desktop) syncComposerDraftFromDocument() {
 }
 
 func (a *desktop) syncComposerDraftDocument(state *composerDraft) {
-	text := composerDraftPlainText(state.doc.Text())
-	state.synced = text
-	a.draft = text
+	text := state.doc.Text()
+	if !text.Same(state.syncedText) {
+		state.syncedText = text
+		state.synced = composerDraftPlainText(text)
+	}
+	a.draft = state.synced
 }

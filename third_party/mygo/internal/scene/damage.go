@@ -166,6 +166,10 @@ func (d *Differ) Match(j int) (int, bool) {
 // draws, within the clips around it.
 func (d *Differ) Bounds() []image.Rectangle { return d.next }
 
+// CommonPrefix returns how many initial operations Diff found unchanged,
+// including the images, effects, atlas regions and clip state they use.
+func (d *Differ) CommonPrefix() int { return d.pre }
+
 // AddBackdrops adds to damage, rectangles to redraw in s after Diff, the
 // effects of s that read their backdrops it meets, with those backdrops,
 // and returns it: an effect reads its backdrop after drawing the

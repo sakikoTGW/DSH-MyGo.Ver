@@ -9,16 +9,24 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Message clocks mirror ui-chat's MessageIconActions: the user row's clock is
-// 13px/24px with 12px padding on its right and sits before the copy control;
-// the assistant tail's clock is 12px (secondary - 1px), joins the end info with
-// an 8px gap and an 8px left margin, and sits after the icons
-// (MessageIconActions.module.css:13-37, :100-104 of the component).
-const (
-	messageUserClockSize      = float32(13)
-	messageAssistantClockSize = float32(12)
-	messageClockLineHeight    = float32(24)
-)
+const messageClockLineHeight = float32(24)
+
+// MessageIconActions and TurnUsagePanel use the same type scale. Secondary
+// labels follow the body by one step up to 14px, then two. Keep the default
+// hit area and metadata legibility when the reader reduces the body size.
+type messageActionMetrics struct {
+	button, glyph, line, secondary float32
+}
+
+func (a *desktop) messageMetrics() messageActionMetrics {
+	delta := max(0, a.chatFonts().textSize-14)
+	return messageActionMetrics{
+		button:    28 + delta,
+		glyph:     16 + delta,
+		line:      messageClockLineHeight + delta,
+		secondary: max(13, 12+delta),
+	}
+}
 
 // messageTimestamp finds the event time recorded for a durable message row.
 // Rows of one assistant message carry the message seq with a block suffix, so
@@ -71,28 +79,40 @@ func messageClockText(ms int64, now time.Time, english bool) string {
 // pins it so a run at midnight cannot turn today's HH:mm into a date label.
 var messageClockNow = time.Now
 
-// messageClockView draws one clock inside a message's 28px actions row.
-func (a *desktop) messageClockView(c *ui.Context, m transcriptMessage, assistant bool) {
+func (a *desktop) messageClock(c *ui.Context, m transcriptMessage) string {
 	ms, ok := a.messageTimestamp(m)
 	if !ok {
-		return
+		return ""
 	}
-	text := messageClockText(ms, messageClockNow(), officialLanguageID(c.Locale()) == "en")
-	if assistant {
-		ui.Row(c).Gap(8).Margin(8, 0, 0, 0).AlignItems(ui.Center).Shrink(0).Children(func() {
-			messageClockTextElement(c, text, true)
-		})
-		return
-	}
-	messageClockTextElement(c, text, false)
+	return messageClockText(ms, messageClockNow(), officialLanguageID(c.Locale()) == "en")
 }
 
-func messageClockTextElement(c *ui.Context, text string, assistant bool) {
-	label := appText(c, text).FixedLineHeight(messageClockLineHeight).
-		TextColor(labelCaption).Shrink(0).SingleLine()
-	if assistant {
-		label.FontSize(messageAssistantClockSize)
+func (a *desktop) messageClockLabel(c *ui.Context, text string, metrics messageActionMetrics, assistant bool) {
+	if text == "" {
 		return
 	}
-	label.FontSize(messageUserClockSize).Padding(0, 12, 0, 0)
+	if assistant {
+		appText(c, text).FontSize(metrics.secondary - 1).FixedLineHeight(metrics.line).
+			TextColor(c.Theme().TextMuted).Shrink(0).SingleLine()
+		return
+	}
+	// With a large reading font, a historical date and the two user
+	// actions may not fit side-by-side. Keep the complete time visible.
+	shown := text
+	if _, clock, dated := strings.Cut(text, " "); dated {
+		room := a.chatReadingWidth(c) - 12 - metrics.button - feedbackRowGap
+		if a.shelfEnabled() {
+			room -= metrics.button + feedbackRowGap
+		}
+		if room < 240 {
+			if w, _ := c.MeasureText(0, ui.Span{Text: text, Size: metrics.secondary}); w > room {
+				shown = clock
+			}
+		}
+	}
+	label := appText(c, shown).FontSize(metrics.secondary).FixedLineHeight(metrics.line).
+		TextColor(c.Theme().TextMuted).SingleLine().Padding(0, 12, 0, 0).MinWidth(0).Shrink(1)
+	if shown != text {
+		label.Tooltip(text).Label(text)
+	}
 }

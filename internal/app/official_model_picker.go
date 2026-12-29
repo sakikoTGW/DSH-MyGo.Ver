@@ -19,10 +19,11 @@ import (
 // :175-194 (search row) and ui-primitives MenuGroup.module.css:19-29
 // (provider headings 11/16 weight 500 label-tertiary).
 type modelPickerState struct {
-	open  bool
-	pane  string // "", "model", "effort", "team"
-	team  bool
-	query string // model-pane search text
+	open        bool
+	pane        string // "", "model", "effort", "team"
+	teamChange  *teamModeTarget
+	teamConfirm *teamModeTarget
+	query       string // model-pane search text
 }
 
 // modelEffortLevel is one reasoning-effort entry of the catalog.
@@ -97,6 +98,9 @@ func modelQueryMatches(query string, model modelPickerModel) bool {
 // modelPickerCard renders the trigger's dropdown card and returns whether it is
 // open.
 func (a *desktop) modelPickerCard(c *ui.Context, trigger ui.Element, open *bool, current sessionSelectedModel, effortLabel string) {
+	if a.modelPicker.pane == "team" && !a.teamModeAvailable() {
+		a.modelPicker.pane = ""
+	}
 	viewportWidth, viewportHeight := c.Size()
 	ui.PopoverBase(c, trigger, open, func(panel ui.Element) {
 		// ModelSelect.module.css:95-108: the card sits above its trigger, right
@@ -317,25 +321,6 @@ func modelPickerOption(c *ui.Context, key, label string, checked bool) ui.Elemen
 		}
 	})
 	return row
-}
-
-// modelPickerTeamRow follows ui-agent-team's TeamModeToggle.module.css: a 34px
-// row with the label on the left and the Toggle primitive on the right, then
-// the explanation paragraph at 12/18 tertiary with 4px 8px padding.
-func (a *desktop) modelPickerTeamRow(c *ui.Context) {
-	ui.Row(c).FillWidth().MinHeight(34).Padding(0, 8).Gap(16).AlignItems(ui.Center).Children(func() {
-		appText(c, officialText(c, "开启智能体团队协作")).FontSize(13).FixedLineHeight(20).
-			TextColor(c.Theme().Text).Grow(1).MinWidth(0)
-		ui.Switch(c, &a.modelPicker.team).Label(officialText(c, "开启智能体团队协作"))
-	})
-}
-
-// modelPickerTeamPane is the plugin-owned 智能体团队协作 detail pane: the same
-// switch row plus its explanation.
-func (a *desktop) modelPickerTeamPane(c *ui.Context) {
-	a.modelPickerTeamRow(c)
-	appText(c, officialText(c, "通过共享任务板协调多个智能体的分工与进度，复杂任务表现更佳，token 开销也相应更高。")).
-		FontSize(12).FixedLineHeight(18).TextColor(settingsMenuTertiary(c)).Padding(4, 8).FillWidth()
 }
 
 // pickModel submits the model with its provider-default effort and closes.

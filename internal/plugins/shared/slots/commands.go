@@ -30,7 +30,10 @@ type Command struct {
 type ShortcutCommandsContribution struct {
 	ID, Owner       string
 	Order, Priority int
-	Provide         func(CommandHost) []Command
+	// NavigationTargets marks providers that only enumerate sessions or
+	// workspaces. Global search already indexes those targets directly.
+	NavigationTargets bool
+	Provide           func(CommandHost) []Command
 }
 
 var commands registry[ShortcutCommandsContribution]
@@ -51,6 +54,15 @@ func RegisterShortcutCommands(contribution ShortcutCommandsContribution) func() 
 // registration contract. Replacing an action preserves its first position.
 // Returned slices, including Keywords, are independent of provider-owned slices.
 func ShortcutCommands(host CommandHost) []Command {
+	return shortcutCommands(host, true)
+}
+
+// ShortcutActions preserves live action providers without enumerating navigation targets.
+func ShortcutActions(host CommandHost) []Command {
+	return shortcutCommands(host, false)
+}
+
+func shortcutCommands(host CommandHost, includeTargets bool) []Command {
 	entries := commands.snapshot()
 	result := make([]Command, 0)
 	positions := make(map[string]int)
@@ -60,6 +72,9 @@ func ShortcutCommands(host CommandHost) []Command {
 	}
 	winners := make(map[string]winner)
 	for _, entry := range entries {
+		if entry.value.NavigationTargets && !includeTargets {
+			continue
+		}
 		for _, command := range entry.value.Provide(host) {
 			if command.ID == "" || command.Label == "" || command.Run == nil {
 				continue

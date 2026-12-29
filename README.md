@@ -126,6 +126,8 @@ Get-FileHash -Algorithm SHA256 .\DSH-MyGo-0.2.3-beta.1+dsh-0.3.0-rc.4-windows-am
 
 ## 参与开发
 
+改界面前，请先读 [MyGo Arc（弧）设计规范](docs/mygo-arc.md)。从一次文件引用开始，看主会话和 Pocket 如何表达内容之间的关系，以及怎样检查窄窗、键盘操作和输入反馈。
+
 欢迎带着一个具体动作来提 [Issue](https://github.com/sakikoTGW/DSH-MyGo.Ver/issues)。比如「在第二句话还在输入时，第一条消息回执到了」。请附 Windows 版本、MyGo 与 DSH 版本、最短复现步骤和预期结果。截图和日志请先去掉账号、密钥、私人对话和本机路径。
 
 Windows 下用 Go 1.27.3 或兼容版本编译主程序。仓库使用 [MyGo](https://github.com/egoist/mygo) 的本地源码。运行时还需要 DSH 和 Node.js。两种 ZIP 均附带终端库和第三方许可文件，普通 `go build` 只生成程序，不配置更新源。
@@ -136,6 +138,10 @@ Set-Location DSH-MyGo.Ver
 go build -o DSH-MyGo.exe ./cmd/dsh-mygo
 go test ./tools/check-architecture ./internal/core/workspace
 ```
+
+**从源码启动**　仓库不含 DSH 运行时。解压与当前版本匹配的[完整 ZIP](https://github.com/sakikoTGW/DSH-MyGo.Ver/releases/tag/nightly)，在 PowerShell 中用 `$env:DSH_MYGO_RUNTIME = 'D:\MyGo\runtime'` 指向解压后的 `runtime` 目录，再运行 `.\DSH-MyGo.exe`。也可以用启动参数 `-runtime` 指定该目录。完整包自带 Node.js。自行指定 `-node` 或 `DSH_MYGO_NODE` 时，请遵循对应 DSH 版本的要求，`0.3.0-rc.4` 要求 `^24.22.3 || >=26.13.1`。
+
+**测试原生插件**　需要 `dist/cli.js` 的测试依赖[原生插件编译器](tools/native-plugin-compiler/README.md)。首次在 `tools/native-plugin-compiler` 目录依次运行 `pnpm install` 和 `node build.mjs`，再回到仓库根目录运行相关测试。
 
 | 想改哪里 | 从这里开始 |
 | --- | --- |

@@ -143,6 +143,10 @@ type composerTriggerOwner struct {
 // composerTriggerMenu is the inline menu kept on the composer input element.
 // It survives frames like the submit gesture's state does.
 type composerTriggerMenu struct {
+	scanned, scanOK  bool
+	scanCaret        int
+	scanVersion      uint64
+	scanHit          inputTriggerHit
 	nativeController *nativeInputTriggerController
 	owner            composerTriggerOwner
 	open             bool

@@ -1,14 +1,13 @@
 /**
  * Host-owned implementation of the official Session reading service.
  *
- * The installed runtime ships no `@deepseek-ai/dsh-client-ui-session-status`
- * package, so the adapter owns the same in-memory records the official Host
+ * The native profile owns the same in-memory records as the official Host
  * service keeps (packages/client/ui-session-status/src/index.ts): a turn that
  * ends while this Host serves the Session raises the reminder, explicit marks
  * replace it, and an automatic acknowledgement only advances the read turn.
  * Records are reset when the service reloads.
  */
-export function installNativeSessionStatus(root) {
+export function installNativeSessionStatus(root, { followers: transcriptFollowers, emitEvent } = {}) {
   if (!root || typeof root.on !== "function") throw new TypeError("sessionStatus requires a Host Context");
 
   const emptyRecord = { completedTurn: 0, failed: false, readTurn: 0, manualUnread: false };
@@ -48,11 +47,27 @@ export function installNativeSessionStatus(root) {
     publish(view(sessionId, next));
   };
   const onSessionEvent = (session, event) => {
-    if (event?.type !== "turn/end") return;
+    if (event?.type !== "turn/end" && event?.type !== "turn/start") return;
     const sessionId = session?.id;
     const turn = event.data?.turn;
     if (typeof sessionId !== "string" || !sessionId || !Number.isSafeInteger(turn) || turn < 1) return;
-    complete(sessionId, turn, event.data?.reason?.kind === "error");
+    // A catalog can say "running" long after a scheduled turn ends. Forward
+    // both edges without subscribing to its transcript or creating a read mark.
+    if (event.type === "turn/start") {
+      if (emitEvent && !transcriptFollowers?.has(sessionId) && allowed(sessionId)) {
+        emitEvent({ type: "native/session-start", sessionId, raw: { data: { turn } } });
+      }
+      return;
+    }
+    const kind = event.data?.reason?.kind;
+    complete(sessionId, turn, kind === "error");
+    // Sessions never opened here have no transcript follower. Forward
+    // just the live outcome, subject to the same access filter as snapshot.
+    if (emitEvent && !transcriptFollowers?.has(sessionId) && allowed(sessionId)) {
+      emitEvent({ type: "native/session-result", sessionId, raw: {
+        data: { turn, reason: { kind: typeof kind === "string" ? kind : "" } },
+      } });
+    }
   };
 
   const unlisten = root.on("session/event", onSessionEvent);

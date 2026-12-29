@@ -104,10 +104,9 @@ type settingsState struct {
 	updateChannel, updateStatus string
 	updateLatest, updateError   string
 	developerTools              bool
-	// trajectoryAlways keeps the 轨迹 tab available even when the official
-	// 显示代码工作视图 switch is off. Off unless the user opts in.
-	trajectoryAlways bool
-	trajectoryLoaded bool
+	sessionNotifications        *bool
+	trajectoryAlways            bool
+	trajectorySaveFailed        bool
 	// Last confirmed ui-settings.enabled, independent of interactive HTML previews.
 	codeView             *bool
 	revealCodeView       bool
@@ -565,7 +564,6 @@ func (a *desktop) settingsGeneral(c *ui.Context) {
 	a.settingsAppearanceRow(c, theme)
 	a.settingsOfficialTypography(c, theme)
 	a.settingsGeneralConversationOptions(c)
-	a.settingsTrajectoryRow(c)
 }
 
 // settingsGeneralEntry returns the Host-served namespace, or an empty entry when
@@ -1303,7 +1301,6 @@ func (a *desktop) preferencesPath() string {
 	return filepath.Join(a.stateDir, "client-preferences.json")
 }
 func (a *desktop) loadClientPreferences() {
-	a.loadTrajectoryPreference()
 	if a.settings.theme != "" {
 		return
 	}
@@ -1321,6 +1318,8 @@ func (a *desktop) loadClientPreferences() {
 		Locale                string         `json:"locale"`
 		UpdateChannel         string         `json:"updateChannel"`
 		DeveloperTools        bool           `json:"developerTools"`
+		SessionNotifications  *bool          `json:"sessionNotifications"`
+		TrajectoryAlways      bool           `json:"trajectoryAlways"`
 		CodeView              *bool          `json:"codeView,omitempty"`
 		RuntimeDir            string         `json:"runtimeDir"`
 		OpenInAppChoice       string         `json:"openInAppChoice"`
@@ -1340,35 +1339,13 @@ func (a *desktop) loadClientPreferences() {
 		a.settings.updateChannel = p.UpdateChannel
 	}
 	a.settings.developerTools = p.DeveloperTools
+	a.settings.sessionNotifications = p.SessionNotifications
+	a.settings.trajectoryAlways = p.TrajectoryAlways
 	a.settings.codeView = p.CodeView
 	a.settings.runtimeDirPreference = p.RuntimeDir
 	a.settings.openInAppChoice = p.OpenInAppChoice
 	a.settings.creationInfoDismissed = p.CreationInfoDismissed
 	a.loadFilesSearchPreferences(p.SidebarFilesSearch)
-}
-
-// loadTrajectoryPreference reads the desktop-only 始终显示轨迹 option once,
-// independently of the theme guard in loadClientPreferences. Absent means off,
-// which keeps the official code-view gate as the default.
-func (a *desktop) loadTrajectoryPreference() {
-	if a.settings.trajectoryLoaded {
-		return
-	}
-	a.settings.trajectoryLoaded = true
-	if a.stateDir == "" {
-		return
-	}
-	data, err := os.ReadFile(a.preferencesPath())
-	if err != nil {
-		return
-	}
-	var p struct {
-		TrajectoryAlways *bool `json:"trajectoryAlways"`
-	}
-	if json.Unmarshal(data, &p) != nil || p.TrajectoryAlways == nil {
-		return
-	}
-	a.settings.trajectoryAlways = *p.TrajectoryAlways
 }
 func (a *desktop) saveClientPreferences() error {
 	a.loadClientPreferences()
@@ -1390,13 +1367,14 @@ func (a *desktop) saveClientPreferencesWithUpdateChannelAndPruneFilesSearch(chan
 		Locale                string         `json:"locale"`
 		UpdateChannel         string         `json:"updateChannel,omitempty"`
 		DeveloperTools        bool           `json:"developerTools"`
+		SessionNotifications  *bool          `json:"sessionNotifications,omitempty"`
+		TrajectoryAlways      bool           `json:"trajectoryAlways"`
 		CodeView              *bool          `json:"codeView,omitempty"`
 		RuntimeDir            string         `json:"runtimeDir,omitempty"`
 		OpenInAppChoice       string         `json:"openInAppChoice,omitempty"`
 		SidebarFilesSearch    map[string]any `json:"sidebarFilesSearch,omitempty"`
 		CreationInfoDismissed bool           `json:"creationInfoDismissed"`
-		TrajectoryAlways      bool           `json:"trajectoryAlways"`
-	}{a.settings.theme, a.settings.locale, channel, a.settings.developerTools, a.settings.codeView, a.settings.runtimeDirPreference, a.settings.openInAppChoice, a.savedFilesSearchPreferences(), owner.settings.creationInfoDismissed, a.settings.trajectoryAlways}, "", "  ")
+	}{a.settings.theme, a.settings.locale, channel, a.settings.developerTools, owner.settings.sessionNotifications, owner.settings.trajectoryAlways, a.settings.codeView, a.settings.runtimeDirPreference, a.settings.openInAppChoice, a.savedFilesSearchPreferences(), owner.settings.creationInfoDismissed}, "", "  ")
 	if err == nil {
 		// Preserve deployment-owned and future fields (including mandatory policy)
 		// rather than replacing them with this version's subset of preferences.
@@ -1791,6 +1769,14 @@ func (a *desktop) permissionLabel(c *ui.Context) string {
 	}
 	return officialTextFrom(c, settingsPermissionLocale, "权限")
 }
+
+// PermissionSelect.module.css only hides a preset's name when it has
+// a recognizable icon. Keep measurement and rendering in lockstep.
+func (a *desktop) permissionTriggerParts(rowWidth float32) (string, bool) {
+	icon := permissionGlyphName(a.sessionMeta.PermissionPreset, permissionSurfaceTrigger)
+	return icon, icon == "" || rowWidth > composerPermissionLabelWidth
+}
+
 func (a *desktop) permissionMenu(c *ui.Context) {
 	s := &a.settings
 	a.loadPermissionCatalog()
@@ -1811,14 +1797,11 @@ func (a *desktop) permissionMenu(c *ui.Context) {
 	trigger.Children(func() {
 		// PermissionSelect.tsx:185-188: the trigger carries the Medium glyph at
 		// the 16px size from .triggerIcon svg (PermissionSelect.module.css:42-45).
-		if icon := permissionGlyphName(current, permissionSurfaceTrigger); icon != "" {
+		icon, showLabel := a.permissionTriggerParts(a.composerCardWidth(c) - 2*composerRowSidePad)
+		if icon != "" {
 			glyph(c, icon, 16).TextColor(labelSecondary)
 		}
-		// PermissionSelect.module.css:87-97: the container is the composer
-		// row, not the card; its content box is the card less the row's 8px
-		// side padding. At 460px and below the mode text collapses and only
-		// the icon stays.
-		if a.composerCardWidth(c)-2*composerRowSidePad > composerPermissionLabelWidth {
+		if showLabel {
 			appText(c, label).FontSize(13).FontWeight(500).FixedLineHeight(20).
 				MinWidth(0).Shrink(1).SingleLine().TextColor(labelSecondary)
 		}

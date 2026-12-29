@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -375,6 +376,7 @@ func (a *desktop) startRuntimeProvisioning() bool {
 		return false
 	}
 	a.runtimeProvisioning = true
+	a.startupHelp = nil
 	locale := a.nativeLocale()
 	a.notice = nativeDesktopText(locale, "runtimePreparing")
 	go func() {
@@ -385,6 +387,7 @@ func (a *desktop) startRuntimeProvisioning() bool {
 				a.runtimeProvisioning = false
 				if a.appContext().Err() == nil && !a.hostsAreClosing() {
 					a.notice = nativeDesktopText(locale, "runtimePrepareFailed") + err.Error()
+					a.startupHelp = &startupRecovery{kind: startupDownloadFailed, notice: a.notice}
 				}
 			})
 		}
@@ -472,45 +475,65 @@ func runtimeDependenciesSatisfied(dir string) bool {
 
 func checkRuntimeDependencies(dir string) bool {
 	modules := filepath.Join(dir, "node_modules")
-	entries, err := os.ReadDir(filepath.Join(modules, "@deepseek-ai"))
+	scope := filepath.Join(modules, "@deepseek-ai")
+	entries, err := os.ReadDir(scope)
 	if err != nil {
 		return false
 	}
-	// Many manifests share the same hoisted imports. Cache only for this
-	// scan. A missing hoisted copy still needs a per-owner nested lookup.
-	hoisted := make(map[string]bool)
 	// Only the runtime's own packages are checked: they are the ones this
 	// application boots, and their manifests name what they import.
+	owners := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
+		if entry.IsDir() {
+			owners = append(owners, filepath.Join(scope, entry.Name()))
 		}
-		owner := filepath.Join(modules, "@deepseek-ai", entry.Name())
-		data, err := os.ReadFile(filepath.Join(owner, "package.json"))
-		if err != nil {
-			continue
+	}
+	// Opening each newly installed manifest can take several milliseconds
+	// on Windows, before the shell has even created its first window. Only
+	// overlap the reads and decoding. Keep validation in directory order,
+	// with one hoisted lookup per dependency and a fallback for each owner.
+	const maxReads = 8
+	width := 1
+	if runtime.GOOS == "windows" && len(owners) >= maxReads && !strings.HasPrefix(filepath.ToSlash(dir), "//") {
+		width = maxReads
+	}
+	hoisted := make(map[string]bool)
+	var pending [maxReads]map[string]string
+	for batch := range slices.Chunk(owners, width) {
+		var reads sync.WaitGroup
+		for i := 1; i < len(batch); i++ {
+			reads.Go(func() { pending[i] = readRuntimeDependencies(batch[i]) })
 		}
-		var document struct {
-			Dependencies map[string]string `json:"dependencies"`
-		}
-		if json.Unmarshal(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf}), &document) != nil {
-			continue
-		}
-		for name := range document.Dependencies {
-			// npm hoists to the top level, and nests beside the package it
-			// belongs to when two versions conflict: both count as installed.
-			found, checked := hoisted[name]
-			if !checked {
-				found = resolvedPackage(modules, name)
-				hoisted[name] = found
+		pending[0] = readRuntimeDependencies(batch[0])
+		reads.Wait()
+		for i, owner := range batch {
+			for name := range pending[i] {
+				found, checked := hoisted[name]
+				if !checked {
+					found = resolvedPackage(modules, name)
+					hoisted[name] = found
+				}
+				if !found && !resolvedPackage(filepath.Join(owner, "node_modules"), name) {
+					return false
+				}
 			}
-			if found || resolvedPackage(filepath.Join(owner, "node_modules"), name) {
-				continue
-			}
-			return false
 		}
 	}
 	return true
+}
+
+func readRuntimeDependencies(owner string) map[string]string {
+	data, err := os.ReadFile(filepath.Join(owner, "package.json"))
+	if err != nil {
+		return nil
+	}
+	var document struct {
+		Dependencies map[string]string `json:"dependencies"`
+	}
+	if json.Unmarshal(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf}), &document) != nil {
+		return nil
+	}
+	return document.Dependencies
 }
 
 // resolvedPackage reports whether name is installed directly under modules.

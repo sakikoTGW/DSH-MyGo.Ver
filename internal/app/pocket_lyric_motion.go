@@ -33,7 +33,14 @@ func (r pocketRhythm) lyricBeat(ms, duration int) pocketBeat {
 }
 
 func (p *pocketPlayerState) liveBeat(now time.Time) pocketBeat {
-	if p.desktopLyrics != pocketLyricsStage || !p.playing || p.switching || p.scrub.active {
+	if p.desktopLyrics != pocketLyricsStage {
+		return pocketBeat{}
+	}
+	return p.playbackBeat(now)
+}
+
+func (p *pocketPlayerState) playbackBeat(now time.Time) pocketBeat {
+	if !p.playing || p.switching || p.scrub.active {
 		return pocketBeat{}
 	}
 	ms := p.position

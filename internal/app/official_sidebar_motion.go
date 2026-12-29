@@ -39,6 +39,17 @@ type sidebarItemMotion struct {
 	frame    uint64
 	born     time.Time
 	entering bool
+	stopAt   int64 // Live stop receipt in ms, independent of transcript time.
+}
+
+// Only an existing row can settle into the stopped state. Restoring an
+// unread row from history or expanding the sidebar must not replay it.
+func (s *sidebarListMotion) stopped(id string, now time.Time) {
+	key := "session:" + id
+	if item, visible := s.items[key]; visible {
+		item.stopAt = now.UnixMilli()
+		s.items[key] = item
+	}
 }
 
 func (a *desktop) syncSidebarMotion(c *ui.Context, frame ui.Element) {

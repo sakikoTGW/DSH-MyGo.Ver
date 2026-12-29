@@ -30,6 +30,8 @@ type pocketMusicBrowser struct {
 	page                pocketBrowserPage
 	art                 *pocketSleeves
 	fromDeck            bool
+	daily               *pocketDailyPage
+	programs            []pocketDiscoveryItem
 	parent              *pocketMusicBrowser
 	listID, query, name string
 	focus               bool
@@ -44,6 +46,10 @@ type pocketMusicBrowser struct {
 }
 
 func (b *pocketMusicBrowser) stop() {
+	if b.daily != nil {
+		b.daily.discovery.mix.stop()
+		b.daily.clearQR()
+	}
 	b.art.stop()
 	if b.stopDetails != nil {
 		b.stopDetails()
@@ -84,7 +90,13 @@ func (s *shelfController) browseMusic(b *pocketMusicBrowser) {
 }
 
 func (s *shelfController) musicBack(b *pocketMusicBrowser) {
-	if b.cancel != nil {
+	if b.daily != nil && b.daily.flow.list {
+		b.daily.flow.list = false
+		b.query = ""
+		s.refresh()
+		return
+	}
+	if b.cancel != nil && b.daily == nil {
 		b.stop()
 		s.pocket.notice = s.tr("已取消", "Canceled")
 		return
@@ -143,7 +155,11 @@ func (s *shelfController) musicHeading(c *ui.Context, b *pocketMusicBrowser, tit
 			pocketAvatar(c, s.sleeveImage(b, b.cloud.avatar, pocketTrack{}), b.name, 32)
 			ui.Box(c).Width(2)
 		}
-		ui.Text(c, title).FontSize(19).FontWeight(600).Grow(1).MinWidth(0).SingleLine().Tooltip(title)
+		if b.daily != nil && !b.daily.auth {
+			s.discoveryTitle(c, b)
+		} else {
+			ui.Text(c, title).FontSize(19).FontWeight(600).Grow(1).MinWidth(0).SingleLine().Tooltip(title)
+		}
 		if actions != nil {
 			actions()
 		}
@@ -209,6 +225,11 @@ func (s *shelfController) musicPlaylistsView(c *ui.Context, b *pocketMusicBrowse
 		title = s.tr("加入歌单", "Add to playlist")
 	}
 	s.musicHeading(c, b, title, func() {
+		if !choosing {
+			if pocketButton(c, s.tr("每日推荐", "Daily picks"), false).Height(30).Disabled(p.importing).Clicked() {
+				s.openDaily(b, p.daily.source)
+			}
+		}
 		if !choosing && len(p.tracks) > 0 && shelfIcon(c, "save-outline-regular", s.tr("保存当前队列", "Save queue"), false).Clicked() {
 			s.browseMusic(&pocketMusicBrowser{page: musicNewList, tracks: p.tracks, parent: b, focus: true})
 		}
@@ -432,7 +453,7 @@ func (s *shelfController) musicDetailView(c *ui.Context, b *pocketMusicBrowser) 
 	list, saved := p.library.playlist(b.listID)
 	choosing := b.page == musicAddTracks
 	title := s.tr("全部歌曲", "All tracks")
-	if b.cloud.profile != "" {
+	if b.cloud.profile != "" || b.daily != nil || b.parent != nil && b.parent.daily != nil {
 		title = b.name
 	}
 	if saved {
@@ -442,6 +463,13 @@ func (s *shelfController) musicDetailView(c *ui.Context, b *pocketMusicBrowser) 
 		title = s.tr("添加歌曲", "Add songs")
 	}
 	s.musicHeading(c, b, title, func() {
+		if len(b.programs) > 0 {
+			return
+		}
+		if b.daily != nil {
+			s.dailyControls(c, b)
+			return
+		}
 		if !choosing {
 			s.inspectControl(c, b, b.tracks)
 		}
@@ -455,6 +483,13 @@ func (s *shelfController) musicDetailView(c *ui.Context, b *pocketMusicBrowser) 
 			s.browseMusic(&pocketMusicBrowser{parent: b, page: musicDelete, listID: list.ID, name: list.Name})
 		}
 	})
+	if len(b.programs) > 0 {
+		s.discoveryList(c, b, b.programs)
+		return
+	}
+	if b.daily != nil && s.dailyBody(c, b) {
+		return
+	}
 	q := b.search(c, s.tr("搜索歌名或歌手", "Find a song or artist"))
 	tracks := b.tracks
 	if q != "" {
@@ -514,7 +549,10 @@ func (s *shelfController) musicDetailView(c *ui.Context, b *pocketMusicBrowser) 
 					if choosing {
 						musicCheck(c, b.selected[t.ID])
 					}
-					pic := s.sleeveImage(b, "", t)
+					var pic *ui.Bitmap
+					if b.daily == nil {
+						pic = s.sleeveImage(b, "", t)
+					}
 					if pic != nil {
 						ui.Image(c, pic).Size(34, 34).Fit(ui.Cover).Radius(6)
 					} else {
@@ -534,7 +572,7 @@ func (s *shelfController) musicDetailView(c *ui.Context, b *pocketMusicBrowser) 
 						subtitle = s.tr("暂无音源 · ", "Unavailable · ") + subtitle
 					}
 					musicCaption(c, t.Title, subtitle)
-					if !saved && b.cloud.profile == "" && t.URL != "" {
+					if b.daily == nil && !saved && b.cloud.profile == "" && t.URL != "" {
 						pocketSourceMark(c, t.Source, 14)
 					}
 				})
@@ -604,8 +642,14 @@ func (s *shelfController) musicDetailView(c *ui.Context, b *pocketMusicBrowser) 
 }
 
 func (s *shelfController) playPlaylist(b *pocketMusicBrowser, t pocketTrack) {
+	if b.daily != nil {
+		b.daily.flow.list = false
+		b.query = ""
+		s.playDaily(b, t)
+		return
+	}
 	s.browseMusic(nil)
-	s.pocket.setQueue(b.tracks, b.listID != "" || b.cloud.profile != "")
+	s.pocket.setQueue(b.tracks, b.listID != "" || b.cloud.profile != "" || b.parent != nil && b.parent.daily != nil)
 	s.playTrack(t)
 	if b.cloud.profile != "" {
 		s.completeCloudTracks(nil, b.cloud.access, b.tracks)

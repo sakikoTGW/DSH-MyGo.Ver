@@ -497,6 +497,9 @@ func TestInputComposerCardMatchesOfficialInputBar(t *testing.T) {
 	if draft.H != composerDraftMinHeight {
 		t.Fatalf("draft height = %v; want the official %vpx floor", draft.H, composerDraftMinHeight)
 	}
+	if want := cardWidth - composerDraftLeftPad - composerDraftRightPad; draft.W != want {
+		t.Fatalf("editor width = %v, want %v after both input insets", draft.W, want)
+	}
 	// Find reports the draft's box: EditorBase lays text at its own origin, so
 	// the official .input insets (4px 8px 0 14px) are the draft's margin and its
 	// box starts that far inside the card.
@@ -634,7 +637,7 @@ func TestInputComposerPlaceholderStaysOneLine(t *testing.T) {
 		ui.Column(c).Fill().Children(func() { a.composerCard(c) })
 	}, int(cardWidth), 240)
 	view.Frame()
-	placeholder, ok := view.Find("发消息或创建任务, / 调用指令, @ 文件或对话")
+	placeholder, ok := view.Find("发消息或创建任务")
 	if !ok {
 		t.Fatalf("the composer placeholder is missing: %v", view.Texts())
 	}
@@ -1739,35 +1742,27 @@ func TestComposerAttachmentRailPagingGlides(t *testing.T) {
 	}
 }
 
-// A file drag raises the official window-level drop invitation
-// (ui-attachment/DropOverlay.tsx: a body-portal mask over every pane), not a
-// hint inside the composer card, and drops it again when the drag ends.
+// A drag over the transcript must reach the window-level intake. The cue
+// stays directly above the composer and goes away without consuming a drop.
 func TestComposerDropOverlayIsWindowLevel(t *testing.T) {
 	a := &desktop{sessionID: "s1"}
-	a.composerDrag = attachmentdrop.NewTracker()
-	a.composerDrag.Observe(true)
-	view := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Children(func() {
-			a.composerDropOverlay(c)
-		})
-	}, 900, 700)
+	view := newComposerTester(a, 900, 700)
+	view.Frame()
+	view.DragFilesOver(14, 14)
 	view.Frame()
 	title, desc := attachmentdrop.Chinese().DropOverlay(true, attachmentdrop.DefaultLimits())
-	if title == "" || desc == "" {
-		t.Fatal("the official drop copy lost its title or limits line")
-	}
-	if !view.HasText(title) || !view.HasText(desc) {
+	if title == "" || desc == "" || !view.HasText(title) || !view.HasText(desc) {
 		t.Fatalf("the drop invitation did not draw %q and %q: %v", title, desc, view.Texts())
 	}
-	// The mask covers the window, so its content stack sits in the middle of it
-	// rather than at the composer card's place at the bottom.
-	if rect, ok := view.Find(title); !ok || rect.Y < 200 || rect.Y > 500 || rect.X+rect.W/2 < 440 || rect.X+rect.W/2 > 460 {
-		t.Fatalf("the drop title sits at %+v; want it centered over the window", rect)
+	editor, ok := view.Find("消息")
+	rect, drawn := view.Find(title)
+	if !ok || !drawn || rect.Y+rect.H >= editor.Y || editor.Y-rect.Y > 120 || rect.X < 0 || rect.X+rect.W > 900 {
+		t.Fatalf("drop cue %+v should be just above editor %+v", rect, editor)
 	}
-	a.composerDrag.Reset()
+	view.DragFilesLeave()
 	view.Frame()
-	if view.HasText(title) {
-		t.Fatalf("the invitation stayed up after the drag ended")
+	if view.HasText(title) || a.composerDrag.Active() {
+		t.Fatal("the invitation stayed up after the drag ended")
 	}
 }
 
@@ -1847,6 +1842,8 @@ func TestInputComposerModelCollapsesToGlyphWhenNarrow(t *testing.T) {
 	a := &desktop{}
 	a.project.Path = `C:\project`
 	a.sessionID = "glyph-row"
+	// The ordinary model fits at this width until the Stop and Queue
+	// buttons both need space. Verify both states on the very same row.
 	a.nativeWorkspace.sessions = map[string]*nativeWorkspaceSession{
 		a.sessionID: {id: a.sessionID, open: true},
 	}
@@ -1872,6 +1869,12 @@ func TestInputComposerModelCollapsesToGlyphWhenNarrow(t *testing.T) {
 	}, 1400, 800)
 	view.Frame()
 
+	if expanded, ok := view.Find("选择模型，当前 DeepSeek-V4.1-Flash，推理等级 High"); !ok || expanded.W < 100 {
+		t.Fatalf("model must stay expanded before the busy actions appear: %+v", expanded)
+	}
+	a.running = map[string]bool{a.sessionID: true}
+	a.draft = "请补充导出尺寸"
+	view.Frame()
 	model, ok := view.Find("选择模型，当前 DeepSeek-V4.1-Flash，推理等级 High")
 	if !ok {
 		t.Fatalf("the model trigger is missing: %v", view.Texts())

@@ -32,7 +32,7 @@ func (s *shelfController) reviewSelection(c *ui.Context) {
 		}
 		appText(c, fmt.Sprintf(s.tr("已选材料 · %d", "Selection · %d"), len(selected))).Grow(1).MinWidth(0).FontSize(14).FontWeight(600)
 		if shelfIcon(c, "sparkle-regular", s.tr("连同材料存为提示词", "Save prompt with sources"), false).Clicked() {
-			s.editItem(shelf.Item{Kind: shelf.Prompt, Text: s.question, Name: shelf.Preview(s.question, 20)}.WithSources(selected))
+			s.editItem(shelf.Item{Kind: shelf.Prompt, Text: s.question, Name: shelf.Preview(s.question, 20)}.WithSources(selected.ExpandNotes()))
 		}
 		if len(selected) > 1 && !slices.ContainsFunc(selected, shelf.Item.IsReference) {
 			if shelfIcon(c, "list-pen-outline-regular", s.tr("合并为带来源的便签", "Merge into a note with sources"), false).Clicked() {
@@ -41,6 +41,7 @@ func (s *shelfController) reviewSelection(c *ui.Context) {
 		}
 		button := pocketButton(c, s.tr("复制全部", "Copy all"), false).Tooltip(s.tr("也可以从这里拖走全部材料", "Drag here to take the whole selection"))
 		s.app.shelfSource(button, selected)
+		shelfObserveActionDrag(c, button)
 		if button.Clicked() {
 			s.copy(selected)
 		}
@@ -60,25 +61,40 @@ func (s *shelfController) reviewSelection(c *ui.Context) {
 		v := selected[i]
 		row := ui.Row(c).FillWidth().Height(64).Radius(8).AlignItems(ui.Center).Gap(4).Padding(0, 6)
 		payload, over := ui.DragOver[shelfOrderDrag](row)
-		if over && string(payload) != v.ID {
-			row.Background(shelfTint(c)).Border(1, shelfAccent(c))
-		}
 		if drop, ok := ui.Drop[shelfOrderDrag](row); ok {
 			s.moveSelection(string(drop), v.ID)
 		}
+		title, _, info := s.materialRowText(row, v)
 		row.Children(func() {
+			// moveSelection inserts after the destination when moving down
+			// and before it when moving up. Mark that edge without reflow.
+			if over && string(payload) != v.ID {
+				if from := slices.Index(s.selection, string(payload)); from >= 0 {
+					line := ui.Box(c.Key("insertion")).Absolute().Left(8).Right(8).Height(2).Radius(1).Background(shelfAccent(c)).PassThrough()
+					if from < i {
+						line.Bottom(0)
+					} else {
+						line.Top(0)
+					}
+				}
+			}
 			shelfIcon(c, "drag-handle-outline-regular", s.tr("拖动排序", "Drag to reorder"), false).Drag(shelfOrderDrag(v.ID))
-			appText(c, fmt.Sprint(i+1)).Width(19).FontSize(13).FontWeight(600).TextColor(shelfAccent(c))
-			b := ui.ButtonBase(c).Grow(1).MinWidth(0).Height(54).Radius(6).Cursor(ui.CursorPointer).Label(s.tr("预览 ", "Preview ") + v.Title())
+			appText(c, fmt.Sprint(i+1)).Width(19).FontSize(13).FontWeight(600)
+			b := ui.ButtonBase(c).Grow(1).MinWidth(0).Height(54).Radius(6).Cursor(ui.CursorPointer).Label(s.tr("预览 ", "Preview ") + title).Description(info)
 			s.app.shelfSource(b, shelf.Collection{v})
+			shelfObserveActionDrag(c, b)
 			if b.Hovered() {
 				b.Background(c.Theme().SurfaceHover)
 			}
 			b.Children(func() {
 				ui.Column(c).FillWidth().Gap(3).Children(func() {
-					appText(c, v.Title()).SingleLine().FillWidth().FontSize(13).FontWeight(500)
-					_, info := s.detail(v)
-					appText(c, info).FontSize(12).FillWidth().SingleLine().TextColor(c.Theme().TextMuted)
+					name := appText(c, title).SingleLine().FillWidth().FontSize(14).FontWeight(500).Tooltip(title)
+					if v.IsReference() {
+						name.TruncateMiddle()
+					}
+					if info != "" {
+						appText(c, info).FontSize(13).FillWidth().SingleLine().TextColor(c.Theme().TextMuted).Tooltip(info)
+					}
 				})
 			})
 			if b.Clicked() {
@@ -125,5 +141,11 @@ func (s *shelfController) mergeNote(items shelf.Collection) {
 		}
 		text.WriteString(part.Text)
 	}
-	s.editItem(shelf.Item{Kind: shelf.Text, Text: text.String()})
+	var files shelf.Collection
+	for _, item := range items.ExpandNotes() {
+		if item.IsFile() {
+			files = append(files, item)
+		}
+	}
+	s.editItem(shelf.Item{Kind: shelf.Text, Text: text.String()}.WithSources(files))
 }

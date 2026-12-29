@@ -35,18 +35,19 @@ func (a *desktop) decorateComposerTypedReferences(doc *richtext.Document) {
 	if doc == nil {
 		return
 	}
-	draft := doc.Text().String()
 	var owners map[byte]map[string]*nativeInputTriggerSource
 	var catalog string
 	var revision uint64
-	if service := a.nativePlugins.InputTriggers; service != nil {
+	service := a.nativePlugins.InputTriggers
+	if service != nil {
 		revision = service.catalogRevision()
-		if a.typedRefDoc == doc && a.typedRefDraft == draft && a.typedRefRevision == revision {
-			return
-		}
-		owners, catalog = service.typedReferenceOwners(a.sessionID)
-	} else if a.typedRefDoc == doc && a.typedRefDraft == draft && a.typedRefRevision == 0 {
+	}
+	if a.typedRefDoc == doc && a.typedRefVersion == doc.Version() && a.typedRefRevision == revision && a.typedRefSession == a.sessionID {
 		return
+	}
+	draft := doc.Text().String()
+	if service != nil {
+		owners, catalog = service.typedReferenceOwners(a.sessionID)
 	}
 	key := catalog
 	spans := scanComposerTypedReferences(draft, owners)
@@ -71,6 +72,7 @@ func (a *desktop) decorateComposerTypedReferences(doc *richtext.Document) {
 		})
 	}
 	a.typedRefDoc, a.typedRefDraft, a.typedRefRevision = doc, draft, revision
+	a.typedRefVersion, a.typedRefSession = doc.Version(), a.sessionID
 	a.typedRefKey, a.typedRefs = key, spans
 }
 

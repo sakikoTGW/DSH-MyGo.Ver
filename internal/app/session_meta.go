@@ -98,6 +98,11 @@ type sessionMeta struct {
 	// (ui-chat/src/client/chat/TurnProcessNodeView.tsx:22-25).
 	turnStarts map[int]int64
 	turnEnds   map[int]int64
+	// Live status may arrive before the transcript for an unopened session.
+	// These watermarks alone never authorize an acknowledgement.
+	lastStartTurn int
+	lastEndTurn   int
+	lastEndReason string
 	// Fork cuts are event positions. turnEnds holds wall-clock times only.
 	turnForks map[int]turnForkEvents
 	// turnStopped and turnFailed keep the turn/end reason: stopped is
@@ -279,6 +284,7 @@ type sessionSubagentActiveTurn struct {
 }
 
 type sessionTeam struct {
+	Enabled bool                `json:"enabled"`
 	Members []sessionTeamMember `json:"members"`
 	Tasks   []sessionTeamTask   `json:"tasks"`
 	Failure string              `json:"failure"`
@@ -287,7 +293,7 @@ type sessionTeam struct {
 type sessionTeamTask struct {
 	ID, Subject, Description, Status           string
 	Revision                                   int64
-	OwnerName                                  string
+	OwnerName, OwnerID                         string
 	Ready                                      bool
 	BlockedBy, WriteScopes, WriteScopeWarnings []string
 }
@@ -365,6 +371,7 @@ func (m *sessionMeta) recordStreamEvent(eventType string, seq *int64, timestamp 
 		if json.Unmarshal(data, &event) != nil || event.Turn <= 0 {
 			return
 		}
+		m.lastStartTurn = max(m.lastStartTurn, event.Turn)
 		if seq != nil && *seq >= 0 {
 			if m.turnStartSeqs == nil {
 				m.turnStartSeqs = make(map[int]int64)
@@ -390,6 +397,9 @@ func (m *sessionMeta) recordStreamEvent(eventType string, seq *int64, timestamp 
 			return
 		}
 		m.recordForkEvent(event.Turn, seq, true)
+		if event.Turn >= m.lastEndTurn {
+			m.lastEndTurn, m.lastEndReason = event.Turn, event.Reason.Kind
+		}
 		if seq != nil && *seq >= 0 {
 			if m.turnEndSeqs == nil {
 				m.turnEndSeqs = make(map[int]int64)

@@ -158,23 +158,24 @@ func (a *desktop) leaveWelcomeKey(enter bool) {
 // and 240x44 actions. Scroll the form at short heights; keep actions accessible.
 func (a *desktop) welcomeKeyPage(c *ui.Context) {
 	s := a.welcomeKeyForm()
+	colors := welcomeColorsFor(c.Theme().Dark)
 	width := min(float32(440), max(float32(0), c.Root().Bounds().W-48))
 	height := max(float32(320), c.Root().Bounds().H-40-232)
 	ui.Scroll(c.Key("welcome-key-scroll")).Grow(1).MinHeight(0).FillWidth().Children(func() {
 		ui.Column(c).FillWidth().MinHeight(height).Padding(24).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-			ui.Image(c, officialIcon("wordmark")).Width(min(float32(472), width)).Height(40).Fit(ui.Contain).TextColor(ui.Hex("#f9fafb"))
+			brandWordmarkNameDraw(c, 40).TextColor(colors.primary)
 			ui.Box(c).Height(24)
 			ui.Column(c).Width(width).AlignItems(ui.Center).Children(func() {
-				appText(c, onboardingText(c, "welcomeKeyTitle")).FontSize(20).FixedLineHeight(32).TextColor(ui.Hex("#f9fafb")).TextAlign(ui.Center).FillWidth()
+				appText(c, onboardingText(c, "welcomeKeyTitle")).FontSize(20).FixedLineHeight(32).TextColor(colors.primary).TextAlign(ui.Center).FillWidth()
 				ui.Box(c).Height(8)
-				appText(c, onboardingText(c, "welcomeKeyDescription")).FontSize(16).FixedLineHeight(24).TextColor(ui.Hex("#cfd3d6")).TextAlign(ui.Center).FillWidth()
+				appText(c, onboardingText(c, "welcomeKeyDescription")).FontSize(16).FixedLineHeight(24).TextColor(colors.secondary).TextAlign(ui.Center).FillWidth()
 				ui.Box(c).Height(40)
 				before := s.draft
 				input := ui.TextInput(c.Key("welcome-key-input"), &s.draft).Password().AutoFocus().Label(onboardingText(c, "welcomeKeyPlaceholder")).
 					Placeholder(onboardingText(c, "welcomeKeyPlaceholder")).FillWidth().Height(48).FontSize(14).Padding(7, 14).Radius(12).
-					Background(ui.Transparent).TextColor(ui.Hex("#f9fafb")).Border(1, ui.Hex("#82858c")).Disabled(s.busy)
+					Background(ui.Transparent).TextColor(colors.primary).Border(1, colors.tertiary).Disabled(s.busy)
 				if input.Focused() {
-					input.Border(1, ui.Hex("#f9fafb"))
+					input.Border(1, colors.primary)
 				}
 				if before != s.draft {
 					s.errorKey = ""
@@ -184,7 +185,7 @@ func (a *desktop) welcomeKeyPage(c *ui.Context) {
 				}
 				ui.Column(c).FillWidth().MinHeight(52).Padding(8, 0, 0).Children(func() {
 					if s.errorKey != "" {
-						appText(c, onboardingText(c, s.errorKey)).FontSize(14).FixedLineHeight(22).TextColor(ui.Hex("#f9fafb")).FillWidth().Role(ui.RoleAlert).Label(onboardingText(c, s.errorKey))
+						appText(c, onboardingText(c, s.errorKey)).FontSize(14).FixedLineHeight(22).TextColor(colors.primary).FillWidth().Role(ui.RoleAlert).Label(onboardingText(c, s.errorKey))
 					}
 				})
 			})

@@ -138,6 +138,10 @@ const (
 // (d.bd), then the effect and the operations up to the next. The area
 // holds the backdrops of the effects in it (Renderer.diff).
 func (d *drawer) draw(dst *Image, s *scene.Scene, area image.Rectangle, bounds []image.Rectangle) {
+	d.drawPanel(dst, s, area, bounds, nil)
+}
+
+func (d *drawer) drawPanel(dst *Image, s *scene.Scene, area image.Rectangle, bounds []image.Rectangle, panel *panelBase) {
 	// Ops that only translate draw as those without transforms do, as on
 	// the GPU (gpu.Builder).
 	s = d.fold.Fold(s)
@@ -151,6 +155,12 @@ func (d *drawer) draw(dst *Image, s *scene.Scene, area image.Rectangle, bounds [
 	restorePixels(s, area, bounds)
 	d.blurred = d.blurImages(s, area, bounds)
 	defer func() { d.blurred = nil }()
+	if panel != nil && panel.ready && area.In(panel.box) {
+		panel.restore(dst, area)
+		// drawOps replays all clips before cut, even those already open.
+		d.drawOps(dst, s, area, bounds, panel.cut, len(s.Ops), nil, nil)
+		return
+	}
 	// px draws operation from, an effect over the backdrop b.
 	from, px, b := 0, scene.EffectPixels(nil), (*scene.BackdropImage)(nil)
 	for i := range s.Ops {
@@ -177,6 +187,11 @@ func (d *drawer) draw(dst *Image, s *scene.Scene, area image.Rectangle, bounds [
 		}
 		next.Begin(fx, rect, scene.FitRadii(op.Rect, op.Radii))
 		from, px = i, next
+	}
+	if panel != nil && panel.cut > 0 && b != nil && panel.box.In(area) {
+		d.drawOps(dst, s, area, bounds, from, panel.cut, px, b)
+		panel.save(dst)
+		from, px, b = panel.cut, nil, nil
 	}
 	d.drawOps(dst, s, area, bounds, from, len(s.Ops), px, b)
 }

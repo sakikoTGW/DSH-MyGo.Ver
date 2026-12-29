@@ -11,7 +11,7 @@ import (
 
 func pocketLocalFile(path string) (*os.File, error) { return os.Open(path) }
 
-type pocketAudio struct{}
+type pocketAudio struct{ pocketAudioEvents }
 type pocketPrepared struct{}
 
 func preparePocketAudio(string) *pocketPrepared                { return nil }

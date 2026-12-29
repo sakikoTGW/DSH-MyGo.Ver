@@ -162,6 +162,8 @@ func TestSettingsPermissionMenuRows(t *testing.T) {
 // into the provider-grouped model list with its search row.
 func TestSettingsModelSelectCard(t *testing.T) {
 	a := settingsSelectsFixture(t)
+	a.sessionID = "model-picker-root"
+	a.sessionMeta.Team = &sessionTeam{}
 	a.settings.models, a.settings.modelsLoaded = settingsModelCatalog(t, 6), true
 	a.sessionMeta.ModelSelection = &sessionModelSelection{Next: &sessionSelectedModel{
 		Provider: "deepseek-official", Model: "deepseek-a", ReasoningEffort: "high",

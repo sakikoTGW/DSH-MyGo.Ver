@@ -46,9 +46,6 @@ import (
 // without a durable UUID keeps the same gate: no pair, rather than a target the
 // Host would reject as `target-not-found` (MessageFeedbackActions.tsx:26-27).
 const (
-	// feedbackActionSize / feedbackActionGlyph are MessageFeedbackActions.module.css:5-23.
-	feedbackActionSize  = float32(28)
-	feedbackActionGlyph = float32(16)
 	// feedbackRowGap is MessageIconActions.module.css:5-10.
 	feedbackRowGap = float32(8)
 
@@ -69,7 +66,6 @@ const (
 	// feedbackDetail* are FeedbackDialog.module.css:60-90.
 	feedbackDetailMinHeight = float32(116)
 	feedbackDetailMaxHeight = float32(280)
-	feedbackDetailMarginTop = float32(18)
 	feedbackDetailPadX      = float32(14)
 	feedbackDetailPadY      = float32(12)
 	feedbackDetailRadius    = float32(16) // --dsw-radius-lg
@@ -309,7 +305,7 @@ func (a *desktop) feedbackRating(message transcriptMessage) (rating, version str
 // row between copy and the extra actions (MessageFeedbackActions.tsx:1-8,
 // MessageIconActions.tsx:65). The pair stays absent while the Host does not
 // serve message feedback, and a failed load renders the official failure line.
-func (a *desktop) messageFeedbackActions(c *ui.Context, message transcriptMessage) {
+func (a *desktop) messageFeedbackActions(c *ui.Context, message transcriptMessage, metrics messageActionMetrics) {
 	if message.Role != "assistant" || message.Kind != "text" || message.Live {
 		return
 	}
@@ -333,10 +329,10 @@ func (a *desktop) messageFeedbackActions(c *ui.Context, message transcriptMessag
 	if rating == "negative" {
 		dislikeLabel = officialText(c, "取消标记")
 	}
-	a.feedbackActionButton(c, "like", rating == "positive", likeLabel, func() {
+	a.feedbackActionButton(c, metrics, "like", rating == "positive", likeLabel, func() {
 		a.chooseMessageFeedback(message, "positive")
 	})
-	a.feedbackActionButton(c, "dislike", rating == "negative", dislikeLabel, func() {
+	a.feedbackActionButton(c, metrics, "dislike", rating == "negative", dislikeLabel, func() {
 		a.chooseMessageFeedback(message, "negative")
 	})
 	if a.sessionMeta.FeedbackError != "" {
@@ -345,11 +341,11 @@ func (a *desktop) messageFeedbackActions(c *ui.Context, message transcriptMessag
 	}
 }
 
-// feedbackActionButton is one 28x28 rating control: tertiary ink at rest,
+// feedbackActionButton is one rating control: tertiary ink at rest,
 // secondary ink and the interactive hover fill while hovered, the filled glyph
 // for a recorded rating (MessageFeedbackActions.module.css:1-48).
-func (a *desktop) feedbackActionButton(c *ui.Context, kind string, active bool, label string, click func()) {
-	button := ui.ButtonBase(c).Size(feedbackActionSize, feedbackActionSize).Center().Shrink(0).Radius(8).
+func (a *desktop) feedbackActionButton(c *ui.Context, metrics messageActionMetrics, kind string, active bool, label string, click func()) {
+	button := ui.ButtonBase(c).Size(metrics.button, metrics.button).Center().Shrink(0).Radius(8).
 		Padding(6).Label(label).Tooltip(label).Cursor(ui.CursorPointer).TextColor(c.Theme().TextMuted)
 	if button.Hovered() {
 		button.Background(c.Theme().SurfaceHover).TextColor(labelSecondary)
@@ -359,7 +355,7 @@ func (a *desktop) feedbackActionButton(c *ui.Context, kind string, active bool, 
 		if active {
 			icon = kind + "-fill-regular"
 		}
-		glyph(c, icon, feedbackActionGlyph)
+		glyph(c, icon, metrics.glyph)
 	})
 	if button.Clicked() && click != nil {
 		click()
@@ -397,7 +393,8 @@ func (a *desktop) openFeedbackDialog(target, rating string) {
 	meta := a.sessionState()
 	state := meta.feedbackDialog()
 	toast, toastUntil := state.Toast, state.ToastUntil
-	*state = feedbackDialogState{Open: true, Target: target, Rating: rating, Toast: toast, ToastUntil: toastUntil}
+	// An earlier submission may still complete after this dialog replaces it.
+	meta.FeedbackDialog = &feedbackDialogState{Open: true, Target: target, Rating: rating, Toast: toast, ToastUntil: toastUntil}
 	a.syncSessionState(meta)
 }
 
@@ -410,7 +407,7 @@ func (a *desktop) dismissFeedbackDialog() {
 	meta := a.sessionState()
 	state := meta.feedbackDialog()
 	toast, toastUntil := state.Toast, state.ToastUntil
-	*state = feedbackDialogState{Toast: toast, ToastUntil: toastUntil}
+	meta.FeedbackDialog = &feedbackDialogState{Toast: toast, ToastUntil: toastUntil}
 	a.syncSessionState(meta)
 }
 
@@ -438,6 +435,7 @@ func (a *desktop) submitFeedbackDraft() {
 	target, rating := state.Target, state.Rating
 	text := strings.TrimSpace(state.Text)
 	category := state.Category
+	previous, hasPrevious := meta.feedbackFor(target)
 	go func() {
 		ctx, cancel := context.WithTimeout(a.appContext(), 20*time.Second)
 		defer cancel()
@@ -470,12 +468,8 @@ func (a *desktop) submitFeedbackDraft() {
 			if category != "" {
 				request["category"] = category
 			}
-			item, ok := feedbackItem{}, false
-			if m := a.sessionMetas[sessionID]; m != nil {
-				item, ok = m.feedbackFor(target)
-			}
-			if ok {
-				request["ifVersion"] = item.Version
+			if hasPrevious {
+				request["ifVersion"] = previous.Version
 			} else {
 				request["ifVersion"] = nil
 			}
@@ -507,10 +501,9 @@ func (a *desktop) submitFeedbackDraft() {
 		}
 		a.window.Update(func() {
 			m := a.sessionMetas[sessionID]
-			if m == nil || m.FeedbackDialog == nil {
+			if m == nil || m.FeedbackDialog != state {
 				return
 			}
-			state := m.FeedbackDialog
 			state.Submitting = false
 			if err != nil {
 				state.Failure = officialFeedbackCodeText(feedbackCodeOf(err))
@@ -637,7 +630,9 @@ func (a *desktop) feedbackOverlay(c *ui.Context) {
 		return
 	}
 	dark := c.Theme().Dark
-	viewportWidth, _ := c.Size()
+	viewportWidth, viewportHeight := c.Size()
+	// Reserve room for the category rows, log disclosure and failure text.
+	detailHeight := clampFloat(feedbackDetailMinHeight, viewportHeight-420, feedbackDetailMaxHeight)
 	open := true
 	pageDialogBase(c.Key("official-feedback-dialog"), &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, .4))
@@ -681,14 +676,17 @@ func (a *desktop) feedbackOverlay(c *ui.Context) {
 					}
 				}
 			})
-			area := ui.TextAreaBase(c, &state.Text).Lines(3, 40).FillWidth().
-				MinHeight(feedbackDetailMinHeight).MaxHeight(feedbackDetailMaxHeight).
-				Margin(feedbackDetailMarginTop, 0, 0, 0).
-				Padding(feedbackDetailPadY, feedbackDetailPadX).Radius(feedbackDetailRadius).
-				Border(0.5, feedbackBorderL4(dark)).Background(officialCardLayer1(dark)).
-				FontSize(feedbackDetailFont).FixedLineHeight(feedbackDetailLine).
-				Label(officialText(c, "反馈详情")).Placeholder(officialText(c, "填写详情以帮助我们改进体验，提交内容会包括当前对话的日志"))
-			area.TextColor(c.Theme().Text)
+			maxLines := int((detailHeight - 2*feedbackDetailPadY) / feedbackDetailLine)
+			ui.Column(c).FillWidth().Padding(feedbackDetailPadY, feedbackDetailPadX).Radius(feedbackDetailRadius).
+				Border(0.5, feedbackBorderL4(dark)).Background(officialCardLayer1(dark)).Children(func() {
+				area := ui.TextAreaBase(c, &state.Text).Lines(4, maxLines).FillWidth().Padding(0).
+					MinHeight(feedbackDetailMinHeight - 2*feedbackDetailPadY).MaxHeight(float32(maxLines) * feedbackDetailLine).
+					FontSize(feedbackDetailFont).FixedLineHeight(feedbackDetailLine).
+					Label(officialText(c, "反馈详情")).Placeholder(officialStreamText(c, "请描述你遇到的问题或建议", "Describe the issue or share a suggestion"))
+				area.TextColor(c.Theme().Text).Disabled(state.Submitting)
+			})
+			appText(c, officialStreamText(c, "提交时会附带当前对话的日志。", "Your feedback will include logs from this conversation.")).
+				FontSize(13).FixedLineHeight(20).TextColor(c.Theme().TextMuted).FillWidth().Wrap()
 			submit := ui.ButtonBase(c).FillWidth().Height(feedbackSubmitHeight).Center().
 				Radius(feedbackDetailRadius).Background(feedbackPrimaryFill(dark)).
 				Label(officialText(c, "提交")).Cursor(ui.CursorPointer)

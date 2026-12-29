@@ -279,6 +279,8 @@ func (a *desktop) settingsGeneralConversationOptions(c *ui.Context) {
 			{"compact", "简洁"}, {"detailed", "详细"},
 		})
 	}
+	a.settingsTrajectoryRow(c)
+	a.settingsSessionNotifications(c)
 	// Order 40: 个性化推荐 keeps its place on the desktop page even when the Host
 	// does not serve action-cards; order 90: Session Log row.
 	a.settingsBoolRowAlways(c, "general-action-cards", "action-cards", "enabled", "个性化推荐",

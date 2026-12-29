@@ -71,12 +71,8 @@ func (a *desktop) timelineView(c *ui.Context) {
 		a.reviewTabView(c)
 		return
 	}
-	if a.activeTab == "trajectory" && !a.trajectoryVisible() {
-		// A persisted or already-open trajectory view must fall back when the
-		// code view is disabled outside the settings toggle frame.
-		a.activeTab, a.trajectoryFocus = "", ""
-	}
-	if a.activeTab == "trajectory" && a.trajectoryVisible() {
+	a.closeHiddenTrajectory()
+	if a.activeTab == "trajectory" {
 		a.trajectoryView(c)
 		return
 	}
@@ -87,9 +83,11 @@ func (a *desktop) timelineView(c *ui.Context) {
 	}
 	rows := a.chatRows()
 	steers := a.pendingSteering()
+	queued := a.queueDockRows()
+	count := len(rows) + len(steers) + len(queued)
 	marks := a.transcript.chat.marks
 	a.updateChatTailNotice()
-	if len(rows)+len(steers) == 0 {
+	if count == 0 {
 		ui.Column(c).Grow(1).FillWidth().MinHeight(0).Center().Gap(12).Children(func() {
 			if a.hasOlderHistory() {
 				a.earlierHistoryButton(c)
@@ -100,49 +98,62 @@ func (a *desktop) timelineView(c *ui.Context) {
 		})
 		return
 	}
-	a.timeline.Key = func(i int) any {
-		if i >= len(rows) {
-			return "steer:" + steers[i-len(rows)].ID
+	// Pending inputs follow the live reply without becoming part of its turn.
+	// Keep the same list key as a local submission becomes an inbox item.
+	pending := func(i int) (sessionQueuedItem, bool) {
+		i -= len(rows)
+		if i < len(steers) {
+			return steers[i], false
 		}
-		return rows[i].key
+		return queued[i-len(steers)], true
+	}
+	a.timeline.Key = func(i int) any {
+		if i < len(rows) {
+			return rows[i].key
+		}
+		item, _ := pending(i)
+		return item.chatKey()
 	}
 	a.timeline.FollowEnd = true
+	a.timeline.FollowAnimation = &chatFollowAnimation
+	if c.WindowHidden() || c.Preferences().ReduceMotion {
+		a.timeline.FollowAnimation = nil
+	}
 	a.chatLaidOut = true
 	if gaps := chatNodeSeatGap(); len(gaps) > 0 {
 		a.chatNodeSeatDiagnostics(c, gaps)
 	}
-	area := ui.Column(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch)
+	// A tall decision card can leave less than the list's own padding.
+	// Do not let the last message paint into the card's top clearance.
+	area := ui.Column(c).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Clip()
+	var controls *queueDockState
+	var mutable bool
+	if len(queued) != 0 {
+		controls, mutable = a.queueControls(area, queued)
+	}
 	if a.sessionPanel.overlay {
 		area.Margin(0, a.sessionPanelLayout(c).inset, 0, 0)
 	}
 	area.Children(func() {
-		// Keep a stable gutter at the narrow end, even while following the
-		// tail. Toggling the button must not rewrap the visible messages.
-		rightPad := float32(32)
-		if w := area.Bounds().W; w > 0 {
-			clearance := chatBottomInset(w) + chatBottomSize + 16
-			if w-a.conversationWidth(c) < 2*clearance {
-				rightPad = clearance
-			}
-		}
-		ui.List(c, &a.timeline, len(rows)+len(steers), func(i int) {
+		// The rail and jump button share one gutter. Reserve it symmetrically
+		// so the conversation stays centered on the draft, even at the tail.
+		ui.List(c, &a.timeline, count, func(i int) {
 			if i >= len(rows) {
-				item := steers[i-len(rows)]
-				m := transcriptMessage{ID: "steer:" + item.ID, Role: "user", Kind: "steering", Text: item.Text, Attachments: item.Attachments}
-				if len(m.Attachments) == 0 {
-					m.Text = item.preview(c)
+				item, inQueue := pending(i)
+				gap := float32(12)
+				if i > len(rows) {
+					gap = 4
 				}
-				m.Label = localizedText(c, "等待下一步处理", "Waiting for the next step")
-				if item.Pending {
-					m.Label = localizedText(c, "发送中…", "Sending…")
-				}
-				ui.Column(c).FillWidth().MaxWidth(a.conversationWidth(c)).AlignSelf(ui.Center).Margin(12, 0, 0, 0).
-					Children(func() { a.userNodeView(c, m) })
+				ui.Column(c).FillWidth().MaxWidth(a.conversationWidth(c)).AlignSelf(ui.Center).Margin(gap, 0, 0, 0).
+					Children(func() { a.pendingInputView(c, item, inQueue, controls, mutable) })
 				return
 			}
 			row := rows[i]
 			box := ui.Column(c).FillWidth().MaxWidth(a.conversationWidth(c)).AlignSelf(ui.Center).Gap(6).
 				Margin(conversationRowGap(rows, i), 0, 0, 0)
+			if row.stepFlat {
+				box.Gap(4)
+			}
 			a.markShelfOrigin(c, box, row)
 			box.Children(func() {
 				if i == 0 && a.hasOlderHistory() {
@@ -165,9 +176,24 @@ func (a *desktop) timelineView(c *ui.Context) {
 					for _, m := range row.messages {
 						a.messageView(c, m, false)
 					}
+					// Flat history has no turn tail for an earlier answer. Give
+					// it the same hover actions and separation before the next
+					// question, without inventing a turn or plugin contributions.
+					if row.response && i+1 < len(rows) && rows[i+1].messages[0].Role == "user" {
+						m := row.messages[len(row.messages)-1]
+						if _, known := a.sessionMeta.turnOfMessage(m); !known && !m.Live && m.Text != "" {
+							metrics := a.messageMetrics()
+							actions := ui.Row(c).Height(metrics.button).Gap(feedbackRowGap).AlignItems(ui.Center).
+								Margin(turnTailGap-6, 0, 0, turnTailActionsLeft)
+							if !box.Hovered() && !box.FocusWithin() {
+								actions.Opacity(0)
+							}
+							actions.Children(func() { a.copyMessageAction(c, m, metrics.glyph) })
+						}
+					}
 				}
 			})
-		}).Grow(1).MinHeight(0).Padding(16, rightPad, 16, 32).Label(officialText(c, "会话内容"))
+		}).Grow(1).MinHeight(0).Padding(16, chatSideGutter).Label(officialText(c, "会话内容"))
 		// The turn rail rides the transcript's trailing edge rather than the
 		// start edge the newer upstream CSS uses: the requested reference puts
 		// the ticks beside the scrollbar, out of the reading column's way.
@@ -176,10 +202,7 @@ func (a *desktop) timelineView(c *ui.Context) {
 	})
 }
 
-// conversationRowGap mirrors the official flow spacing
-// (ui-chat/src/client/chat/ChatView.module.css:82-98, :130-144): process rows
-// and the whole-Turn control take 16px from their neighbours, an answer or a
-// user input 12px.
+// The whole-turn disclosure needs more space than individual steps.
 func conversationRowGap(rows []flowRow, index int) float32 {
 	if index <= 0 {
 		return 0
@@ -187,10 +210,10 @@ func conversationRowGap(rows []flowRow, index int) float32 {
 	// ChatView.module.css:86-98,140-144: the flow gap defaults to 4px, a response
 	// row takes 12px, and the Turn header (turn-process) keeps 16px from its
 	// input and from the content that follows it.
-	if rows[index].process || rows[index-1].process {
+	if rows[index].turnHeader || rows[index-1].turnHeader {
 		return 16
 	}
-	if rows[index].response {
+	if rows[index].response || rows[index-1].response {
 		return 12
 	}
 	return 4
@@ -221,36 +244,49 @@ func (a *desktop) messageView(c *ui.Context, m transcriptMessage, trajectory boo
 	}
 }
 
-// userNodeView is UserMessageNodeView (MessageItem.tsx:333-362): the right
-// aligned bubble above a 28px actions row.
+// userNodeView renders the right-aligned message and its actions.
 func (a *desktop) userNodeView(c *ui.Context, m transcriptMessage) {
+	a.userBubble(c, m, nil)
+}
+
+func (a *desktop) userBubble(c *ui.Context, m transcriptMessage, footer func()) {
 	// userRow gap 6 with the actions row, userStack gap 8 between bubble and
 	// attachments, bubble width min(chatWidth * .702, 82%)
 	// (MessageItem.module.css:3-21, UserMessageBubble.module.css:1-11).
 	row := ui.Column(c).FillWidth().AlignItems(ui.End).Gap(6)
+	// Let flex put the actions beside plain questions when they fit and
+	// wrap them below otherwise. Keep the message first for screen readers.
+	// Queued sends, files and references still own their full-width stack.
+	inline := footer == nil && len(m.Attachments) == 0 && m.Text != "" &&
+		!strings.ContainsAny(m.Text, "\r\n") && len(referenceLabels(m.Text)) == 0
+	if inline {
+		row.Row().Reverse().Wrap().AlignItems(ui.Center)
+	}
 	row.Children(func() {
-		// The stack takes the row width so a short bubble still measures its own
-		// text instead of collapsing to one glyph per line.
-		ui.Column(c).FillWidth().AlignItems(ui.End).Gap(8).Children(func() {
-			// UserContent.tsx:22-52 orders the stack attachments, then the
-			// bubble: a sent image sits above the text it came with.
-			a.attachmentsView(c, m.Attachments, ui.End)
+		bubble := func() {
 			if m.Text != "" {
-				ui.Box(c).MaxWidth(a.conversationWidth(c)*.702).MaxWidthPercent(82).Padding(10, 16).Radius(20).Background(userBubbleBackground(c)).Children(func() {
+				ui.Box(c).MaxWidth(a.conversationWidth(c)*.702).MaxWidthPercent(82).Padding(10, 16).Radius(20).Background(a.userBubbleBackground(c)).Children(func() {
 					a.userTextView(c, m)
 				})
 			}
-			// UserContent.tsx:53-57 names the references under the bubble.
-			a.referenceSummaryView(c, m)
-		})
-		if m.Kind == "steering" {
-			small(c, m.Label).FontSize(12).FixedLineHeight(28).TextColor(c.Theme().TextMuted)
+		}
+		if inline {
+			bubble()
+		} else {
+			ui.Column(c).FillWidth().AlignItems(ui.End).Gap(8).Children(func() {
+				a.attachmentsView(c, m.Attachments, ui.End)
+				bubble()
+				a.referenceSummaryView(c, m)
+			})
+		}
+		if footer != nil {
+			footer()
 			return
 		}
-		// Opacity preserves the 28px row and its Tab stop while earlier
+		// Opacity preserves the row and its Tab stop while earlier
 		// messages await hover or focus within (MessageIconActions.module.css:39-61).
 		actions := a.userActionsRow(c, m)
-		if !a.isLastUserMessage(m) && !row.Hovered() && !row.FocusWithin() {
+		if (inline || !a.isLastUserMessage(m)) && c.Preferences().AnyHover() && !row.Hovered() && !row.FocusWithin() {
 			actions.Opacity(0)
 		}
 	})
@@ -292,14 +328,13 @@ func (a *desktop) assistantNodeView(c *ui.Context, m transcriptMessage, trajecto
 	})
 }
 
-// userActionsRow is the user half of MessageIconActions: the 13px clock first,
-// then the 28x28 copy control (MessageIconActions.tsx:58-64,
-// MessageIconActions.module.css:13-19).
+// userActionsRow puts the user clock before the copy and Pocket controls.
 func (a *desktop) userActionsRow(c *ui.Context, m transcriptMessage) ui.Element {
-	row := ui.Row(c).Height(28).Gap(8).AlignItems(ui.Center).Shrink(0)
+	metrics := a.messageMetrics()
+	row := ui.Row(c).Height(metrics.button).Gap(8).AlignItems(ui.Center).Shrink(0)
 	row.Children(func() {
-		a.messageClockView(c, m, false)
-		a.copyMessageAction(c, m, 15)
+		a.messageClockLabel(c, a.messageClock(c, m), metrics, false)
+		a.copyMessageAction(c, m, metrics.glyph-1)
 	})
 	return row
 }
@@ -362,56 +397,59 @@ func failureMessageText(c *ui.Context, m transcriptMessage) string {
 // (12px) follows it inside the end-info group. Fork stays absent because the
 // Host bridge exposes no fork operation (see the block report).
 func (a *desktop) messageActions(c *ui.Context, m transcriptMessage, glyphSize float32) {
-	ui.Row(c).Height(28).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+	metrics := a.messageMetrics()
+	ui.Row(c).Height(metrics.button).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 		if m.Role == "user" {
-			a.messageClockView(c, m, false)
+			a.messageClockLabel(c, a.messageClock(c, m), metrics, false)
 		}
-		a.copyMessageAction(c, m, glyphSize)
+		a.copyMessageAction(c, m, glyphSize+metrics.glyph-16)
 		if m.Role != "user" {
-			a.messageClockView(c, m, true)
+			ui.Row(c).Margin(0, 0, 0, 8).AlignItems(ui.Center).Children(func() {
+				a.messageClockLabel(c, a.messageClock(c, m), metrics, true)
+			})
 		}
 	})
 }
 
-// copyFlash is the transient "copied" window of one copy control, as
-// use-clipboard-copy.ts:18-43 holds it for one second.
-type copyFlash struct{ until time.Time }
-
-const copyFeedbackDuration = time.Second
-
 func (a *desktop) copyMessageAction(c *ui.Context, m transcriptMessage, glyphSize float32) {
-	label := officialText(c, "复制")
-	button := ui.ButtonBase(c).Size(28, 28).Center().Shrink(0).Radius(8).
-		Label(label).Tooltip(label).Cursor(ui.CursorPointer).TextColor(labelCaption)
-	flash := ui.Local(button, "copy-flash:"+a.sessionID+":"+m.ID, func() copyFlash { return copyFlash{} })
-	copied := flash != nil && time.Now().Before(flash.until)
-	if copied {
-		label = officialText(c, "已复制")
-		button.Label(label).Tooltip(label)
+	raw := m.replyCopy
+	if raw == "" {
+		raw = m.Text
 	}
-	if button.Hovered() {
+	if strings.TrimSpace(raw) == "" {
+		return
+	}
+	buttonSize := glyphSize + 12
+	if m.Role == "user" {
+		buttonSize++
+	}
+	button := ui.ButtonBase(c).Size(buttonSize, buttonSize).Center().Shrink(0).Radius(8).
+		KeepFocus().Cursor(ui.CursorPointer).TextColor(c.Theme().TextMuted)
+	text := raw
+	if m.Role == "assistant" {
+		text = shelfVisibleMessage(button, m.Role, raw)
+		if text == "" {
+			button.Hidden(true)
+			return
+		}
+	}
+	_, copied, failed := chatCopyControl(c, button, "copy-flash:"+a.sessionID+":"+m.ID,
+		func() string { return text }, officialText(c, "复制"), officialText(c, "已复制"))
+	if button.Hovered() && !button.Dragging() {
 		button.Background(c.Theme().SurfaceHover).TextColor(labelSecondary)
 	}
 	button.Children(func() {
-		if copied {
-			glyph(c, "check-outline-regular", glyphSize)
+		if button.Dragging() {
+			glyph(c, messageDragGrip, 20).TextColor(labelSecondary)
+		} else if failed {
+			glyph(c, "warning-outline-regular", glyphSize).TextColor(c.Theme().Warning)
+		} else if copied {
+			glyph(c, "check-outline-regular", glyphSize).TextColor(c.Theme().Success)
 		} else {
 			glyph(c, "copy-outline-regular", glyphSize)
 		}
 	})
-	if button.Clicked() {
-		text := m.Text
-		if m.replyCopy != "" {
-			text = m.replyCopy
-		}
-		c.WriteClipboardThen(text, func(err error) {
-			if err == nil && flash != nil {
-				flash.until = time.Now().Add(copyFeedbackDuration)
-			}
-		})
-		a.repaintAfter(copyFeedbackDuration)
-	}
-	a.shelfMessageAction(c, button, m)
+	a.shelfMessageAction(c, button, m, raw, !copied && !failed)
 }
 
 // repaintAfter rebuilds the window when transient feedback ends.
@@ -529,11 +567,8 @@ func (a *desktop) processHeader(c *ui.Context, row flowRow, open bool) {
 	button.TextColor(color)
 	button.Children(func() {
 		a.processTitleView(c, row.messages, color)
-		if open {
-			glyph(c, "chevron-up-outline-regular", disclosureGlyph).TextColor(color)
-		} else {
-			glyph(c, "chevron-down-outline-regular", disclosureGlyph).TextColor(color)
-		}
+		glyph(c, "chevron-down-outline-regular", disclosureGlyph).TextColor(color).
+			Rotate(180 * chatTransition(c, button, "details", open))
 	})
 	if button.Clicked() {
 		a.toggleChatDetail(key, open)
@@ -609,11 +644,14 @@ func (a *desktop) reasoningView(c *ui.Context, m transcriptMessage) {
 	// use-disclosure.ts:11-21): the transcript mode only decides whether the
 	// closed row previews its summary, never whether it starts open.
 	open := a.expanded[key]
-	summary := reasoningSummary(text, m.Live)
 	// Only the modes the presentation policy marks settledReasoningPreview show a
 	// collapsed preview; a running row always previews
 	// (presentation-policy.ts:25-54, ReasoningRow.tsx:66-67).
 	preview := m.Live || a.chatTranscriptMode() != "compact"
+	var summary string
+	if !open && preview {
+		summary = reasoningSummary(text, m.Live)
+	}
 	// ReasoningRow's .root wraps the header and the body in one column
 	// (ReasoningRow.module.css:1-4), which bounds a sticky header: once this
 	// reasoning block ends, the next process row pushes the header out. MyGo has
@@ -642,7 +680,7 @@ func (a *desktop) reasoningView(c *ui.Context, m transcriptMessage) {
 		row.Children(func() {
 			disclosureLeadingBox(c, "think", open, hovered, color)
 			disclosureTitle(c, "思考", color)
-			if !open && preview && summary != "" {
+			if summary != "" {
 				disclosureSummary(c, summary, color)
 				if m.Live {
 					// ReasoningRow.module.css:59-66 masks a streaming summary
@@ -725,7 +763,9 @@ func (a *desktop) toolView(c *ui.Context, m transcriptMessage) {
 			// ToolRow.tsx:235-241 turns the collapsed path into a control that
 			// opens the file; here it opens the same preview the file cards use.
 			path := a.resolveToolPath(tool.Path)
-			pathButton := ui.ButtonBase(c).Height(disclosureRowHeight).Grow(1).MinWidth(0).
+			// The path owns only its label. The remaining space belongs to the
+			// disclosure, so clicking past a short name cannot open the file.
+			pathButton := ui.ButtonBase(c).Height(disclosureRowHeight).Shrink(1).MinWidth(0).
 				Justify(ui.Start).Padding(0).Label(tool.Path).Tooltip(path).Cursor(ui.CursorPointer)
 			pathColor := color
 			if pathButton.Hovered() {
@@ -734,8 +774,9 @@ func (a *desktop) toolView(c *ui.Context, m transcriptMessage) {
 			pathButton.Children(func() {
 				appText(c, a.displayToolPath(tool.Path)).FontSize(disclosureTitleSize).
 					FixedLineHeight(disclosureRowHeight).TextColor(pathColor).SingleLine().
-					Grow(1).MinWidth(0).Underline()
+					Shrink(1).MinWidth(0).Underline()
 			})
+			ui.Spacer(c)
 			if pathButton.Clicked() {
 				a.openConversationFile(c, path)
 			}
@@ -842,6 +883,9 @@ func (a *desktop) toolView(c *ui.Context, m transcriptMessage) {
 		} else if running {
 			// ToolRow's running row shimmers; the native row pulses its caption.
 			label := small(c, officialText(c, "运行中"))
+			if c.WindowHidden() || c.Preferences().ReduceMotion {
+				return
+			}
 			pulse := label.Keyframes("tool-running-pulse", []ui.Keyframe{
 				{At: 0, Value: 0.4},
 				{At: 600 * time.Millisecond, Value: 1},
@@ -996,22 +1040,28 @@ func taskDockStatus(c *ui.Context, status string) {
 		})
 	}
 }
+
+// A code span naming a file becomes a link, as the chat's CodeLink does.
+func markdownCodeFileLink(code string) (string, bool) {
+	path, line, ok := codeFilePath(code)
+	if !ok {
+		return "", false
+	}
+	return codeFileLink(path, line), true
+}
+
 func (a *desktop) markdownStyle() *markdown.Options {
+	return a.markdownStyleForWindow(a.clientTheme() != "light")
+}
+
+func (a *desktop) markdownStyleForWindow(dark bool) *markdown.Options {
 	if a.markdownOptions == nil {
-		a.markdownOptions = &markdown.Options{LanguageNamed: genui.HighlightLanguage, LoadImage: markdown.FileImages(a.project.Path), CodeLink: func(code string) (string, bool) {
-			// A code span naming a file becomes a link, as the chat's CodeLink
-			// does (`src/app.go:12`).
-			path, line, ok := codeFilePath(code)
-			if !ok {
-				return "", false
-			}
-			return codeFileLink(path, line), true
-		}, LinkIcon: markdownFileIcon, LinkTarget: a.markdownLinkTarget, OnLink: a.openMarkdownLink}
+		a.markdownOptions = &markdown.Options{LanguageNamed: genui.HighlightLanguage, LoadImage: markdown.FileImages(a.project.Path), CodeLink: markdownCodeFileLink, LinkIcon: markdownFileIcon, LinkTarget: a.markdownLinkTarget, OnLink: a.openMarkdownLink}
 	}
 	fonts := a.chatFonts()
 	theme := markdownTheme
 	a.ensureHostDisplayLoaded()
-	if colors, err := hostDisplayColors(a.hostDisplay.Palette, a.clientTheme() != "light"); err == nil {
+	if colors, err := hostDisplayColors(a.hostDisplay.Palette, dark); err == nil {
 		theme.Text = ui.Hex(colors.Text)
 		theme.Muted = ui.Hex(colors.Muted)
 		theme.Link = ui.Hex(colors.Accent)
@@ -1032,7 +1082,7 @@ func (a *desktop) markdownStyle() *markdown.Options {
 	theme.LineHeight = (fonts.textSize + 10) / fonts.textSize
 	// The official markdown ladder (16px block gap, heading scale, code block
 	// 16px radius/padding, 18px list indent) replaces the generic spacing.
-	officialStreamMarkdownTheme(&theme, a.clientTheme() != "light", fonts.textSize, fonts.codeSize)
+	officialStreamMarkdownTheme(&theme, dark, fonts.textSize, fonts.codeSize)
 	a.markdownOptions.Theme = &theme
 	a.markdownOptions.CodeBlock = a.markdownCodeBlock
 	return a.markdownOptions
@@ -1306,9 +1356,12 @@ func (a *desktop) previewView(c *ui.Context) {
 // userBubbleBackground follows UserMessageBubble.module.css: the bubble is
 // --dsw-specific-bubble (dark = --dsw-static-neutral-bluish-850, rgb(44,44,46)),
 // radius --dsw-radius-xl = 20px, padding 10px 16px, 14/22 label-primary.
-func userBubbleBackground(c *ui.Context) ui.Color {
+func (a *desktop) userBubbleBackground(c *ui.Context) ui.Color {
 	if c.Theme().Dark {
 		return ui.Hex("#2c2c2e")
+	}
+	if a.hostDisplay.Palette == "" || a.hostDisplay.Palette == "default" {
+		return ui.Hex("#edf3fe") // --dsw-specific-bubble: deepseek-50 in light mode
 	}
 	return c.Theme().Surface
 }

@@ -17,20 +17,37 @@ import (
 // The index is shared by subpages only while the library is open. Decode
 // a single visible thumbnail at a time and never write account pictures.
 type pocketSleeves struct {
-	fetch  func(context.Context, string) []byte
-	images map[string]*ui.Bitmap
-	order  []string
-	cancel context.CancelFunc
+	fetch    func(context.Context, string) []byte
+	images   map[string]*ui.Bitmap
+	tints    map[string]ui.Color
+	order    []string
+	cancel   context.CancelFunc
+	fetching string
 }
 
 func (g *pocketSleeves) stop() {
 	if g != nil && g.cancel != nil {
 		g.cancel()
 		g.cancel = nil
+		g.fetching = ""
 	}
 }
 
 func (g *pocketSleeves) remember(key string, pic *ui.Bitmap) {
+	g.rememberJacket(key, pic, ui.Color{})
+}
+
+func (g *pocketSleeves) rememberJacket(key string, pic *ui.Bitmap, tint ui.Color) {
+	// Reuse the swatch extracted during decoding. Never read back a
+	// bitmap or sample its pixels on a frame of the discovery animation.
+	if tint.A != 0 {
+		if g.tints == nil {
+			g.tints = make(map[string]ui.Color)
+		}
+		g.tints[key] = tint
+	} else {
+		delete(g.tints, key)
+	}
 	if _, ok := g.images[key]; ok {
 		g.images[key] = pic
 		return
@@ -40,6 +57,7 @@ func (g *pocketSleeves) remember(key string, pic *ui.Bitmap) {
 	}
 	if len(g.order) >= 20 {
 		delete(g.images, g.order[0])
+		delete(g.tints, g.order[0])
 		g.order = g.order[1:]
 	}
 	g.order = append(g.order, key)
@@ -69,23 +87,28 @@ func (s *shelfController) sleeveImage(b *pocketMusicBrowser, url string, t pocke
 		return nil
 	}
 	fetch := g.fetch
+	// Capture the desired resolution before passing work to the decoder.
+	thumb := b.daily == nil
 	if w == nil {
 		if fetch == nil || url == "" {
 			return nil
 		}
-		a := pocketAlbum{thumb: true}
+		a := pocketAlbum{thumb: thumb}
 		a.decodeCover(bytes.NewReader(fetch(s.ctx, url)))
-		g.remember(key, a.cover)
+		g.rememberJacket(key, a.cover, a.tint)
 		return a.cover
 	}
 	if fetch == nil {
 		fetch = pocketCloudImage
+		if b.daily != nil {
+			fetch = pocketDiscoveryImage
+		}
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, 6*time.Second)
 	g.cancel = cancel
+	g.fetching = key
 	go func() {
-		var a pocketAlbum
-		a.thumb = true
+		a := pocketAlbum{thumb: thumb}
 		switch {
 		case url != "":
 			if data := fetch(ctx, url); len(data) > 0 {
@@ -103,11 +126,12 @@ func (s *shelfController) sleeveImage(b *pocketMusicBrowser, url string, t pocke
 		}
 		w.Update(func() {
 			defer cancel()
-			if s.closed || s.window != w || p.browser != b || ctx.Err() == context.Canceled {
+			if s.closed || s.window != w || p.browser != b || ctx.Err() == context.Canceled || g.fetching != key {
 				return
 			}
 			g.cancel = nil
-			g.remember(key, a.cover)
+			g.fetching = ""
+			g.rememberJacket(key, a.cover, a.tint)
 			w.Invalidate()
 		})
 	}()
@@ -120,6 +144,7 @@ func (s *shelfController) sleeveImage(b *pocketMusicBrowser, url string, t pocke
 var pocketPaper [8]struct {
 	once  sync.Once
 	image *ui.Bitmap
+	tint  ui.Color
 }
 
 func paperIndex(title string) int {
@@ -131,7 +156,10 @@ func paperIndex(title string) int {
 }
 
 func pocketPaperSleeve(title string) *ui.Bitmap {
-	index := paperIndex(title)
+	return pocketPaperSleeveAt(paperIndex(title))
+}
+
+func pocketPaperSleeveAt(index int) *ui.Bitmap {
 	p := &pocketPaper[index]
 	p.once.Do(func() {
 		palette := [...][3]string{
@@ -141,7 +169,7 @@ func pocketPaperSleeve(title string) *ui.Bitmap {
 			{"#301f43", "#a74a94", "#f9b691"}, {"#1c2430", "#708596", "#edeae4"},
 		}[index]
 		ink, mid, light := ui.Hex(palette[0]), ui.Hex(palette[1]), ui.Hex(palette[2])
-		const size = 92
+		const size = 180
 		dst := image.NewRGBA(image.Rect(0, 0, size, size))
 		seed := uint32(index + 1)
 		phase := float64(index) * .81
@@ -195,6 +223,7 @@ func pocketPaperSleeve(title string) *ui.Bitmap {
 				dst.SetRGBA(x, y, color.RGBA{grain(tone.R), grain(tone.G), grain(tone.B), 255})
 			}
 		}
+		p.tint = mid
 		p.image = ui.NewBitmap(dst)
 	})
 	return p.image

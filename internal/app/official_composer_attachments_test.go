@@ -65,6 +65,10 @@ func serveComposerFakeBridge(bridgePath string, stdin io.Reader, stdout io.Write
 			emit(map[string]any{"kind": "response", "id": request.ID, "ok": true})
 			return 0
 		}
+		if request.Op == "create" {
+			emit(map[string]any{"kind": "response", "id": request.ID, "ok": true, "value": map[string]any{"id": "composer-created"}})
+			continue
+		}
 		if request.Op == "call" && request.Service == "fileUploads" && request.Method == "upload" {
 			emit(map[string]any{"kind": "response", "id": request.ID, "ok": true, "value": map[string]any{"receiptId": "bridge-receipt"}})
 			continue

@@ -26,7 +26,7 @@ func TestScheduleNewButtonsReturnToConversationWithoutDirectCreateForm(t *testin
 		{"empty state", "新建自动化任务"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			a := &desktop{panel: "schedule"}
+			a := &desktop{panel: "schedule", draft: "保留这段草稿"}
 			a.schedule.Status, a.schedule.Filter = "ready", "all"
 			view := scheduleListTester(a)
 			if !view.HasText("还没有自动化任务") {
@@ -40,6 +40,9 @@ func TestScheduleNewButtonsReturnToConversationWithoutDirectCreateForm(t *testin
 			}
 			if a.panel != "" {
 				t.Fatalf("%s New left panel route at %q, want conversation", test.name, a.panel)
+			}
+			if a.draft != "保留这段草稿\n\n请根据需求创建一个自动化任务。" || a.sendAfterOpen || a.schedule.CreateOpen {
+				t.Fatalf("expected an appended, unsent prompt, got %q", a.draft)
 			}
 		})
 	}

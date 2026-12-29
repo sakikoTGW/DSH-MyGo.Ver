@@ -105,6 +105,7 @@ func (a *desktop) restoreComposerDraft(snapshot workspace.DraftSnapshot) {
 	text = text.Append(string(runes[cursor:]), richtext.Attributes{})
 	state := a.composerDraftState()
 	state.doc.SetText(text)
+	state.syncedText = state.doc.Text()
 	state.synced, a.draft = snapshot.Text, snapshot.Text
 }
 

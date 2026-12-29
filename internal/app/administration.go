@@ -171,6 +171,10 @@ func (a *desktop) dispatchHostEvent(r *projectRuntime, event dsh.Event) {
 		}
 		return
 	}
+	if event.Type == "native/session-result" || event.Type == "native/session-start" {
+		a.applyBackgroundActivity(r, event)
+		return
+	}
 	switch event.Type {
 	case "account-capabilities":
 		r.capabilities = event.Raw
@@ -212,5 +216,5 @@ func (a *desktop) dispatchHostEvent(r *projectRuntime, event dsh.Event) {
 		}
 	}
 	a.invalidateMentionIndexForEvent(r.client, event)
-	a.applyEvent(event)
+	a.applySessionEvent(r, event)
 }

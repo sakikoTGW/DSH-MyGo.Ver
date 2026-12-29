@@ -40,7 +40,7 @@ func (a *desktop) genuiPluginActive() bool {
 	return a.client.HasClientModule(genuiPackage)
 }
 
-func (a *desktop) assistantMarkdownCodeBlock(message transcriptMessage) func(c *ui.Context, block *markdown.CodeBlockView) {
+func (a *desktop) assistantMarkdownCodeBlock(message transcriptMessage, hasSurface *bool) func(c *ui.Context, block *markdown.CodeBlockView) {
 	owner := genuiSurfaceKey{Project: a.project.Path, Session: a.sessionID, Message: message.ID}
 	client := a.client
 	canSend := !message.Live && !message.Interrupted && !a.readOnlySession
@@ -56,6 +56,7 @@ func (a *desktop) assistantMarkdownCodeBlock(message transcriptMessage) func(c *
 			a.messageCodeBlock(c, block, message)
 			return
 		}
+		*hasSurface = true
 		if a.renderGenuiPanelFence(c, message, key, block.Code(), surface.spec) {
 			return
 		}
@@ -89,9 +90,17 @@ func (a *desktop) renderAssistantMarkdown(c *ui.Context, message transcriptMessa
 		a.genuiMermaid = genui.NewMermaidEngine(a.window).Render
 	}
 	options := a.markdownStyle()
+	// At small widths give the space to table values before requiring a
+	// horizontal scroll. Keep the user's preferred font size throughout.
+	columnWidth := a.chatReadingWidth(c)
+	if columnWidth < 400 {
+		padding := max(float32(6), (columnWidth-240)/10)
+		options.Theme.TableCellPadding[0] = padding / options.Theme.FontSize
+	}
+	hasSurface := false
 	previousBlock, previousCodeBlock := options.Block, options.CodeBlock
 	options.Block = a.assistantImageStackBlock
-	options.CodeBlock = a.assistantMarkdownCodeBlock(message)
+	options.CodeBlock = a.assistantMarkdownCodeBlock(message, &hasSurface)
 	defer func() {
 		options.Block, options.CodeBlock = previousBlock, previousCodeBlock
 	}()
@@ -101,7 +110,22 @@ func (a *desktop) renderAssistantMarkdown(c *ui.Context, message transcriptMessa
 	} else {
 		root = markdown.View(c, source, options)
 	}
+	// Match the grayscale text used by the question and draft, even for a
+	// reply with a table or code. Never flatten native GenUI surfaces. Keep
+	// large documents and images out of the per-message bitmap cache.
+	if !hasSurface && len(source) <= 4096 && !strings.Contains(source, "![") && chatTextLayerFits(root.Bounds(), source) {
+		root.Cache()
+	}
 	a.shelfSelection(c, root, message)
+}
+
+// Bounds describe the previous layout. On the first frame allow only short
+// messages. Once measured, cap a layer at about 2 MiB at 1x (8 MiB at 2x).
+func chatTextLayerFits(bounds ui.Rect, source string) bool {
+	if bounds.W <= 0 || bounds.H <= 0 {
+		return len(source) <= 256 && strings.Count(source, "\n") <= 4
+	}
+	return bounds.H <= 960 && bounds.W*bounds.H <= 512*1024
 }
 
 func (a *desktop) genuiSurfaceFor(key genuiSurfaceKey, code string) *genuiSurface {

@@ -239,46 +239,47 @@ func (a *desktop) scheduleSave(record scheduleRecord) {
 func (a *desktop) scheduleCreate() {
 	s := &a.schedule
 	projectPath, projectRevision := a.project.Path, s.ProjectRevision
-	if s.Saving {
+	if s.Saving || s.Deleting || projectPath != s.ProjectPath {
 		return
 	}
-	sessionID := a.sessionID
-	if sessionID == "" {
-		s.Error = "请先打开一个会话，任务将关联到当前会话。"
+	target, err := a.scheduleCreateTarget()
+	if err != nil {
+		s.CreateError = err.Error()
 		return
 	}
 	f := s.Create
 	if strings.TrimSpace(f.Title) == "" || len([]rune(strings.TrimSpace(f.Title))) > 120 {
-		s.Error = "请输入不超过 120 个字符的任务名称"
+		s.CreateError = "请输入不超过 120 个字符的任务名称"
 		return
 	}
 	if strings.TrimSpace(f.Prompt) == "" {
-		s.Error = "请输入任务内容"
+		s.CreateError = "请输入任务内容"
 		return
 	}
 	timing, err := scheduleTimingChange(f)
 	if err != nil {
-		s.Error = err.Error()
+		s.CreateError = err.Error()
 		return
 	}
-	request := map[string]any{"title": strings.TrimSpace(f.Title), "prompt": strings.TrimSpace(f.Prompt), "timing": timing, "target": map[string]any{"kind": "session", "sessionId": sessionID}}
-	s.Saving, s.Error = true, ""
+	request := map[string]any{"title": strings.TrimSpace(f.Title), "prompt": strings.TrimSpace(f.Prompt), "timing": timing, "target": target}
+	s.Saving, s.CreateError = true, ""
 	a.scheduleCall("schedule", "create", []any{request}, func(raw json.RawMessage, callErr error) {
 		if projectRevision != s.ProjectRevision || projectPath != a.project.Path || projectPath != s.ProjectPath {
 			return
 		}
 		s.Saving = false
 		if problem := scheduleRawError(raw, callErr); problem != nil {
-			s.Error = problem.Error()
+			s.CreateError = problem.Error()
 			return
 		}
 		var entry scheduleCatalogEntry
 		if json.Unmarshal(raw, &entry) != nil || entry.ID == "" || entry.Kind == "" {
-			s.Error = "Host 未返回已创建的任务"
+			s.CreateError = "Host 未返回已创建的任务"
 			return
 		}
 		s.setCatalogEntry(entry)
 		s.CreateOpen = false
+		s.Create = scheduleForm{}
 		s.Notice = "任务已创建"
 		a.scheduleRefreshCatalog()
 	})

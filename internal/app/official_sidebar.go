@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -474,12 +475,25 @@ func (a *desktop) workspaceSessionAtLevel(c *ui.Context, path string, session ds
 	// is running. It ranks below a pending interaction and the Session's own
 	// activity and above the unread completion reminder.
 	subagents := a.runningSubagents(session)
-	unread, failed := a.sidebarSessionReading(session.ID)
+	var primary hoverCardStatus
+	if !archived {
+		primary = a.sessionPendingStatus(session.ID)
+		if primary.state == "" {
+			if a.sessionRowRunning(session) || subagents > 0 {
+				primary = hoverCardStatus{state: "ongoing", label: "进行中"}
+			} else {
+				primary = a.sessionUnreadStatus(session.ID)
+			}
+		}
+	}
 	title := a.sessionDisplayTitle(session.ID, session.Title)
 	// Rows.module.css .sessionRow: height 32, padding 0 8px with inline start
 	// 9px (row padding 12 minus paint inset 3); .title margin 0 12px 0 6px.
 	row := a.sidebarAnimatedRow(c, "session:"+session.ID).Row().FillWidth().Height(32).Padding(0, 8, 0, 9).Gap(0).Radius(12).
 		AlignItems(ui.Center).Role(ui.RoleTreeItem).Level(level).AccessSelected(selected).Label(title).Cursor(ui.CursorPointer).FocusRingOffset(-2)
+	if primary.label != "" {
+		row.Description(sessionStatusText(c, primary.label))
+	}
 	// Rows.tsx: a listed Session row is a drag source, and an archived row keeps
 	// its in-place grayed slot instead of moving (Rows.tsx:629-634, 677-686).
 	// The drag carries the block it started in, so a pinned row can only land
@@ -493,11 +507,17 @@ func (a *desktop) workspaceSessionAtLevel(c *ui.Context, path string, session ds
 	if selected || opening || row.Hovered() {
 		row.Background(c.Theme().SurfaceHover)
 	}
+	var quoting bool
 	row.Children(func() {
-		a.sidebarSessionDropTarget(c, row, a.workspaceViewOrderAccount(path), session, pinShown)
+		hint := a.sidebarSessionDropTarget(c, row, path, session, pinShown)
+		quoting = hint.label != ""
 		ui.Box(c).Size(16, 20).Center().Shrink(0).Children(func() {
 			// Rows.tsx:620-628: archived rows reserve the slot without a marker;
 			// live status and the archived note stay on their hover card.
+			if quoting {
+				hint.marker(c, row)
+				return
+			}
 			if archived {
 				return
 			}
@@ -509,16 +529,8 @@ func (a *desktop) workspaceSessionAtLevel(c *ui.Context, path string, session ds
 				a.shelfSessionHandle(c, path, session.ID, title)
 				return
 			}
-			if a.pending[session.ID] != nil {
-				ui.Box(c).Size(6, 6).Radius(3).Background(c.Theme().Warning)
-			} else if a.sessionRowRunning(session) || (subagents > 0 && !archived) {
-				glyph(c, "refresh-outline-regular", 12).TextColor(c.Theme().TextMuted)
-			} else if session.State == "failed" {
-				ui.Box(c).Size(6, 6).Radius(3).Background(c.Theme().Danger)
-			} else if failed {
-				ui.Box(c).Size(6, 6).Radius(3).Background(c.Theme().Danger)
-			} else if unread {
-				ui.Box(c).Size(6, 6).Radius(3).Background(ui.Hex("#3ddc84"))
+			if primary.state != "" {
+				sessionStatusMark(c, primary, surfaceIsDark(railChromeBackground))
 			} else if pinShown {
 				glyph(c, "pin-fill-regular", 12).TextColor(c.Theme().TextMuted)
 			}
@@ -526,14 +538,12 @@ func (a *desktop) workspaceSessionAtLevel(c *ui.Context, path string, session ds
 		text := appText(c, title).FontSize(14).LineHeight(20.0/14.0).Margin(0, 12, 0, 6).Grow(1).MinWidth(0).SingleLine()
 		if archived {
 			text.TextColor(c.Theme().TextMuted)
-		} else if session.ID != "" {
-			a.shelfConversationTarget(c, text, row, path, session.ID)
 		}
 		if subagents > 0 && !archived {
 			// Official status label (locales.ts status.subagentsRunning.*) renders
 			// as "N 个子智能体运行中"; the row keeps it as a compact count pill at
 			// the title's right, sized from the row's 10/16 caption step.
-			status := fmt.Sprintf("%d 个子智能体运行中", subagents)
+			status := sessionSubagentLabel(c, subagents)
 			badge := ui.Box(c).Height(16).MinWidth(16).Padding(0, 4).Radius(8).Shrink(0).Center().
 				Margin(0, 6, 0, 0).Background(c.Theme().SurfaceHover).Label(status).Tooltip(status)
 			badge.Children(func() {
@@ -553,7 +563,7 @@ func (a *desktop) workspaceSessionAtLevel(c *ui.Context, path string, session ds
 		// the browser still treats as hover:hover. AnyHover() is true whenever any
 		// pointing device can hover (the mouse here) and false on a touch-only
 		// screen, which is the distinction the official media query makes.
-		if row.Hovered() || a.sidebarMotion.keyboard && row.FocusWithin() || !c.Preferences().AnyHover() || a.sessionMenu == session.ID {
+		if !quoting && (row.Hovered() || a.sidebarMotion.keyboard && row.FocusWithin() || !c.Preferences().AnyHover() || a.sessionMenu == session.ID) {
 			ui.Row(c).Gap(13).Shrink(0).AlignItems(ui.Center).Children(func() {
 				if sessionActionButton(c, "ellipsis", "会话选项") {
 					if a.sessionMenu == session.ID {
@@ -585,22 +595,16 @@ func (a *desktop) workspaceSessionAtLevel(c *ui.Context, path string, session ds
 			})
 			return
 		}
-		status := ""
-		if a.pending[session.ID] != nil {
-			status = "待处理"
-		} else if a.sessionRowRunning(session) {
-			status = "运行中"
+		if primary.compact != "" {
+			appText(c, sessionStatusText(c, primary.compact)).FontSize(12).FixedLineHeight(16).Shrink(0).TextColor(c.Theme().Text)
 		} else if session.UpdatedAt > 0 {
-			status = relativeSessionTime(session.UpdatedAt)
-		}
-		if status != "" {
-			small(c, status).FontSize(10).LineHeight(1.6).Shrink(0)
+			small(c, relativeSessionTime(c, session.UpdatedAt, false)).FontSize(10).LineHeight(1.6).Shrink(0)
 		}
 	})
 	// One hover card for every row; see sessionHoverCard for its dwell and body.
 	// The official one is disabled while a row drag is in flight
 	// (Rows.tsx:776), which keeps it from covering the insert marker.
-	if !a.sidebarSessionDragActive {
+	if !a.sidebarSessionDragActive && !quoting {
 		a.sessionHoverCard(c, row, session, title, hoverCardPath(path, session), subagents, archived)
 	}
 	if row.RightClicked() {
@@ -760,19 +764,33 @@ func sessionMatches(sessions []dsh.Session, query string) bool {
 	}
 	return false
 }
-func relativeSessionTime(value int64) string {
+
+// ui-primitives/relative-time.ts. A row and its hover card use the same
+// buckets. Only the latter adds the relative suffix.
+func relativeSessionTime(c *ui.Context, value int64, hover bool) string {
 	if value < 1e12 {
 		value *= 1000
 	}
 	age := time.Since(time.UnixMilli(value))
-	if age < time.Minute {
-		return "刚刚"
+	const day = 24 * time.Hour
+	var unit time.Duration
+	var zh, en string
+	switch {
+	case age < time.Minute:
+		return nativeWorkspaceText(c, "刚刚", "now")
+	case age < time.Hour:
+		unit, zh, en = time.Minute, "分钟", "min"
+	case age < day:
+		unit, zh, en = time.Hour, "小时", "h"
+	case age < 30*day:
+		unit, zh, en = day, "天", "d"
+	case age < 365*day:
+		unit, zh, en = 30*day, "个月", "mo"
+	default:
+		unit, zh, en = 365*day, "年", "y"
 	}
-	if age < time.Hour {
-		return fmt.Sprintf("%d分钟", int(age.Minutes()))
+	if hover {
+		zh, en = zh+"前", en+" ago"
 	}
-	if age < 24*time.Hour {
-		return fmt.Sprintf("%d小时", int(age.Hours()))
-	}
-	return fmt.Sprintf("%d天", int(age.Hours()/24))
+	return strconv.Itoa(int(age/unit)) + nativeWorkspaceText(c, zh, en)
 }

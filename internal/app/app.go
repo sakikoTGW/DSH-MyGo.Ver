@@ -118,6 +118,7 @@ func run() error {
 	}
 	if mygoExtras {
 		installBundledNativePlugins(absoluteState)
+		app.memoryPlugin = memoryPluginEnabled(absoluteState)
 		app.isolateWorkspaces, err = workspaceIsolationEnabled(filepath.Join(nativePluginStateDir(absoluteState), isolationPluginDir))
 		if err != nil {
 			return fmt.Errorf("读取工作区隔离设置失败: %w", err)

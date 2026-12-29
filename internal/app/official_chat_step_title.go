@@ -276,12 +276,38 @@ func chatStepSeparator(c *ui.Context) (prefix, comma string) {
 // policy asks for it. Pure context groups name injection without exposing the
 // injected body.
 func chatStepTitle(c *ui.Context, messages []transcriptMessage, closed, detail bool) (title, icon string) {
+	if !closed {
+		// A live header needs only the last running call. Avoid ranking all
+		// previous calls and decoding their arguments on every animation frame.
+		active := "thinking"
+		var current *toolRecord
+		for i := len(messages) - 1; i >= 0; i-- {
+			tool := messages[i].Tool
+			if tool != nil && (tool.Status == "running" || tool.Status == "preparing") {
+				current, active = tool, chatToolActivity(tool.Name)
+				break
+			}
+		}
+		if current != nil && current.Status == "preparing" {
+			title = chatStepPrepareLabel(c, active)
+		} else {
+			title = chatStepActiveLabel(c, active)
+		}
+		if detail {
+			detailText := chatToolDetail(current)
+			if detailText == "" && active == "thinking" {
+				detailText = chatReasoningDetail(messages)
+			}
+			if detailText != "" {
+				title += " · " + detailText
+			}
+		}
+		return title, chatStepIcon(active)
+	}
 	counts := make(map[string]int)
 	var order []string
 	seenCalls := make(map[string]bool)
 	allContext := len(messages) > 0
-	runningActivity, runningDetail := "", ""
-	runningPreparing := false
 	for _, m := range messages {
 		if m.Context == nil {
 			allContext = false
@@ -299,11 +325,6 @@ func chatStepTitle(c *ui.Context, messages []transcriptMessage, closed, detail b
 				}
 				counts[activity]++
 			}
-			if tool.Status == "running" || tool.Status == "preparing" {
-				runningActivity = chatToolActivity(tool.Name)
-				runningPreparing = tool.Status == "preparing"
-				runningDetail = chatToolDetail(tool)
-			}
 		}
 	}
 	if allContext {
@@ -316,28 +337,6 @@ func chatStepTitle(c *ui.Context, messages []transcriptMessage, closed, detail b
 		leading = order[0]
 	}
 	icon = chatStepIcon(leading)
-	if !closed {
-		active := runningActivity
-		if active == "" {
-			active = "thinking"
-		}
-		icon = chatStepIcon(active)
-		if runningPreparing {
-			title = chatStepPrepareLabel(c, active)
-		} else {
-			title = chatStepActiveLabel(c, active)
-		}
-		if detail {
-			detailText := runningDetail
-			if detailText == "" && active == "thinking" {
-				detailText = chatReasoningDetail(messages)
-			}
-			if detailText != "" {
-				title += officialStreamText(c, " · ", " · ") + detailText
-			}
-		}
-		return title, icon
-	}
 	if len(order) == 0 {
 		return chatStepDoneLabel(c, "thinking"), icon
 	}

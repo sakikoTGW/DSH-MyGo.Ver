@@ -270,6 +270,9 @@ func TestComposerSendUsesReferenceCodecBeforeHostAcceptanceParity64(t *testing.T
 			view.Frame()
 			inputTriggerPNG64(t, view, "send-codec-before")
 			a.sendWithGesture(true)
+			if len(a.transcript.echoes) != 1 || a.transcript.echoes[0].text != a.composerPromptText() {
+				t.Fatal("missing immediate local echo for a reference")
+			}
 
 			var wire <-chan []byte
 			if tc.wantError == "" {
@@ -296,6 +299,9 @@ func TestComposerSendUsesReferenceCodecBeforeHostAcceptanceParity64(t *testing.T
 				}
 			}
 			if tc.wantError != "" {
+				if len(a.transcript.echoes) != 0 {
+					t.Fatal("failed reference left a pending bubble")
+				}
 				if a.notice == "" || !strings.Contains(a.notice, tc.wantError) {
 					t.Fatalf("codec failure notice=%q", a.notice)
 				}

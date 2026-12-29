@@ -9,7 +9,8 @@ import (
 )
 
 type stepGroupScrollState struct {
-	scroll ui.ScrollState
+	scroll     ui.ScrollState
+	sweepStart time.Time
 }
 
 // chatStepGroupView renders one ChatGroupSeat: a 24px process disclosure, its
@@ -24,10 +25,24 @@ func (a *desktop) chatStepGroupView(c *ui.Context, row flowRow) {
 	root := ui.Column(c.Key("step-root/" + a.sessionID + "/" + row.key)).FillWidth()
 	state := ui.Local(root, "step-scroll", func() stepGroupScrollState { return stepGroupScrollState{} })
 	fonts := a.chatFonts()
-	active := !row.stepClosed && !c.Preferences().ReduceMotion
+	active := !row.stepClosed && title != "" && !c.Preferences().ReduceMotion && !c.WindowHidden() && !c.Instant()
 	var progress float32
 	if active {
-		progress = root.Loop("step-title-shimmer", 1500*time.Millisecond, ui.Linear)
+		// The highlight is off the text for the last half second. Skip
+		// those frames instead of keeping the entire conversation repainting.
+		const cycle = 1500 * time.Millisecond
+		if state.sweepStart.IsZero() {
+			state.sweepStart = c.Now()
+		}
+		elapsed := c.Now().Sub(state.sweepStart) % cycle
+		progress = float32(elapsed) / float32(cycle)
+		if elapsed < time.Second {
+			c.After(time.Second / 60)
+		} else {
+			c.After(cycle - elapsed)
+		}
+	} else {
+		state.sweepStart = time.Time{}
 	}
 	root.Children(func() {
 		header := ui.ButtonBase(c.Key("step-header/" + row.key)).Row().Justify(ui.Start).FillWidth().
@@ -113,23 +128,27 @@ func chatStepGroupTitle(c *ui.Context, fonts chatFontPreferences, title string, 
 	} else {
 		sweep = 1
 	}
-	runes := []rune(title)
-	widths := make([]float32, len(runes))
+	// Borrow each glyph's UTF-8 slice from the title. Avoid creating a
+	// separate string per character on every frame of the sweep.
+	spans := make([]ui.Span, 0, utf8.RuneCountInString(title))
+	widths := make([]float32, 0, cap(spans))
 	total := float32(0)
-	for i, r := range runes {
-		width := float32(utf8.RuneLen(r)) * .5
+	for len(title) > 0 {
+		r, size := utf8.DecodeRuneInString(title)
+		width := float32(size) * .5
 		if r >= 0x2E80 {
 			width = 1
 		}
 		if r == ' ' {
 			width = .3
 		}
-		widths[i] = max(width, .2)
-		total += widths[i]
+		spans = append(spans, ui.Span{Text: title[:size]})
+		title = title[size:]
+		widths = append(widths, width)
+		total += width
 	}
-	spans := make([]ui.Span, 0, len(runes))
 	at := float32(0)
-	for i, r := range runes {
+	for i := range spans {
 		center := (at + widths[i]/2) / total
 		local := center - sweep
 		intensity := float32(0)
@@ -146,7 +165,7 @@ func chatStepGroupTitle(c *ui.Context, fonts chatFontPreferences, title string, 
 		if intensity > 0 {
 			color = base.Mix(highlight, intensity)
 		}
-		spans = append(spans, ui.Span{Text: string(r), Color: color})
+		spans[i].Color = color
 		at += widths[i]
 	}
 	return ui.RichText(c, spans...).Font(fonts.textFamily).FontSize(14).FixedLineHeight(24).SingleLine()

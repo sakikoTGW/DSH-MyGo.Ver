@@ -71,7 +71,7 @@ func shelfCombinationHint(c *ui.Context, b ui.Element, d shelfDrag) {
 	if len(d.items) == 1 && d.items[0].Kind == shelf.Prompt {
 		label = localizedText(c, "用提示词准备草稿", "Use prompt in draft") + " · " + shelf.Preview(d.items[0].Title(), 16)
 	}
-	b.Background(shelfTint(c)).TextColor(shelfAccent(c))
+	b.Background(c.Theme().SurfacePressed).TextColor(c.Theme().Text)
 	r := b.Bounds()
 	w, _ := c.Size()
 	if w < 120 || r.W == 0 {
@@ -87,9 +87,8 @@ func shelfCombinationHint(c *ui.Context, b ui.Element, d shelfDrag) {
 		}
 	}
 	ui.Overlay(c, func() {
-		ui.Row(c).Absolute().Left(x).Top(y).MaxWidth(min(278, w-12)).
-			Padding(6, 10).Radius(10).IgnoreInput(true).Background(c.Theme().Surface).Border(1, shelfAccent(c)).Children(func() {
-			appText(c, label).FontSize(12).SingleLine().MinWidth(0)
+		chatDropTip(ui.Row(c)).Absolute().Left(x).Top(y).MaxWidth(min(278, w-12)).Children(func() {
+			appText(c, label).FontSize(13).FixedLineHeight(18).TextColor(hoverCardLabelPrimary).SingleLine().MinWidth(0)
 		})
 	})
 }
@@ -98,36 +97,34 @@ func shelfRevealDeadline(c *ui.Context) *time.Time {
 	return ui.Local(c.Root(), "shelf-caption-actions", func() time.Time { return time.Time{} })
 }
 
+// The caption is drawn before the sidebar and editor. Once a more specific
+// target is picked, remove the earlier actions on the next paint.
+func dismissShelfCaption(c *ui.Context) {
+	until := shelfRevealDeadline(c)
+	if !until.IsZero() {
+		*until = time.Time{}
+		c.Invalidate()
+	}
+}
+
 // A value target on the root must deliver a real operation. Only a mounted
 // composer registers it, so unrelated pages cannot claim successful drops.
-func (a *desktop) shelfWindowTarget(c *ui.Context, target ui.Element) (bool, bool) {
+func (a *desktop) shelfWindowTarget(c *ui.Context, target ui.Element) (shelfDrag, bool, bool) {
 	if !mygoExtras {
-		return false, false
+		return shelfDrag{}, false, false
 	}
 	d, over, drop := shelfDrop(target, false)
 	if drop {
-		*shelfRevealDeadline(c) = time.Time{}
-		a.localShelf().take(d, shelfIntent{insert: true})
+		dismissShelfCaption(c)
+		a.dropIntoComposer(c, d)
 	} else if over {
 		until := shelfRevealDeadline(c)
 		if !c.Now().Before(*until) {
 			c.Invalidate()
 		}
 		*until = c.Now().Add(640 * time.Millisecond)
-		label := localizedText(c, "松开放入当前草稿 · Esc 取消", "Drop into current draft · Esc to cancel")
-		if !a.shelfCanInsert() {
-			label = localizedText(c, "当前对话不可编辑", "This conversation is read-only")
-		}
-		w, _ := c.Size()
-		ui.Overlay(c, func() {
-			ui.Box(c).Absolute().Left(0).Top(56).Width(w).Center().IgnoreInput(true).Children(func() {
-				ui.Row(c).Background(c.Theme().Surface).Border(1, shelfAccent(c)).Radius(9).Padding(7, 12).Children(func() {
-					appText(c, label).FontSize(13).SingleLine()
-				})
-			})
-		})
 	}
-	return over, drop
+	return d, over, drop
 }
 
 // Reveal actions in the otherwise unused caption only for the duration of
@@ -142,7 +139,7 @@ func (a *desktop) shelfCaptionTargets(c *ui.Context, over, dropped bool) {
 	if over {
 		*until = c.Now().Add(640 * time.Millisecond)
 	}
-	if dropped {
+	if dropped || c.KeyDown(ui.KeyEscape) {
 		*until = time.Time{}
 	}
 	if until.IsZero() {
@@ -170,10 +167,10 @@ func (a *desktop) shelfCaptionTargets(c *ui.Context, over, dropped bool) {
 			if width < 835 && i == 2 {
 				break
 			}
-			zone := ui.Box(c).Label(t.label).Padding(0, 10).Height(28).Center().Radius(7).Background(shelfTint(c)).TextColor(shelfAccent(c))
+			zone := ui.Box(c).Label(t.label).Padding(0, 10).Height(28).Center().Radius(7).Background(c.Theme().SurfaceHover).TextColor(c.Theme().Text)
 			d, hover, drop := shelfDrop(zone, true)
 			if hover {
-				zone.Background(shelfAccent(c)).TextColor(c.Theme().Background)
+				zone.Background(c.Theme().SurfacePressed)
 				*until = c.Now().Add(640 * time.Millisecond)
 			}
 			zone.Children(func() { appText(c, t.label).FontSize(13).SingleLine() })

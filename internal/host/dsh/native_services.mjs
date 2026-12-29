@@ -14,7 +14,7 @@ import { installNativeMCPManager } from "./native_mcp.mjs";
  * @param options - which plane this runtime owns, and the Session reader
  *   (native_compat.mjs createSessionInspector) the action cards fold.
  */
-export async function installNativeServices(root, { administration, inspect }) {
+export async function installNativeServices(root, { administration, inspect, followers, emitEvent }) {
   // Both planes load enabled bundles. Their CLI/MCP contributions must have
   // the official Host registries, even though only administration watches UI.
   await installNativeMCPManager(root);
@@ -25,7 +25,7 @@ export async function installNativeServices(root, { administration, inspect }) {
   if (!administration) {
     // A project runtime owns sessions, so Session reading and the action-card
     // decision log belong here.
-    const sessionStatus = installNativeSessionStatus(root);
+    const sessionStatus = installNativeSessionStatus(root, { followers, emitEvent });
     await mount(root, "native-session-status", { sessionStatus });
     // The compatibility constructors register skills and lifecycle hooks
     // immediately. A disabled official row also owns the decision to opt out.

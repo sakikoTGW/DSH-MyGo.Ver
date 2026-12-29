@@ -13,16 +13,22 @@ import (
 // corners) that opens a 264px panel with the reading, the used/window figures,
 // and a 4px occupancy bar. The breakdown legend only renders when the
 // contextBreakdown projection exists, which our bridge does not project yet.
-var contextRingCache = map[int]*ui.SVG{}
+type contextRingKey struct {
+	percent int
+	dark    bool
+}
 
-func contextRingSVG(percent int) *ui.SVG {
+var contextRingCache = map[contextRingKey]*ui.SVG{}
+
+func contextRingSVG(percent int, dark bool) *ui.SVG {
 	if percent < 0 {
 		percent = 0
 	}
 	if percent > 100 {
 		percent = 100
 	}
-	if cached, ok := contextRingCache[percent]; ok {
+	key := contextRingKey{percent, dark}
+	if cached, ok := contextRingCache[key]; ok {
 		return cached
 	}
 	// Ring geometry from ContextMeter.tsx:14-19: 14px viewBox, r 5.5, 2px
@@ -30,15 +36,18 @@ func contextRingSVG(percent int) *ui.SVG {
 	const radius = 5.5
 	circumference := 2 * math.Pi * radius
 	dash := circumference * float64(percent) / 100
-	// Track uses --dsw-alias-border-l3 (white 12%), fill --dsw-alias-label-tertiary.
+	track, ink := "#ffffff1f", "#81858c"
+	if !dark {
+		track, ink = "#0000001f", "#61666b"
+	}
 	markup := fmt.Sprintf(
-		`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14"><circle cx="7" cy="7" r="%.1f" fill="none" stroke="#ffffff1f" stroke-width="2"/><circle cx="7" cy="7" r="%.1f" fill="none" stroke="#81858c" stroke-width="2" stroke-linecap="round" stroke-dasharray="%.4f %.4f" transform="rotate(-90 7 7)"/></svg>`,
-		radius, radius, dash, circumference)
+		`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14"><circle cx="7" cy="7" r="%.1f" fill="none" stroke="%s" stroke-width="2"/><circle cx="7" cy="7" r="%.1f" fill="none" stroke="%s" stroke-width="2" stroke-linecap="round" stroke-dasharray="%.4f %.4f" transform="rotate(-90 7 7)"/></svg>`,
+		radius, track, radius, ink, dash, circumference)
 	svg, err := ui.ParseSVG([]byte(markup))
 	if err != nil {
 		return nil
 	}
-	contextRingCache[percent] = svg
+	contextRingCache[key] = svg
 	return svg
 }
 
@@ -55,10 +64,10 @@ func (a *desktop) contextMeter(c *ui.Context) {
 		pill.Background(c.Theme().SurfaceHover)
 	}
 	pill.Children(func() {
-		if ring := contextRingSVG(percent); ring != nil {
+		if ring := contextRingSVG(percent, c.Theme().Dark); ring != nil {
 			ui.Image(c, ring).Size(14, 14).Fit(ui.Contain)
 		}
-		appText(c, fmt.Sprintf("%d%%", percent)).FontSize(12).FixedLineHeight(20).TextColor(labelCaption)
+		appText(c, fmt.Sprintf("%d%%", percent)).FontSize(12).FixedLineHeight(20).TextColor(footerInk(c))
 	})
 	if pill.Clicked() {
 		a.contextMeterOpen = !a.contextMeterOpen

@@ -321,6 +321,13 @@ func (a *pocketAlbum) online(ctx context.Context, c pocketSourceClient, t pocket
 		return
 	}
 	source, id, _ := strings.Cut(t.ID, ":")
+	if source == "program" {
+		_, audioID, ok := pocketProgramIDs(t.ID)
+		if ok {
+			a.onlineCover(ctx, c, "netease", audioID)
+		}
+		return
+	}
 	// Independent requests. Publish the first result without holding lyrics
 	// behind a slow cover CDN, or delaying artwork for a missing lyric.
 	cover := make(chan pocketAlbum, 1)

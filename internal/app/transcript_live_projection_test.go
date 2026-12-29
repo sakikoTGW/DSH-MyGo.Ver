@@ -49,6 +49,46 @@ func TestLiveReplyProjectionReusesPrefix(t *testing.T) {
 	}
 }
 
+func TestLiveReasoningUpdatesOnlyProcessTail(t *testing.T) {
+	for _, mode := range []string{"compact", "standard", "detailed", "verbose"} {
+		t.Run(mode, func(t *testing.T) {
+			a := &desktop{}
+			a.settings.drafts = map[string]map[string]any{"ui-chat": {"transcriptView": mode}}
+			a.sessionMeta.messageTurns = map[int64]int{1: 1, 2: 1}
+			tr := &a.transcript
+			tr.set([]transcriptMessage{
+				{ID: "1", Role: "user", Kind: "text", Text: "问题"},
+				{ID: "2", Role: "assistant", Kind: "reasoning", Text: "上一段"},
+			})
+			for i, delta := range []string{"正在", "分析", "中", "。"} {
+				tr.acceptChunk("reply", i, streamChunk{Type: "reasoning-delta", Text: delta}, nil)
+				before := tr.chat
+				checkLiveReplyProjection(t, a)
+				if i != 0 && (before == nil || tr.chat != before) {
+					t.Fatal("rebuilt unchanged process prefix")
+				}
+			}
+			last := tr.chat.rows[len(tr.chat.rows)-1]
+			if len(last.messages) != 2 || last.messages[0].Text != "上一段" || last.messages[1].Text != "正在分析中。" {
+				t.Fatal("patched the wrong process member")
+			}
+		})
+	}
+}
+
+func TestLiveReplyInterleavedDeltasKeepSnapshots(t *testing.T) {
+	var tr transcript
+	tr.chunk("reply", 0, "初始")
+	tr.chunk("reply", 1, "消息")
+	first := tr.rows[0].Text
+	tr.acceptChunk("reply", 2, streamChunk{Type: "reasoning-delta", Index: 1, Text: "进度"}, nil)
+	tr.chunk("reply", 3, "一")
+	tr.acceptChunk("reply", 4, streamChunk{Type: "reasoning-delta", Index: 1, Text: "二"}, nil)
+	if first != "初始消息" || tr.rows[0].Text != "初始消息一" || tr.rows[1].Text != "进度二" {
+		t.Fatal("interleaved text or reasoning mutated an older snapshot")
+	}
+}
+
 func TestLiveReplyProjectionFallsBack(t *testing.T) {
 	for _, name := range []string{"non-tail", "reasoning", "attachment", "hidden-tail"} {
 		t.Run(name, func(t *testing.T) {
@@ -61,6 +101,10 @@ func TestLiveReplyProjectionFallsBack(t *testing.T) {
 			}
 			tr.acceptChunk("reply", 1, block, nil)
 			switch name {
+			case "reasoning":
+				// Once the answer begins, the earlier reasoning block no longer
+				// owns the live tail.
+				tr.acceptChunk("reply", 2, streamChunk{Type: "text-delta", Index: 2, Text: "answer"}, nil)
 			case "non-tail":
 				block.Index = 0
 			case "attachment":
@@ -73,7 +117,7 @@ func TestLiveReplyProjectionFallsBack(t *testing.T) {
 			tail := &old[len(old)-1].messages[0]
 			before := tail.Text
 			block.Text = " delta"
-			tr.acceptChunk("reply", 2, block, nil)
+			tr.acceptChunk("reply", 3, block, nil)
 			if tr.chat != nil || tail.Text != before {
 				t.Fatal("delta patched an ineligible cached row")
 			}

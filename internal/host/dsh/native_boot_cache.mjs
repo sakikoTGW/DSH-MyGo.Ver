@@ -8,7 +8,8 @@ import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export * from "node:fs";
-export { default } from "node:fs";
+let bootFS = fs;
+export { bootFS as default };
 export let existsSync = fs.existsSync;
 export let readFileSync = fs.readFileSync;
 export let realpathSync = fs.realpathSync;
@@ -27,8 +28,9 @@ function unchanged(a, b) {
 
 export function createBootCache(runtimeRoot, io = fs) {
   const root = join(runtimeRoot, "node_modules");
+  const versionFile = join(root, "@deepseek-ai", "dsh-app-boot", "package.json");
   const prefix = root + sep;
-  const dirs = new Map(), manifests = new Map();
+  const dirs = new Map(), manifests = new Map(), parents = new Map();
   let active = io.realpathSync.native(root) === root;
   const stat = path => {
     try { return io.lstatSync(path, { bigint: true }); }
@@ -44,6 +46,44 @@ export function createBootCache(runtimeRoot, io = fs) {
     dirs.delete(path);
     manifests.delete(path + sep + "package.json");
   }
+  // Native realpath opens a handle per package on Windows. For siblings
+  // under one canonical parent, enumerate the actual long names once. Keep
+  // native resolution for the first child, links, aliases and uncommon scopes.
+  function parentState(parent) {
+    const info = stat(parent);
+    if (!info?.isDirectory() || !info.ino) return;
+    const old = parents.get(parent);
+    if (old && unchanged(old.info, info)) return old;
+    try {
+      if (io.realpathSync.native(parent) !== parent || io.realpathSync(parent) !== parent) return;
+      const state = { info };
+      parents.set(parent, state);
+      return state;
+    } catch { return; }
+  }
+  const scope = join(root, "@deepseek-ai");
+  const installation = stat(runtimeRoot);
+  function packageParent(parent) {
+    const current = stat(runtimeRoot);
+    if (!installation?.isDirectory() || !current?.isDirectory() || !unchanged(installation, current)) return;
+    const base = parentState(root);
+    if (!base || parent === root) return base;
+    return parentState(parent);
+  }
+  function listed(path, parent, state) {
+    if (parent !== root && parent !== scope) return false;
+    if (!state.names) {
+      state.names = new Set();
+      try {
+        const entries = io.readdirSync(parent, { withFileTypes: true });
+        if (parentState(parent) !== state) return false;
+        for (const entry of entries) {
+          if (entry.isDirectory() && !entry.isSymbolicLink()) state.names.add(entry.name);
+        }
+      } catch { return false; }
+    }
+    return state.names.has(path.slice(parent.length + 1));
+  }
   // On Windows a single stat is cheaper than existsSync's access check
   // followed by stat. Always follow links, never cache a miss, and let the
   // native check decide any ambiguous errors (including access failures).
@@ -54,24 +94,45 @@ export function createBootCache(runtimeRoot, io = fs) {
     }
     return io.existsSync(path);
   }
-  function realpath(path, ...options) {
-    if (!active || options.length || !eligible(path)) return io.realpathSync.native(path, ...options);
+  function canonical(path, fallback, options) {
+    if (!active || options.length || !eligible(path)) return fallback(path, ...options);
     const info = stat(path);
-    if (!info?.isDirectory() || !info.ino) {
+    const parent = dirname(path);
+    const state = packageParent(parent);
+    if (!state || !info?.isDirectory() || !info.ino) {
       forget(path);
-      return io.realpathSync.native(path);
+      return fallback(path);
     }
     const old = dirs.get(path);
-    if (old && unchanged(old, info)) return path;
+    if (old?.state === state && unchanged(old.info, info)) return path;
     if (old) forget(path);
-    const canonical = io.realpathSync.native(path);
-    if (canonical === path) dirs.set(path, info);
-    return canonical;
+    const first = !state.probed;
+    state.probed = true;
+    if (!first && listed(path, parent, state)) {
+      dirs.set(path, { state, info });
+      return path;
+    }
+    const resolved = fallback(path);
+    // The JavaScript implementation preserves input casing on Windows.
+    // It cannot attest a canonical native spelling on its own.
+    if (fallback === io.realpathSync.native && resolved === path) dirs.set(path, { state, info });
+    return resolved;
   }
+  function realpath(path, ...options) { return canonical(path, io.realpathSync.native, options); }
+  function jsRealpath(path, ...options) { return canonical(path, io.realpathSync, options); }
   function read(path, ...options) {
     if (!active || options.length !== 1 || options[0] !== "utf8" || typeof path !== "string" ||
-        !path.endsWith(sep + "package.json") || !dirs.has(dirname(path))) {
+        !path.endsWith(sep + "package.json")) {
       return io.readFileSync(path, ...options);
+    }
+    // Compatibility checks read the boot module's own manifest directly,
+    // before the resolver has visited its directory. Apply the same canonical
+    // path check here, without broadening caching to nested or linked packages.
+    const dir = dirname(path);
+    if (!dirs.has(dir)) {
+      if (path !== versionFile) return io.readFileSync(path, "utf8");
+      try { realpath(dir); } catch { /* let readFileSync report the actual error */ }
+      if (!dirs.has(dir)) return io.readFileSync(path, "utf8");
     }
     const info = stat(path);
     if (!info?.isFile() || !info.ino) {
@@ -79,17 +140,23 @@ export function createBootCache(runtimeRoot, io = fs) {
       return io.readFileSync(path, "utf8");
     }
     const old = manifests.get(path);
-    if (old && unchanged(old.info, info)) return old.text;
+    if (old && unchanged(old.info, info)) {
+      const entry = dirs.get(dir);
+      const current = stat(dir);
+      if (entry && current?.isDirectory() && unchanged(entry.info, current) &&
+          packageParent(dirname(dir)) === entry.state) return old.text;
+    }
     if (old) {
-      forget(dirname(path));
+      forget(dir);
       return io.readFileSync(path, "utf8");
     }
     const text = io.readFileSync(path, "utf8");
     manifests.set(path, { info, text });
     return text;
   }
-  return { exists, realpath, read, clear() {
+  return { exists, realpath, jsRealpath, read, clear() {
     active = false;
+    parents.clear();
     dirs.clear();
     manifests.clear();
   } };
@@ -125,10 +192,14 @@ export async function loadProfileBoot(url, runtimeRoot, appBootURL) {
   if (!linked) return sdk;
   existsSync = cache.exists;
   readFileSync = cache.read;
-  realpathSync = Object.assign(function (...args) { return fs.realpathSync(...args); }, { native: cache.realpath });
+  // getDshRuntimeVersion uses the default import. Change only this private
+  // binding, never the shared node:fs object seen by plugins.
+  realpathSync = Object.assign(cache.jsRealpath, { native: cache.realpath });
+  bootFS = Object.create(fs, { readFileSync: { value: cache.read }, realpathSync: { value: realpathSync } });
   function releaseBootCache() {
     clearTimeout(timer);
     cache.clear();
+    bootFS = fs;
     existsSync = fs.existsSync;
     readFileSync = fs.readFileSync;
     realpathSync = fs.realpathSync;

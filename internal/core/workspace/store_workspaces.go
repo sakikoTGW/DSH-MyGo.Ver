@@ -44,8 +44,13 @@ func (s *Store) Activate(path string) (Project, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := cloneState(s.state)
 	index := s.index(canonical)
+	// Startup reactivates the saved directory. Validate it above, but avoid
+	// cloning and flushing every project's drafts when nothing changed.
+	if index >= 0 && s.state.SelectedPath == canonical {
+		return cloneProject(s.state.Projects[index]), nil
+	}
+	next := cloneState(s.state)
 	var project Project
 	if index >= 0 {
 		project = next.Projects[index]

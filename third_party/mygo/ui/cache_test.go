@@ -152,6 +152,22 @@ func TestCacheAreaClipped(t *testing.T) {
 	}
 }
 
+func TestCacheShortWideRow(t *testing.T) {
+	var st *state
+	tt := coreNewTester(func(c *context) {
+		st = coreBox(c).Size(548, 22).Cache().Children(func() {
+			coreText(c, "File   项目说明.md").FontSize(14)
+		}).st
+	}, 600, 120)
+	for _, scale := range []float32{1, 1.25, 1.5, 2} {
+		tt.SetScale(scale)
+		w, h := st.effectLayer.Size()
+		if w < int(548*scale) || h < int(22*scale) || h%16 != 0 || h >= 64 && scale == 1 {
+			t.Fatalf("scale %v, unexpected row layer %d×%d", scale, w, h)
+		}
+	}
+}
+
 // TestCacheKeepsBlur: a blurred element kept by Cache renders into its
 // bitmap once, while the frames after it paint the window again.
 func TestCacheKeepsBlur(t *testing.T) {

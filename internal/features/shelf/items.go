@@ -51,8 +51,8 @@ type Item struct {
 	Language string `json:"language,omitempty"`
 	Origin   Origin `json:"origin,omitzero"`
 	Pinned   bool   `json:"pinned,omitempty"`
-	// Only a prompt can have materials. Their immutable snapshot is stored
-	// with the prompt so editing/removing a loose note cannot rewrite a task.
+	// Prompts keep snapshots of their sources. Ordinary notes can keep
+	// local file references. Neither may contain nested materials.
 	Materials *Collection `json:"materials,omitempty"`
 }
 
@@ -253,16 +253,32 @@ func (v Item) validate() error {
 		return ErrItem
 	}
 	if v.Materials != nil {
-		if v.Kind != Prompt || len(v.Sources()) == 0 {
+		note := v.Kind == Text && o.Job == ""
+		if (!note && v.Kind != Prompt) || len(v.Sources()) == 0 {
 			return ErrItem
 		}
-		if len(v.Sources()) > MaxBatch {
+		limit := MaxBatch
+		if note {
+			limit-- // The note's own text also becomes one source.
+		}
+		if len(v.Sources()) > limit {
 			return ErrBatch
 		}
 		seen := make(map[string]bool, len(v.Sources()))
 		for _, part := range v.Sources() {
 			if part.Materials != nil || part.Kind == Prompt || !part.Pinned || seen[part.ID] {
 				return ErrItem
+			}
+			if note {
+				if part.ID == v.ID || (part.Kind != File && part.Kind != Image) || part.Asset != "" {
+					return ErrItem
+				}
+				// The regular file validator checks absolute paths. Notes
+				// additionally exclude network shares, devices and streams.
+				volume := filepath.VolumeName(part.Path)
+				if (volume != "" && (len(volume) != 2 || volume[1] != ':')) || strings.Contains(part.Path[len(volume):], ":") {
+					return ErrPath
+				}
 			}
 			if err := part.validate(); err != nil {
 				return err
@@ -310,6 +326,59 @@ func (v Item) validate() error {
 }
 
 type Collection []Item
+
+func notePathKey(path string) string {
+	path = filepath.Clean(path)
+	if filepath.VolumeName(path) != "" {
+		return strings.ToLower(path)
+	}
+	return path
+}
+
+// ExpandNotes makes note bodies and their local attachments peers for
+// composition or inclusion in a prompt. Keep the first occurrence of each
+// attached path, including files selected separately. The result is read-only
+// and may exceed MaxBatch when multiple notes are combined.
+func (items Collection) ExpandNotes() Collection {
+	var attached map[string]bool
+	for _, v := range items {
+		if v.Kind == Text && len(v.Sources()) != 0 {
+			if attached == nil {
+				attached = make(map[string]bool)
+			}
+			for _, part := range v.Sources() {
+				attached[notePathKey(part.Path)] = false
+			}
+		}
+	}
+	if attached == nil {
+		return items
+	}
+	out := make(Collection, 0, len(items)+len(attached))
+	add := func(v Item) {
+		if (v.Kind == File || v.Kind == Image) && v.Path != "" {
+			key := notePathKey(v.Path)
+			if seen, ok := attached[key]; ok {
+				if seen {
+					return
+				}
+				attached[key] = true
+			}
+		}
+		out = append(out, v)
+	}
+	for _, v := range items {
+		if v.Kind != Text || len(v.Sources()) == 0 {
+			add(v)
+			continue
+		}
+		out = append(out, v.WithSources(nil))
+		for _, part := range v.Sources() {
+			add(part)
+		}
+	}
+	return out
+}
 
 func (items Collection) Get(id string) (Item, bool) {
 	for _, v := range items {
@@ -379,8 +448,18 @@ func sameMaterial(a, b Item) bool {
 		}
 		return a.Path == b.Path && a.Origin == b.Origin
 	}
-	return a.Text == b.Text && a.Origin == b.Origin && a.Language == b.Language &&
-		(a.Kind != Prompt || a.Name == b.Name && slices.Equal(a.Sources(), b.Sources()))
+	if a.Text != b.Text || a.Origin != b.Origin || a.Language != b.Language {
+		return false
+	}
+	switch a.Kind {
+	case Prompt:
+		return a.Name == b.Name && slices.Equal(a.Sources(), b.Sources())
+	case Text:
+		return slices.EqualFunc(a.Sources(), b.Sources(), func(x, y Item) bool {
+			return x.Kind == y.Kind && x.Origin == y.Origin && notePathKey(x.Path) == notePathKey(y.Path)
+		})
+	}
+	return true
 }
 
 // Add returns a new collection. Reject the whole transfer when any item

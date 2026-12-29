@@ -33,6 +33,8 @@ type officialShortcutState struct {
 	document                          officialShortcutDocument
 	usingDefaults                     bool
 	revision                          uint64
+	labelRevision                     uint64
+	builtinLabels                     map[string]string
 	editor                            officialShortcutEditor
 	resetAll                          bool
 	resetRevision                     uint64
@@ -112,6 +114,20 @@ func (a *desktop) shortcutBinding(id string) *officialShortcutBinding {
 
 func (a *desktop) shortcutKeysLabel(id string) string {
 	s := a.shortcutState()
+	// Search asks for several built-in hints every frame. Their displayed
+	// bindings depend on the accepted document, not on live conflicts. Keep
+	// plugin lookups and actual shortcut dispatch on the dynamic catalogue.
+	if s.builtinLabels == nil || s.labelRevision != s.revision {
+		defs := officialShortcutDefinitions(s.platform)
+		s.builtinLabels = make(map[string]string, len(defs))
+		for _, row := range effectiveOfficialShortcuts(defs, s.document, s.platform) {
+			s.builtinLabels[row.ID] = officialShortcutLabel(row.Binding, s.platform)
+		}
+		s.labelRevision = s.revision
+	}
+	if label, ok := s.builtinLabels[id]; ok {
+		return label
+	}
 	for _, row := range a.shortcutRows() {
 		if row.ID == id {
 			return officialShortcutLabel(row.Binding, s.platform)

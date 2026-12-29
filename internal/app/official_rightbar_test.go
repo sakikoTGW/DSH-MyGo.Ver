@@ -265,7 +265,7 @@ func TestBackgroundJobsWithoutRosterReportsGap(t *testing.T) {
 	view := ui.NewTester(func(c *ui.Context) {
 		ui.Column(c).Fill().Children(func() { a.sessionPanelSections(c, 420) })
 	}, 320, 600)
-	if !view.HasText("后台任务名册未接入") {
+	if !view.HasText("未连接到 DSH，暂时无法查看后台任务。") || !view.HasText("技术详情") || view.HasText("job/list") {
 		t.Fatalf("the jobs section did not state the missing roster: %v", view.Texts())
 	}
 }

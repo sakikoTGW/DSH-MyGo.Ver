@@ -17,17 +17,21 @@ func init() {
 	}})
 }
 
-func (a *desktop) HostCommandContext() slots.CommandContext {
-	state := slots.CommandContext{
+func (a *desktop) HostCommandSummary() slots.CommandContext {
+	return slots.CommandContext{
 		CanPickProject: a.store != nil,
 		Connected:      a.client != nil,
 		Connecting:     a.connecting,
 		Running:        a.isRunning(),
 		ProjectPath:    a.project.Path,
 		SessionID:      a.sessionID,
-		Projects:       make([]slots.CommandTarget, 0, len(a.projects)),
-		Sessions:       make([]slots.CommandTarget, 0, len(a.sessions)),
 	}
+}
+
+func (a *desktop) HostCommandContext() slots.CommandContext {
+	state := a.HostCommandSummary()
+	state.Projects = make([]slots.CommandTarget, 0, len(a.projects))
+	state.Sessions = make([]slots.CommandTarget, 0, len(a.sessions))
 	for _, project := range a.projects {
 		state.Projects = append(state.Projects, slots.CommandTarget{ID: project.Path, Title: project.Name})
 	}

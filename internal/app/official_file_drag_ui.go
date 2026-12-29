@@ -167,3 +167,34 @@ func (a *desktop) mountOriginalFileDrag(c *ui.Context, target ui.Element, source
 		}
 	}})
 }
+
+// mountLocalFileDrag treats an ordinary filesystem path as a native file,
+// independent of the optional Pocket shelf. Validate it at gesture time:
+// a retained conversation can outlive a moved or deleted output file.
+func (a *desktop) mountLocalFileDrag(c *ui.Context, target ui.Element, source fileActionSource) {
+	if a.shelfEnabled() {
+		if payload := a.shelfFilePayload(source); len(payload.items) > 0 {
+			target.Drag(payload)
+		}
+	}
+	if a.window == nil {
+		return // headless shelf interactions use the typed value only
+	}
+	target.DragDataFrom(func() transfer.Data {
+		path, ok := a.fileActionPath(source)
+		if !ok {
+			a.notice = fileActionText(c, "无法保存文件，请检查源文件和目标位置后重试")
+			return transfer.Data{}
+		}
+		data, err := transfer.FileData(path)
+		if err != nil {
+			a.notice = err.Error()
+			return transfer.Data{}
+		}
+		return data
+	}, transfer.DragOptions{Operations: transfer.Copy, Done: func(result transfer.Result) {
+		if result.Err != nil {
+			a.notice = result.Err.Error()
+		}
+	}})
+}

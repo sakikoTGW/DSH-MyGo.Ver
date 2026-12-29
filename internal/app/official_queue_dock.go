@@ -200,8 +200,8 @@ func (a *desktop) pendingSteering() []sessionQueuedItem {
 	return append(rows, t.steering...)
 }
 
-// The Host owns ordering and mutations. Until it publishes the occurrence,
-// show the submission in the dock, with no editable Host ID.
+// Both Chat and the compact dock use the same queue. Until the Host publishes
+// an occurrence, show its local content without an editable Host ID.
 func (a *desktop) queueDockRows() []sessionQueuedItem {
 	var rows []sessionQueuedItem
 	if inbox := a.sessionMeta.Inbox; inbox != nil {
@@ -229,7 +229,8 @@ func (a *desktop) queueDockRows() []sessionQueuedItem {
 			}
 			continue
 		}
-		item := sessionQueuedItem{ID: echo.id, RPCID: echo.rpcID, Text: echo.text, Pending: true}
+		item := sessionQueuedItem{ID: echo.id, RPCID: echo.rpcID, Text: echo.text, Pending: true,
+			SourceKind: "user", Attachments: t.rows[i].Attachments}
 		for _, att := range t.rows[i].Attachments {
 			item.Files++
 			item.Names = append(item.Names, att.Name)
@@ -239,20 +240,52 @@ func (a *desktop) queueDockRows() []sessionQueuedItem {
 	return rows
 }
 
-func (a *desktop) queueDock(c *ui.Context) {
-	rows := a.queueDockRows()
-	if len(rows) == 0 {
+func (item sessionQueuedItem) chatKey() string {
+	if item.RPCID != "" {
+		return "pending:rpc:" + item.RPCID
+	}
+	return "pending:id:" + item.ID
+}
+
+func (a *desktop) pendingInputView(c *ui.Context, item sessionQueuedItem, queued bool, state *queueDockState, mutable bool) {
+	editable := queued && mutable && state != nil && !item.Pending
+	if queued && item.SourceKind != "" && item.SourceKind != "user" {
+		// Other inbox sources must not be presented as the user's words.
+		if state != nil {
+			a.queueDockRow(c, state, item, true, editable)
+		}
 		return
 	}
-	root := ui.Column(c).Key("queue-dock/"+a.sessionID).FillWidth().Padding(0, 16)
-	state := ui.Local(root, "queue-dock", func() queueDockState {
-		return queueDockState{EditingID: ""}
+	if editable && state.EditingID == item.ID {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
+			a.queueEditControls(c, state, item)
+		})
+		return
+	}
+	m := transcriptMessage{ID: item.chatKey(), Role: "user", Text: item.Text, Attachments: item.Attachments}
+	if len(m.Attachments) == 0 {
+		m.Text = item.preview(c)
+	}
+	a.userBubble(c, m, func() {
+		ui.Row(c).Height(28).AlignItems(ui.Center).Gap(4).Children(func() {
+			label := localizedText(c, "等待下一步处理", "Waiting for the next step")
+			if item.Pending {
+				label = localizedText(c, "发送中…", "Sending…")
+			} else if queued {
+				label = localizedText(c, "已排队", "Queued")
+			}
+			small(c, label).FontSize(12).FixedLineHeight(28).TextColor(c.Theme().TextMuted)
+			if editable {
+				a.queueActions(c, state, item)
+			}
+		})
 	})
-	if state == nil {
-		return
-	}
+}
+
+func (a *desktop) queueControls(root ui.Element, rows []sessionQueuedItem) (*queueDockState, bool) {
+	state := ui.Local(root, "queue-dock/"+a.sessionID, func() queueDockState { return queueDockState{} })
 	mutable := a.client != nil && a.sessionID != "" && !a.readOnlySession && a.canManageQueue()
-	if state.EditingID != "" {
+	if state != nil && state.EditingID != "" {
 		valid := false
 		for _, item := range rows {
 			if item.ID == state.EditingID && mutable && item.editable() {
@@ -263,6 +296,19 @@ func (a *desktop) queueDock(c *ui.Context) {
 		if !valid {
 			state.EditingID, state.EditText = "", ""
 		}
+	}
+	return state, mutable
+}
+
+func (a *desktop) queueDock(c *ui.Context) {
+	rows := a.queueDockRows()
+	if len(rows) == 0 {
+		return
+	}
+	root := ui.Column(c).Key("queue-dock/"+a.sessionID).FillWidth().Padding(0, 16)
+	state, mutable := a.queueControls(root, rows)
+	if state == nil {
+		return
 	}
 	interacting := state.EditingID != "" || state.Busy != ""
 	expanded := len(rows) == 1 || state.Expanded || interacting
@@ -315,25 +361,7 @@ func (a *desktop) queueDockRow(c *ui.Context, state *queueDockState, item sessio
 			glyph(c, "queue-outline-regular", 14).TextColor(c.Theme().TextMuted)
 		}
 		if state.EditingID == item.ID {
-			ui.TextInput(c, &state.EditText).Label(officialText(c, "编辑排队消息")).
-				FillWidth().Height(32).Grow(1).MinWidth(0).Disabled(state.Busy != "")
-			actionButton(c, "check-outline-regular", officialText(c, "保存排队消息"), state.Busy != "" || strings.TrimSpace(state.EditText) == "", func() {
-				if !item.editable() || state.Busy != "" || strings.TrimSpace(state.EditText) == "" {
-					return
-				}
-				editingID, editText := state.EditingID, state.EditText
-				a.updateQueuedItem(state, item, map[string]any{
-					"kind":    "edit",
-					"content": []any{map[string]any{"type": "text", "text": state.EditText}},
-				}, officialText(c, "保存排队消息"), editingID, editText, func() {
-					a.transcript.editEcho(item.RPCID, editText)
-				})
-			})
-			actionButton(c, "close-outline-regular", officialText(c, "取消编辑"), state.Busy != "", func() {
-				if state.Busy == "" {
-					state.EditingID, state.EditText = "", ""
-				}
-			})
+			a.queueEditControls(c, state, item)
 			return
 		}
 		if attachments := item.Images + item.Files; attachments > 0 {
@@ -353,32 +381,55 @@ func (a *desktop) queueDockRow(c *ui.Context, state *queueDockState, item sessio
 		})
 		if item.Pending {
 			small(c, localizedText(c, "发送中…", "Sending…")).TextColor(c.Theme().TextMuted).Shrink(0)
+		} else if mutable {
+			a.queueActions(c, state, item)
+		}
+	})
+}
+
+func (a *desktop) queueEditControls(c *ui.Context, state *queueDockState, item sessionQueuedItem) {
+	ui.TextInput(c, &state.EditText).Label(officialText(c, "编辑排队消息")).
+		FillWidth().Height(32).Grow(1).MinWidth(0).Disabled(state.Busy != "")
+	actionButton(c, "check-outline-regular", officialText(c, "保存排队消息"), state.Busy != "" || strings.TrimSpace(state.EditText) == "", func() {
+		if !item.editable() || state.Busy != "" || strings.TrimSpace(state.EditText) == "" {
 			return
 		}
-		if !mutable {
+		editingID, editText := state.EditingID, state.EditText
+		a.updateQueuedItem(state, item, map[string]any{
+			"kind":    "edit",
+			"content": []any{map[string]any{"type": "text", "text": state.EditText}},
+		}, officialText(c, "保存排队消息"), editingID, editText, func() {
+			a.transcript.editEcho(item.RPCID, editText)
+		})
+	})
+	actionButton(c, "close-outline-regular", officialText(c, "取消编辑"), state.Busy != "", func() {
+		if state.Busy == "" {
+			state.EditingID, state.EditText = "", ""
+		}
+	})
+}
+
+func (a *desktop) queueActions(c *ui.Context, state *queueDockState, item sessionQueuedItem) {
+	edit := actionButton(c, "edit-outline-regular", officialText(c, "编辑排队消息"), !item.editable() || state.Busy != "", func() {
+		if state.Busy != "" {
 			return
 		}
-		edit := actionButton(c, "edit-outline-regular", officialText(c, "编辑排队消息"), !item.editable() || state.Busy != "", func() {
-			if state.Busy != "" {
-				return
-			}
-			state.EditingID, state.EditText = item.ID, item.Text
+		state.EditingID, state.EditText = item.ID, item.Text
+	})
+	if !item.editable() {
+		edit.Description(localizedText(c, "仅支持编辑纯文字消息", "Only plain text messages can be edited."))
+	}
+	actionButton(c, "trash-outline-regular", officialText(c, "删除排队消息"), state.Busy != "", func() {
+		a.updateQueuedItem(state, item, map[string]any{"kind": "remove"}, officialText(c, "删除排队消息"), "", "", func() {
+			a.transcript.dropQueuedEcho(item.RPCID)
 		})
-		if reason != "" {
-			edit.Description(reason)
+	})
+	running := a.running[a.sessionID]
+	actionButton(c, "send-outline-regular", officialText(c, "插话发送"), !running || state.Busy != "", func() {
+		if state.Busy == "" {
+			a.updateQueuedItem(state, item, map[string]any{"kind": "steer"}, officialText(c, "插话发送失败，请重试。"), "", "", nil)
+			c.Invalidate()
 		}
-		actionButton(c, "trash-outline-regular", officialText(c, "删除排队消息"), state.Busy != "", func() {
-			a.updateQueuedItem(state, item, map[string]any{"kind": "remove"}, officialText(c, "删除排队消息"), "", "", func() {
-				a.transcript.dropQueuedEcho(item.RPCID)
-			})
-		})
-		running := a.running[a.sessionID]
-		actionButton(c, "send-outline-regular", officialText(c, "插话发送"), !running || state.Busy != "", func() {
-			if state.Busy == "" {
-				a.updateQueuedItem(state, item, map[string]any{"kind": "steer"}, officialText(c, "插话发送失败，请重试。"), "", "", nil)
-				c.Invalidate()
-			}
-		})
 	})
 }
 

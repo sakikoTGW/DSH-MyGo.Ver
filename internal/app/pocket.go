@@ -136,8 +136,6 @@ func (s *shelfController) openPocket(key string) {
 		}
 		if s.pocket.page == "home" {
 			s.pocket.motion.start("expand")
-		} else {
-			s.pocket.motion.start("switch")
 		}
 	}
 	s.selectPocketPage(key)
@@ -154,7 +152,7 @@ func (s *shelfController) selectPocketPage(key string) {
 	if key != "music" {
 		s.pocket.profiles = nil
 	}
-	s.pocket.scrub = pocketScrub{}
+	s.finishPocketScrub(false)
 	s.pocket.mini, s.pocket.deck = false, false
 	s.pocket.editMix, s.pocket.focusMix, s.pocket.artOpen = false, false, false
 	if s.entry != nil {
@@ -174,6 +172,7 @@ func (s *shelfController) selectPocketPage(key string) {
 	case "shelf", "favorites", "prompts":
 		s.pocket.page = ""
 		s.previewID, s.previewPart, s.search = "", "", ""
+		s.searchOpen, s.findFocus = false, false
 		s.review = false
 		s.scroll = ui.ListState{}
 		switch key {
@@ -291,6 +290,23 @@ func pocketWindowHandle(area ui.Element) {
 	area.Cursor(ui.CursorGrab).DragWindow().WindowDoubleClicked()
 }
 
+func pocketBarTip(c *ui.Context, b ui.Element, text string) {
+	// MyGo places tooltips inside the window. On the single-row bar there
+	// is no space above or below the button, so keep only its description.
+	if _, height := c.Size(); height < 2*shelfBarHeight {
+		b.Description(text)
+		return
+	}
+	b.Tooltip(text)
+}
+
+func pocketBarControl(c *ui.Context, icon, label string) ui.Element {
+	// An empty initial label prevents shelfIcon from creating its own tip.
+	b := shelfIcon(c, icon, "", false).Label(label).DragWindow()
+	pocketBarTip(c, b, label)
+	return b
+}
+
 func pocketShortcutWidth(count int) float32 {
 	if count == 0 {
 		count = 2 // Empty dock still has a drop target.
@@ -329,6 +345,13 @@ func (s *shelfController) pocketBarFace(c *ui.Context, open, dock bool) {
 			} else {
 				cellWidth = pocketOpenCellWidth
 			}
+			// The native panel can be clamped below the preferred width.
+			// Keep both window controls in bounds on that smaller surface.
+			width, _ := c.Size()
+			slots := len(keys)
+			if slots > 0 && width > pocketGripWidth+pocketBarTail {
+				cellWidth = min(cellWidth, (width-pocketGripWidth-pocketBarTail)/float32(slots))
+			}
 		}
 		zoneWidth := float32(len(keys)) * cellWidth
 		if len(keys) == 0 {
@@ -360,7 +383,7 @@ func (s *shelfController) pocketBarFace(c *ui.Context, open, dock bool) {
 			}
 			// The lens is one continuous surface under the glyphs. It follows
 			// focus across stable targets and doesn't add a frame when idle.
-			if hot >= 0 && !p.moving && p.motion.drag.key == "" {
+			if hot >= 0 && !p.moving && p.motion.drag.key == "" && p.motion.nextDrag.key == "" {
 				offset := (float32(hot) + .5) * cellWidth
 				x := offset
 				if p.motion.kind != "fold" && p.motion.kind != "expand" && !c.Preferences().ReduceMotion {
@@ -392,7 +415,7 @@ func (s *shelfController) pocketBarFace(c *ui.Context, open, dock bool) {
 				icon = "chevron-up-outline-regular"
 			}
 		}
-		swap := shelfIcon(c, icon, tip, false).DragWindow()
+		swap := pocketBarControl(c, icon, tip)
 		swap.ContextMenu(s.pocketMenu)
 		// A real target even when the user's dock is not showing.
 		if move, ok := ui.Drop[pocketDrag](swap); ok {
@@ -408,7 +431,7 @@ func (s *shelfController) pocketBarFace(c *ui.Context, open, dock bool) {
 				s.resize(!dock)
 			}
 		}
-		if shelfIcon(c, "close-outline-regular", s.pocketCloseLabel(), false).DragWindow().Clicked() {
+		if pocketBarControl(c, "close-outline-regular", s.pocketCloseLabel()).Clicked() {
 			s.hide()
 		}
 	})
@@ -433,7 +456,7 @@ func (s *shelfController) pocketGrip(c *ui.Context) {
 		}
 	}
 	if !s.pocket.moving {
-		col.Tooltip(tip)
+		pocketBarTip(c, col, tip)
 	}
 	col.Children(func() {
 		ui.Row(c).Center().Gap(2).Children(func() {
@@ -458,16 +481,22 @@ func (s *shelfController) dropPocketPin(d shelfDrag) {
 	s.take(d, shelfIntent{dock: true})
 }
 
+func (s *shelfController) pocketReorderTarget(slot ui.Element, key string, dock bool) bool {
+	if move, ok := ui.Drop[pocketDrag](slot); ok && move.dock == dock {
+		s.reorderPocket(move.key, key, dock)
+		return true
+	}
+	if move, ok := ui.DragOver[pocketDrag](slot); ok && move.dock == dock {
+		s.pocket.motion.nextTarget = key
+		return true
+	}
+	return false
+}
+
 func (s *shelfController) pocketShortcut(c *ui.Context, key string, dock bool, keys []string, cellWidth float32) bool {
 	hot := false
 	slot := ui.Box(c).Key(key).ZIndex(1).Height(40).Width(cellWidth).Shrink(1).MinWidth(0).Center()
-	if move, ok := ui.Drop[pocketDrag](slot); ok && move.dock == dock {
-		s.reorderPocket(move.key, key, dock)
-	}
-	move, reordering := ui.DragOver[pocketDrag](slot)
-	if reordering && move.dock == dock {
-		s.pocket.motion.nextTarget = key
-	}
+	reordering := s.pocketReorderTarget(slot, key, dock)
 	slot.Children(func() {
 		id, item := strings.CutPrefix(key, "item:")
 		v, _ := s.book.Items.Get(id)
@@ -484,7 +513,7 @@ func (s *shelfController) pocketShortcut(c *ui.Context, key string, dock bool, k
 			name = s.tr("收起", "Collapse ") + name
 			label = name
 		}
-		b := ui.ButtonBase(c).Key("shortcut-" + key).Row().Width(cellWidth - 2).Height(34).Center().Radius(16).Label(label).Cursor(ui.CursorPointer).Drag(pocketDrag{key: key, dock: dock})
+		b := ui.ButtonBase(c).Key("shortcut-" + key).Row().Width(min(cellWidth, max(float32(30), cellWidth-2))).Height(34).Center().Radius(16).Label(label).Cursor(ui.CursorPointer).Drag(pocketDrag{key: key, dock: dock})
 		b.ContextMenu(func(m *ui.Menu) { s.pocketPinMenu(m, key) })
 		// A shelf drag and a reorder have different payloads. Register
 		// them on child and parent so neither steals the other's drop.
@@ -512,15 +541,16 @@ func (s *shelfController) pocketShortcut(c *ui.Context, key string, dock bool, k
 			name = s.pocket.current.Title
 		}
 		hot = b.Hovered() || b.FocusVisible() || over || reordering
-		b.Tooltip(name).TextColor(c.Theme().Text.Mix(c.Theme().TextMuted, .24))
+		pocketBarTip(c, b, name)
+		b.TextColor(c.Theme().Text.Mix(c.Theme().TextMuted, .24))
 		if hot || active {
 			b.TextColor(c.Theme().Text)
 		}
 		if b.Pressed() && !c.Preferences().ReduceMotion {
 			b.Scale(.93, .93)
 		}
-		s.pocket.motion.shortcut(c, b, keys, key, dock, cellWidth)
-		b.Children(func() {
+		face := s.pocket.motion.shortcut(c, b, keys, key, dock, cellWidth)
+		face.Children(func() {
 			switch {
 			case item && v.Kind == shelf.Prompt:
 				glyph(c, "sparkle-regular", 16)
@@ -541,7 +571,7 @@ func (s *shelfController) pocketShortcut(c *ui.Context, key string, dock bool, k
 				pocketIcon(c, key, 21)
 			}
 		})
-		if !b.Clicked() || drop {
+		if !b.Clicked() || drop || reordering {
 			return
 		}
 		switch {

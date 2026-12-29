@@ -146,6 +146,10 @@ func (s *shelfController) picture(item shelf.Item, large bool) *ui.Bitmap {
 				v, ok = s.currentPreview()
 			} else {
 				v, ok = s.book.Items.Get(item.ID)
+				if !ok && s.entry != nil {
+					// An attached image can outlive its original shelf row.
+					v, ok = s.entry.Sources().Get(item.ID)
+				}
 			}
 			if ok && v.ID == item.ID && v.Path == item.Path && v.Asset == item.Asset {
 				p.remember(shelfPicture{item.ID, bitmap}, large)

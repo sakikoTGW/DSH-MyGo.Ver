@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"image"
+	"image/color"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -57,6 +60,18 @@ func (a *desktop) shelfSource(e ui.Element, items shelf.Collection) {
 }
 
 func (a *desktop) shelfNativeDrag(e ui.Element, items shelf.Collection) {
+	a.shelfNativeDragPreview(e, items, nil)
+}
+
+// A message dragged from Copy carries text. Use the grip instead of a
+// snapshot of the button, which otherwise looks clickable at the destination.
+const messageDragGrip = "drag-handle-outline-regular"
+
+var messageDragPreview = sync.OnceValue(func() image.Image {
+	return officialIcon(messageDragGrip).Image(20, 20, color.Gray{Y: 143})
+})
+
+func (a *desktop) shelfNativeDragPreview(e ui.Element, items shelf.Collection, preview image.Image) {
 	// Without a native window there is no OLE loop to complete a data
 	// transfer. Keep the local value drag in that case.
 	if a.window == nil {
@@ -69,7 +84,7 @@ func (a *desktop) shelfNativeDrag(e ui.Element, items shelf.Collection) {
 			return transfer.Data{}
 		}
 		return data
-	}, transfer.DragOptions{Operations: transfer.Copy})
+	}, transfer.DragOptions{Operations: transfer.Copy, Preview: preview})
 }
 
 func (a *desktop) shelfData(items shelf.Collection) (transfer.Data, error) {
@@ -260,6 +275,7 @@ func (s *shelfController) readTransfer(ctx context.Context, d shelfDrag, policy 
 // never redirect its result into the conversation that happens to be open
 // when the worker finishes.
 type shelfIntent struct {
+	editor                *shelf.Item
 	favorite, music, dock bool
 	gather                bool
 	insert                bool
@@ -271,6 +287,54 @@ type shelfIntent struct {
 	show                  bool
 	path, session         string
 	prepend               shelf.Collection
+}
+
+// Only accept local files on the editor. Text drops and selections still
+// belong to the editor itself. Never turn a path into Markdown source.
+func (s *shelfController) editorDrop(c *ui.Context, field ui.Element, entry *shelf.Item) {
+	if c.HasOpenDialog() || c.HasOpenPopover() {
+		return
+	}
+	opts := transfer.DropOptions{Formats: []transfer.Format{transfer.FileList}, Operations: transfer.Copy}
+	_, over := ui.DataDragOver(field, opts)
+	if over || field.FileDragOver() {
+		field.Background(c.Theme().Accent.Alpha(.075)).Radius(8)
+	}
+	if drop, ok := ui.DropData(field, opts); ok {
+		s.take(shelfDrag{external: drop.Data}, shelfIntent{editor: entry})
+	} else if paths := field.DroppedFiles(); len(paths) > 0 {
+		s.take(shelfDrag{paths: slices.Clone(paths)}, shelfIntent{editor: entry})
+	}
+}
+
+func (s *shelfController) attachEditorFiles(entry *shelf.Item, items shelf.Collection) {
+	for _, item := range items {
+		if (item.Kind != shelf.File && item.Kind != shelf.Image) || item.Path == "" {
+			s.fail(errors.New(s.tr("请拖入本地文件或图片", "Drop local files or images")))
+			return
+		}
+	}
+	files, _, err := shelf.Collection(nil).Add(items)
+	if err != nil {
+		s.fail(err)
+		return
+	}
+	next := slices.Clone(entry.Sources())
+	for _, item := range files {
+		if !slices.ContainsFunc(next, func(prev shelf.Item) bool {
+			return prev.IsFile() && strings.EqualFold(prev.Path, item.Path)
+		}) {
+			next = append(next, item)
+		}
+	}
+	if len(next) > shelf.MaxBatch || entry.Kind == shelf.Text && len(next) >= shelf.MaxBatch {
+		s.fail(shelf.ErrBatch)
+		return
+	}
+	if len(next) != len(entry.Sources()) {
+		*entry = entry.WithSources(next)
+	}
+	s.status, s.problem = "", false
 }
 
 func (s *shelfController) take(d shelfDrag, intent shelfIntent) {
@@ -288,6 +352,12 @@ func (s *shelfController) take(d shelfDrag, intent shelfIntent) {
 		intent.instruction, intent.quote = d.items[0].Text, true
 		d.items = d.items[0].Sources()
 	}
+	if intent.insert {
+		// Expand before validation, including the async file path. A missing
+		// attachment must fail the entire insertion without changing the draft.
+		intent.prepend = intent.prepend.ExpandNotes()
+		d.items = d.items.ExpandNotes()
+	}
 	a := s.app
 	target := a.shelfDestination()
 	apply := func(items shelf.Collection, err error) {
@@ -297,8 +367,15 @@ func (s *shelfController) take(d shelfDrag, intent shelfIntent) {
 		s.busy = false
 		s.files.publish(items)
 		defer s.changed()
+		if intent.editor != nil && intent.editor != s.entry {
+			return // Canceled or switched to a different edit during file I/O.
+		}
 		if err != nil {
 			s.fail(err)
+			return
+		}
+		if intent.editor != nil {
+			s.attachEditorFiles(intent.editor, items)
 			return
 		}
 		if intent.music {
@@ -339,7 +416,7 @@ func (s *shelfController) take(d shelfDrag, intent shelfIntent) {
 				return
 			}
 			s.openPocket("prompts")
-			s.editPrompt(items[0].Text)
+			s.editPromptWithFiles(items[0])
 			s.show(true)
 			return
 		}

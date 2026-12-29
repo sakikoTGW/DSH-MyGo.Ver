@@ -60,6 +60,40 @@ func welcomeAcceptReference(t *testing.T, a *desktop, ref string, writable bool)
 	takeWelcomeRequest(t, a, "credentials", "describe").done(raw, nil)
 }
 
+func TestOnboardingKeyInkInBothThemes(t *testing.T) {
+	for _, theme := range []*ui.Theme{ui.LightTheme(), ui.DarkTheme()} {
+		a := onboardingWelcomeDesktop(t)
+		a.welcomePage = "key"
+		a.welcomeKeyForm().errorKey = "welcomeKeyInvalid"
+		v := ui.NewTester(func(c *ui.Context) {
+			c.SetTheme(theme)
+			a.welcomeView(c)
+		}, 520, 600)
+		v.SetLocale("zh-CN")
+		v.Frame()
+		img := v.Image()
+		ink := onboardingRGBA(welcomeColorsFor(theme.Dark).primary)
+		for _, key := range []string{"welcomeKeyTitle", "welcomeKeyInvalid"} {
+			box, ok := v.Find(onboardingZh[key])
+			if !ok || box.X+box.W > 520 {
+				t.Fatalf("%s missing or clipped: %+v", key, box)
+			}
+			visible := false
+			for y := box.Y; !visible && y < box.Y+box.H; y++ {
+				for x := box.X; x < box.X+box.W; x++ {
+					if onboardingNear(onboardingPixel(img, x, y), ink, 48) {
+						visible = true
+						break
+					}
+				}
+			}
+			if !visible {
+				t.Errorf("%s has no primary ink (dark=%t)", key, theme.Dark)
+			}
+		}
+	}
+}
+
 func TestOnboardingWelcomeKeyEntryAndBack(t *testing.T) {
 	for _, failed := range []bool{false, true} {
 		t.Run(fmt.Sprint(failed), func(t *testing.T) {

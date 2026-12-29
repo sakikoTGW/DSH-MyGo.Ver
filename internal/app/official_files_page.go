@@ -91,7 +91,7 @@ func (a *desktop) sidebarFilesNavigator(c *ui.Context, page bool) {
 		}
 		return path
 	}
-	search := a.workspaceFilesSearch(root)
+	search := a.indexedWorkspaceFilesSearch(root)
 	created := files.controller == nil
 	if created {
 		files.starting = true
@@ -437,6 +437,9 @@ func (a *desktop) setFilesSearchPrefs(files *sidebarFilesPane, preferences sideb
 	preferences.Rules = append([]sidebarfiles.ExclusionRule(nil), preferences.Rules...)
 	key := sidebarfiles.WorkspaceKey(files.root)
 	owner.searchPrefs[key] = preferences
+	if sidebarfiles.WorkspaceKey(owner.project.Path) == key {
+		owner.fileIndex.close()
+	}
 	if owner.stateDir != "" {
 		owner.saveClientPreferencesWithUpdateChannelAndPruneFilesSearch(owner.settings.updateChannel, true)
 	}
@@ -447,7 +450,7 @@ func (a *desktop) setFilesSearchPrefs(files *sidebarFilesPane, preferences sideb
 		if pane.controller != nil {
 			pane.controller.SetShowHidden(preferences.ShowHidden)
 			if strings.TrimSpace(pane.query) != "" {
-				pane.controller.RetrySearch(a.workspaceFilesSearch(pane.root), preferences)
+				pane.controller.RetrySearch(a.indexedWorkspaceFilesSearch(pane.root), preferences)
 			}
 		}
 		if redraw, ok := pane.redraw.Load().(func()); ok {
@@ -769,6 +772,9 @@ func (a *desktop) localWorkspaceSearch(root string) sidebarfiles.SearchWorkspace
 		})
 		if walkErr != nil {
 			return sidebarfiles.WorkspaceSearchAnswer{}, rootFailure(walkErr)
+		}
+		if searchWasCanceled(canceled) {
+			return sidebarfiles.WorkspaceSearchAnswer{}, nil
 		}
 		matches := sidebarfiles.SearchMatchList(query, files)
 		if len(matches) > maxResults {

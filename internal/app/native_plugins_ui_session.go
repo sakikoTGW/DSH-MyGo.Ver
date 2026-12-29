@@ -82,13 +82,10 @@ func (s *nativeUiSessionService) refresh() {
 		unread, failed := a.sidebarSessionReading(id)
 		value.Status[id] = map[string]any{"running": running, "completionUnread": unread, "completionFailed": failed}
 	}
-	for id, pending := range a.pending {
+	for id := range a.pending {
+		pending, kind := a.sessionPendingIndicator(id)
 		if pending == nil {
 			continue
-		}
-		kind := "approval"
-		if len(pending.Questions) > 0 {
-			kind = "question"
 		}
 		value.Pending[id] = map[string]any{"key": kind + ":" + pending.ID, "kind": kind, "sessionId": id, "requestId": pending.ID, "label": pending.Label, "text": pending.Text}
 	}

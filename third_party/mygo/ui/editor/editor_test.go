@@ -608,10 +608,16 @@ func TestCodeEditorComposition(t *testing.T) {
 	ct := newEditorTest(t, "", "a|b\nc|d")
 	ct.tt.Compose("に", 1)
 	ct.want("aに|b\ncに|d")
+	if !ct.st.Composing() {
+		t.Fatal("missing active composition")
+	}
 	ct.tt.Compose("にほ", 2)
 	ct.want("aにほ|b\ncにほ|d")
 	ct.tt.Type("日本")
 	ct.want("a日本|b\nc日本|d")
+	if ct.st.Composing() {
+		t.Fatal("composition still active after commit")
+	}
 	ct.key(ui.Cmd, ui.KeyZ)
 	ct.want("a|b\nc|d")
 }

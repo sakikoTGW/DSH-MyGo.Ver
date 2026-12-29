@@ -72,9 +72,16 @@ func (a *desktop) recallComposerPrompt(menu *composerTriggerMenu, state *compose
 	if anchor != caret || caret != doc.Text().Len() {
 		return false
 	}
+	position := state.recall
+	recalling := position != nil && position.owner == a.richComposerMenuOwner(doc)
+	// Ordinary cursor movement in an edited draft should not decode the
+	// entire loaded prompt history, nor should Down on an empty composer.
+	if !recalling && (a.draft != "" || !older) {
+		return false
+	}
 	prompts := loadedComposerPrompts(a.trajectoryLog.EventsOfType("user/message"))
 	index := -1 // The empty draft immediately before the newest prompt.
-	if position := state.recall; position != nil && position.owner == a.richComposerMenuOwner(doc) {
+	if recalling {
 		for i, prompt := range prompts {
 			if prompt.oldest <= position.seq && position.seq <= prompt.newest {
 				index = i
@@ -84,8 +91,6 @@ func (a *desktop) recallComposerPrompt(menu *composerTriggerMenu, state *compose
 		if index < 0 {
 			return false
 		}
-	} else if a.draft != "" {
-		return false
 	}
 	if older {
 		index++

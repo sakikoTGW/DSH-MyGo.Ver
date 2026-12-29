@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import fs, { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -110,6 +110,51 @@ async function installedProfile(t) {
   const compose = () => composeEntries([...layers, loadOverlayPatches("dsh-mygo", path)]);
   return { state, path, compose, yaml };
 }
+
+test("desktop startup checks unchanged patch markers in one read and propagates read errors", { skip: !installedRuntime }, async (t) => {
+  const { state, path } = await installedProfile(t);
+  const original = readFileSync(path, "utf8");
+  // Count only the initial contiguous checks. The following migrations
+  // and the SDK must remain free to read the latest file again.
+  let reads = 0, finished = false, denied = false;
+  const error = Object.assign(new Error("profile unavailable"), { code: "EACCES" });
+  const read = fs.readFileSync;
+  const probe = t.mock.method(fs, "readFileSync", (file, ...args) => {
+    if (file === path && denied) throw error;
+    if (file !== path && reads) finished = true;
+    if (file === path && !finished) reads++;
+    return read(file, ...args);
+  });
+  try {
+    syncBuiltinESMExports();
+    await resolveNativeProfile(installedRuntime, state, state);
+    assert.equal(reads, 1);
+    denied = true;
+    await assert.rejects(resolveNativeProfile(installedRuntime, state, state), cause => cause === error);
+  } finally {
+    probe.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(readFileSync(path, "utf8"), original);
+});
+
+test("legacy desktop rows append in order and preserve later user edits", { skip: !installedRuntime }, async (t) => {
+  const { state, path } = await installedProfile(t);
+  const legacy = "# user settings\n- id: deepseek-account\n  disabled: true\n\n";
+  writeFileSync(path, legacy);
+  await resolveNativeProfile(installedRuntime, state, state);
+  const index = join(state, "session-query", "index.sqlite").replaceAll("\\", "/");
+  const terminal = runtimeHas(installedRuntime, "@deepseek-ai/dsh-api-terminal-controller")
+    ? "\n- insert:\n    - id: terminal-controller\n      name: '@deepseek-ai/dsh-api-terminal-controller'" : "";
+  const expected = legacy.trimEnd() + "\n- id: session-query-sqlite\n  config:\n    path: " + JSON.stringify(index)
+    + "\n    openAt: first-search" + terminal
+    + "\n- insert:\n    - id: client-modules\n      name: '@deepseek-ai/dsh-client-modules'\n";
+  assert.equal(readFileSync(path, "utf8"), expected);
+  const edited = expected + "\n# another change\n";
+  writeFileSync(path, edited);
+  await resolveNativeProfile(installedRuntime, state, state);
+  assert.equal(readFileSync(path, "utf8"), edited);
+});
 
 test("an installed native profile composes one writable registry row", { skip: !installedRuntime }, async (t) => {
   const { path, compose } = await installedProfile(t);

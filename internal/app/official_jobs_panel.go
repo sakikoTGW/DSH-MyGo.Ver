@@ -35,6 +35,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -191,6 +192,8 @@ type jobsPanelState struct {
 	rows      []rightbarJob
 	probed    bool
 	available bool
+	readCode  string
+	showIssue bool
 	fetching  bool
 	fetched   time.Time
 
@@ -242,6 +245,8 @@ func jobsPanelFor(a *desktop) *jobsPanelState {
 		state.fetched = time.Time{}
 		state.probed = false
 		state.available = false
+		state.readCode = ""
+		state.showIssue = false
 		state.rows = nil
 		state.output = map[string]*jobsOutputSnapshot{}
 	}
@@ -289,11 +294,17 @@ func (state *jobsPanelState) refresh(a *desktop) {
 			state.fetching = false
 			state.fetched = time.Now()
 			state.probed = true
+			state.readCode = ""
 			if err != nil {
 				state.available = false
 				state.rows = nil
+				var request *dsh.RequestError
+				if errors.As(err, &request) {
+					state.readCode = request.Code
+				}
 			} else {
 				state.available = true
+				state.showIssue = false
 				state.rows = jobsFromHost(jobs)
 			}
 			if root.window != nil {
@@ -325,12 +336,30 @@ func jobsVisible(a *desktop) bool {
 func jobsSection(a *desktop, c *ui.Context) {
 	jobs, available := rightbarJobs(a)
 	if !available {
-		// The probed service and missing methods stay in the gap text: the
-		// runtime ships the official job controller or it does not, and this
-		// build never invents a roster in between.
-		a.rightbarNote(c, rightbarCopy(c,
-			"后台任务名册未接入：运行时没有提供 jobController 的 job/list 与 job.kill（探测到的服务名：jobController；缺失方法：job/list、job.kill、job/follow）。",
-			"The background-job roster is not wired: the runtime serves no jobController job/list or job.kill (probed service: jobController; missing methods: job/list, job.kill, job/follow)."))
+		// A failed list request says nothing about job/kill or job/follow.
+		state := jobsPanelFor(a)
+		disconnected := !state.probed && a.client == nil
+		status := rightbarCopy(c, "暂时无法读取后台任务。", "Could not load background jobs.")
+		if disconnected {
+			status = rightbarCopy(c, "未连接到 DSH，暂时无法查看后台任务。", "Connect to DSH to view background jobs.")
+		} else if !state.probed || state.readCode == "native/method-not-allowed" || state.readCode == "native/wrong-runtime" {
+			status = rightbarCopy(c, "当前连接未提供后台任务列表。", "This connection does not provide a background job list.")
+		}
+		appText(c, status).FillWidth().Wrap().FontSize(13).FixedLineHeight(20).TextColor(c.Theme().TextMuted)
+		jobsFoldRow(c, rightbarCopy(c, "技术详情", "Technical details"), state.showIssue, func() {
+			state.showIssue = !state.showIssue
+			c.Invalidate()
+		})
+		if state.showIssue {
+			detail := rightbarCopy(c, "DSH 任务列表服务不可用（job/list）。", "The DSH job list service (job/list) is unavailable.")
+			if state.probed {
+				detail = rightbarCopy(c, "DSH 读取任务列表失败（job/list）。", "DSH could not read the job list (job/list).")
+				if state.readCode != "" {
+					detail += " " + state.readCode
+				}
+			}
+			appText(c, detail).FillWidth().Wrap().FontSize(12).FixedLineHeight(18).Selectable()
+		}
 		return
 	}
 	state := jobsPanelFor(a)
@@ -479,7 +508,7 @@ func jobsChevron(open bool) string {
 func jobsFoldRow(c *ui.Context, label string, open bool, toggle func()) {
 	row := ui.ButtonBase(c).Row().FillWidth().Height(sessionPanelRowHeight).
 		Padding(0, sessionPanelRowInset).Gap(sessionPanelRowGap).Radius(sessionPanelRowRadius).
-		AlignItems(ui.Center).Label(label).Cursor(ui.CursorPointer)
+		AlignItems(ui.Center).Label(label).Expanded(open).Cursor(ui.CursorPointer)
 	if row.Hovered() {
 		row = row.Background(c.Theme().SurfaceHover)
 	}

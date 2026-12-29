@@ -79,6 +79,27 @@ func TestCanvasRedraws(t *testing.T) {
 	}
 }
 
+func TestCanvasPlainLayerDrawsInPlace(t *testing.T) {
+	c := scene.NewCanvas(704, 64)
+	c.Scene.Ops = []scene.Op{{Kind: scene.OpFill, Rect: scene.Rect{X: 4, Y: 8, W: 200, H: 20}, Color: scene.Color{R: 231, B: 45, A: 180}}}
+	s := &scene.Scene{Width: 8, Height: 8, Canvases: []*scene.Image{c}}
+	var r Renderer
+	defer r.Release()
+	r.Render(s)
+	start := &c.Pix[0]
+	c.Scene.Ops[0].Rect.X += 150
+	c.Changed()
+	r.Render(s)
+	if &c.Pix[0] != start || r.canvas.temp.Pix != nil || r.canvas.target.Pix != nil {
+		t.Fatal("plain canvas allocated or retained a second pixel buffer")
+	}
+	want := NewImage(c.W, c.H)
+	Render(want, c.Scene)
+	if !bytes.Equal(c.Pix, want.RGBA()) {
+		t.Fatal("in-place redraw differs from a fresh render")
+	}
+}
+
 func TestCanvasRedrawKeepsWindowDamage(t *testing.T) {
 	c := scene.NewCanvas(40, 32)
 	c.Scene.Ops = []scene.Op{{Kind: scene.OpFill, Rect: scene.Rect{W: 20, H: 16}, Color: scene.Color{R: 160, A: 255}}}

@@ -28,10 +28,18 @@ func (a *desktop) startupView(c *ui.Context) {
 	// without exposing its menus or sidebar shortcuts during startup.
 	a.syncTitleButtons(surfaceIsDark(railChromeBackground))
 	ui.Box(c).FillWidth().Height(40).Shrink(0).DragWindow()
+	if help := a.startupHelp; help != nil && !a.connecting && !a.runtimeProvisioning && a.notice != "" && a.notice == help.notice {
+		a.startupRecoveryView(c, help)
+		return
+	}
 	ui.Column(c).FillWidth().Grow(1).MinHeight(0).AlignItems(ui.Center).Justify(ui.Center).Gap(12).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			brandWordmarkDraw(c, 22)
 		})
+		if a.runtimeProvisioning {
+			small(c, a.notice)
+			return
+		}
 		if a.notice != "" {
 			appText(c, a.notice).FontSize(13).TextColor(c.Theme().Danger).MaxWidth(560).TextAlign(ui.Center)
 			if ui.Button(c, officialText(c, "重试")).Height(32).Padding(0, 14).Disabled(a.connecting).Clicked() {
@@ -143,7 +151,14 @@ func (a *desktop) view(c *ui.Context) {
 	a.pocketInput = pocketInputRect(ui.FocusedTextBounds(c), c.Zoom())
 	c.Root().Background(railChromeBackground).Font(c.Theme().Font).FontSize(c.Theme().FontSize).Lang(a.settings.locale)
 	a.syncGenuiPanels()
+	a.nativeWorkspace.sidebar.viewing = ""
 	a.prepareRightbarPresentationAt(c)
+	if id := a.sessionAlerts.uncover; id != "" {
+		a.sessionAlerts.uncover = ""
+		if id == a.sessionID && a.panel == "" && a.rightbarIsFullscreen(c) {
+			a.toggleRightbarFullscreen(c)
+		}
+	}
 	a.installOfficialShortcuts(c)
 	a.syncOptionalFeaturesPage()
 	if a.panel != "plugins" {
@@ -251,10 +266,11 @@ func (a *desktop) view(c *ui.Context) {
 	a.rightbarFloatingOverlays(c)
 	if a.panel == "settings" {
 		a.settingsDialogView(c)
-		// The shortcut reference is a dialog over the settings one. Its opener sets
-		// shortcutsOpen, and A4 removed the only caller, which left 编辑快捷键 a
-		// button that set a flag nothing drew: call it here, after settings.
-		a.settingsShortcutsDialog(c)
+	}
+	// The shortcut reference also opens directly from the workbench.
+	a.settingsShortcutsDialog(c)
+	if a.modelPicker.teamConfirm != nil {
+		a.teamDisableConfirmation(c)
 	}
 	if a.panel == "runtime-config" {
 		a.runtimeConfigView(c)

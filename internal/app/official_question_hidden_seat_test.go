@@ -19,6 +19,9 @@ const hiddenSeatFirstCall = "official-call-id"
 // The view renders the real composer and tool row. It deliberately does not
 // reproduce their pending/Hidden selection conditions in this test fixture.
 func hiddenSeatNativeView(a *desktop, callID string) *ui.Tester {
+	// The fixture's channel is for dismissal receipts. As in the focus
+	// fixture, keep unrelated model and permission requests off that channel.
+	a.settings.modelsClient, a.settings.modelsLoaded, a.settings.permissionsLoaded = a.client, true, true
 	view := ui.NewTester(func(c *ui.Context) {
 		c.SetTheme(workbenchTheme)
 		ui.Column(c).Fill().Padding(24).Gap(16).Children(func() {

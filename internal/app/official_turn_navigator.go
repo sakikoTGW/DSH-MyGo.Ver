@@ -56,8 +56,11 @@ func (a *desktop) turnNavigator(c *ui.Context, rows []flowRow, marks []int, boun
 	active := max(0, sort.SearchInts(marks, reading+1)-1)
 	const pitch, inset = turnMarkPitch, 6
 	content := float32(len(marks)*pitch + 2*inset)
-	height := min(content, 420, bounds.H-64)
-	rail := ui.Scroll(c.Key("turns/"+a.sessionID)).Absolute().Right(12).Top((bounds.H-height)/2).
+	// Keep the rail still when the return control appears below its last tick.
+	const bottomClearance = chatBottomOffset + chatBottomSize + 6
+	height := min(content, 420, bounds.H-bottomClearance-16)
+	top := min((bounds.H-height)/2, bounds.H-bottomClearance-height)
+	rail := ui.Scroll(c.Key("turns/"+a.sessionID)).Absolute().Right(chatEdgeInset).Top(top).
 		Width(28).Height(height).Scrollbars(false).Padding(inset, 0).AlignItems(ui.End).
 		Label(officialText(c, "对话轮次"))
 	state := ui.Local(rail, "position", func() turnRailState { return turnRailState{} })

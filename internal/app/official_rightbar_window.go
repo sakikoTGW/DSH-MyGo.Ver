@@ -58,6 +58,7 @@ func (a *desktop) newRightbarWindowHost(w *rightbarNativeWindow) *desktop {
 	host := &desktop{
 		ctx: root.ctx, store: root.store, stateDir: root.stateDir, runtimeDir: root.runtimeDir, node: root.node,
 		isolateWorkspaces: root.isolateWorkspaces,
+		memoryPlugin:      root.memoryPlugin,
 		project:           project, sessionID: w.owner.session, sessionTitle: root.sessionTitle,
 		rightbar: root.rightbar, detachedRightbar: w, runtimes: root.runtimes,
 		nativeWorkspaces: root.nativeWorkspaces, nativeUiSession: root.nativeUiSession,

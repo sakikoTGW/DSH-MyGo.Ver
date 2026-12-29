@@ -9,8 +9,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// Only the caption and the editor accept both kinds of local drag. Registering
-// this interface on a sidebar row would steal its existing reorder gesture.
+// Targets that accept both kinds of drag must distinguish sidebar reordering
+// from dropping content. A node can register only one local drop type.
 type shelfDirectSource interface {
 	directShelfValue() shelfDrag
 }
@@ -46,8 +46,8 @@ func shelfDirectDrop(e ui.Element, external bool) (shelfDrag, bool, bool) {
 	if v, ok := ui.Drop[shelfDirectSource](e); ok {
 		return v.directShelfValue(), false, true
 	}
-	if _, ok := ui.DragOver[shelfDirectSource](e); ok {
-		return shelfDrag{}, true, false
+	if v, ok := ui.DragOver[shelfDirectSource](e); ok {
+		return v.directShelfValue(), true, false
 	}
 	return shelfExternalDrop(e, external)
 }
@@ -85,8 +85,14 @@ func (s *shelfController) sessionDetail(v shelf.Item) (string, string) {
 		return "refresh-outline-regular", s.tr("会话进行中", "Conversation running")
 	case o.Session == a.sessionID && o.Project == a.project.Path:
 		return icon, s.tr("当前会话", "Current conversation")
-	case a.completedSessions[o.Session]:
+	case a.failedSessions[o.Session]:
+		return icon, s.tr("运行出错", "Run failed")
+	case a.completedSessions[o.Session] && a.sessionEndStopped(o.Session):
+		return icon, s.tr("已停止", "Stopped")
+	case a.completedSessions[o.Session] && a.sessionMetas[o.Session] != nil && a.sessionMetas[o.Session].lastEndReason == "completed":
 		return icon, s.tr("回复已完成", "Reply complete")
+	case a.completedSessions[o.Session]:
+		return icon, s.tr("未读", "Unread")
 	}
 	return icon, label
 }

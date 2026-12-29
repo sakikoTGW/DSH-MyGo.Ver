@@ -142,19 +142,28 @@ func (s *shelfController) pocketFrame(c *ui.Context) ui.Element {
 	if backed {
 		opacity = .14
 	}
-	// Bring the opaque portion of the glass in under text. Keep the
-	// perimeter clear enough for the highlights to read against the desktop.
 	middle := float32(.84)
 	if backed {
 		middle = .54
 	}
 	opacity += (middle - opacity) * panel
+	top, bottom := opacity-.20*panel, opacity-.18*panel
+	start, end := float32(.24), float32(.74)
+	if panel > 0 && !p.mini && !p.deck && p.motion.kind != "morph" {
+		// Only the host scene can blur its own content. The drawer can float
+		// over unblurred text, including while moving away from that scene.
+		// Keep at most 4/255 of that contrast under the reading area. Bring
+		// the backing in before drawPocketDrawer reveals text at .28.
+		opacity += (251.0/255 - opacity) * unitPocket(panel/.28)
+		start = min(8/h, .24)
+		end = 1 - start
+	}
 	surface := fill.Mix(ice, .073)
 	base.LinearGradient(ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
-		{At: 0, Color: surface.Alpha(opacity - .20*panel)},
-		{At: .24, Color: surface.Alpha(opacity)},
-		{At: .74, Color: surface.Alpha(opacity)},
-		{At: 1, Color: surface.Alpha(opacity - .18*panel)},
+		{At: 0, Color: surface.Alpha(top)},
+		{At: start, Color: surface.Alpha(opacity)},
+		{At: end, Color: surface.Alpha(opacity)},
+		{At: 1, Color: surface.Alpha(bottom)},
 	}})
 	if p.deck && p.album.wash != nil {
 		amount := float32(.34)
@@ -183,6 +192,20 @@ func (s *shelfController) pocketFrame(c *ui.Context) ui.Element {
 	glow(.85-.32*dx, 1.08+.10*dy, min(w*.36, 60+46*panel), ui.Hex("#ffedd6").Alpha(.18))
 	if !backed && panel < 1 {
 		pane().Material(pocketStripGlass{tint: fill.Alpha(.16)}).Opacity(.25 * (1 - panel))
+	}
+	if (p.mini || p.deck || p.dailyOnAir()) && p.motion.kind == "" && p.lyricEditor == pocketLyricsOff &&
+		p.playing && !c.Preferences().ReduceMotion && len(p.rhythm.sections) != 0 {
+		// Keep the progress hit area, drag margin and glass outline fixed.
+		pane().Draw(func(g *ui.Painter, r ui.Rect) {
+			beat := p.playbackBeat(g.Now())
+			if beat.power == 0 {
+				return
+			}
+			if g.Accelerated() {
+				g.AnimationFrameRate(24)
+			}
+			paintPocketWave(g, r, beat, tint, p.mini)
+		})
 	}
 	// A specular rim belongs above the album wash and below hit targets.
 	// Leave the centre clear; a uniform inner glow looks like an outline.

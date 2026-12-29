@@ -22,6 +22,7 @@ type shelfSurface struct {
 	search, question, hotkeyErr               string
 	scroll                                    ui.ListState
 	compact, wantFocus, findFocus, entryFocus bool
+	searchOpen                                bool
 	entry                                     *shelf.Item
 	entryOriginal                             shelf.Item
 	editPages                                 shelfEditPages
@@ -36,7 +37,7 @@ func (s *shelfController) releaseViews() {
 	s.pictures = shelfPictures{}
 	s.filter = shelfFilter{}
 	s.scroll = ui.ListState{}
-	s.findFocus = false
+	s.findFocus, s.searchOpen = false, false
 	s.review = false
 	s.reviewScroll = ui.ListState{}
 	// An unfinished note and a typed question survive closing the tool window.
@@ -300,11 +301,13 @@ func (s *shelfController) shelfBody(c *ui.Context) {
 	case s.entry == nil && s.review && len(s.selection) > 0:
 		s.reviewSelection(c)
 	default:
+		if s.entry == nil {
+			s.review = false
+		}
 		s.header(c)
 		if s.entry != nil {
 			s.editor(c)
 		} else {
-			s.review = false
 			s.library(c)
 		}
 	}
@@ -323,9 +326,8 @@ func (s *shelfController) keys(c *ui.Context) {
 			s.backFromPreview()
 		case s.review:
 			s.review = false
-		case s.search != "":
-			s.search = ""
-			s.scroll = ui.ListState{}
+		case s.searchOpen || s.search != "":
+			s.closeLibrarySearch()
 		default:
 			s.openPocket("home")
 		}
@@ -400,6 +402,12 @@ func pocketHeaderRow(c *ui.Context) ui.Element {
 
 func (s *shelfController) header(c *ui.Context) {
 	pocketHeaderRow(c).Children(func() {
+		library := s.entry == nil && s.previewID == "" && !s.review
+		if library && (s.searchOpen || s.findFocus || s.search != "") {
+			s.librarySearch(c)
+			s.selectionSummary(c)
+			return
+		}
 		name := s.pocketName(s.activePocketApp())
 		if s.entry != nil {
 			name = s.editorTitle()
@@ -423,7 +431,12 @@ func (s *shelfController) header(c *ui.Context) {
 			s.openPocket("home")
 		}
 		ui.Box(c).Grow(1)
-		if s.entry == nil && s.previewID == "" && !s.review {
+		if library {
+			s.selectionSummary(c)
+			if shelfIcon(c, "search-outline-regular", s.tr("搜索", "Search"), false).Clicked() {
+				s.findFocus = true
+				c.AnimationFrame()
+			}
 			if s.tab == shelfAll && shelfIcon(c, "context-injection-outline-regular", s.tr("从剪贴板暂存", "Collect from clipboard")+"  Ctrl+V", false).Clicked() {
 				s.paste(c)
 			}

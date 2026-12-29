@@ -47,13 +47,18 @@ type scheduleState struct {
 	HistoryRevision uint64
 	Scroll          ui.ScrollState
 
-	CreateOpen bool
-	Create     scheduleForm
-	Form       scheduleForm
-	Dirty      bool
-	Saving     bool
-	Deleting   bool
-	ConfirmID  string
+	CreateOpen    bool
+	Create        scheduleForm
+	CreateError   string
+	CreateScroll  ui.ScrollState
+	CreateLimit   int
+	LimitLoading  bool
+	LimitRevision uint64
+	Form          scheduleForm
+	Dirty         bool
+	Saving        bool
+	Deleting      bool
+	ConfirmID     string
 
 	History          []scheduleDelivery
 	HistoryLoading   bool
@@ -134,6 +139,8 @@ type scheduleHistoryResult struct {
 type scheduleForm struct {
 	ID            string
 	SessionID     string
+	TargetKind    string
+	CWD           string
 	Title         string
 	Prompt        string
 	Kind          string
@@ -204,6 +211,8 @@ func (a *desktop) scheduleView(c *ui.Context) {
 	}
 	if s.ConfirmID != "" {
 		a.scheduleDeleteDialog(c)
+	} else if s.CreateOpen {
+		a.scheduleCreateDialog(c.Key("schedule-create"))
 	}
 }
 
@@ -317,9 +326,18 @@ func (s *scheduleState) catalogRow(id string) *scheduleCatalogEntry {
 	return nil
 }
 
-func (a *desktop) scheduleStartNewConversation() {
-	a.panel = ""
-	a.newSession()
+func (a *desktop) scheduleStartNewConversation(c *ui.Context) {
+	if a.opening {
+		return
+	}
+	if a.client == nil || a.project.Path == "" {
+		if a.sessionID != "" {
+			a.schedule.Notice = officialText(c, "请先打开工作区，等待 DSH 连接完成")
+			return
+		}
+		a.showConversationPage()
+	}
+	a.createComposerSessionDraft(localizedText(c, "请根据需求创建一个自动化任务。", "Please create an automation task based on the requirements."))
 }
 
 func (a *desktop) scheduleListPane(c *ui.Context) {
@@ -405,8 +423,8 @@ func (a *desktop) scheduleListPane(c *ui.Context) {
 					appText(c, message).FontSize(14).FixedLineHeight(22).TextColor(c.Theme().TextMuted).TextAlign(ui.Center)
 					if strings.TrimSpace(s.Query) == "" {
 						ui.Row(c).Margin(16, 0, 0, 0).Children(func() {
-							if ui.Button(c, officialText(c, "新建自动化任务")).Height(32).Clicked() {
-								a.scheduleStartNewConversation()
+							if ui.Button(c, officialText(c, "新建自动化任务")).Height(32).Disabled(a.opening).Clicked() {
+								a.scheduleStartNewConversation(c)
 							}
 						})
 					}
@@ -446,26 +464,28 @@ func (s *scheduleState) filteredRows() []scheduleCatalogEntry {
 }
 
 // scheduleNewSplitButton mirrors the official split control: one capsule whose
-// primary face starts the new-task flow and whose 32px caret face lists the same
-// destination, separated by the .createMore 0.5px rule.
+// primary face starts a conversation. Only the caret offers manual creation.
 func (a *desktop) scheduleNewSplitButton(c *ui.Context) {
 	ui.Row(c).Gap(0).Shrink(0).Children(func() {
 		primary := ui.ButtonBase(c).Row().Height(32).Padding(0, 12).Gap(6).Radius(16, 0, 0, 16).
-			AlignItems(ui.Center).Label(officialText(c, "新建")).Background(c.Theme().Text).TextColor(c.Theme().Background).Cursor(ui.CursorPointer)
+			AlignItems(ui.Center).Label(officialText(c, "新建")).Background(c.Theme().Text).TextColor(c.Theme().Background).Cursor(ui.CursorPointer).Disabled(a.opening)
 		primary.Children(func() {
 			glyph(c, "plus-outline-regular", 12).TextColor(c.Theme().Background)
 			appText(c, officialText(c, "新建")).FontSize(13).TextColor(c.Theme().Background)
 		})
 		if primary.Clicked() {
-			a.scheduleStartNewConversation()
+			a.scheduleStartNewConversation(c)
 		}
 		caret := ui.ButtonBase(c.Key("schedule-new-menu")).Center().Width(32).Height(32).Radius(0, 16, 16, 0).
 			BorderWidth(.5, 0, .5, 0).BorderColor(ui.RGBA(15, 17, 21, 76.0/255.0)).
 			Background(c.Theme().Text).TextColor(c.Theme().Background).Label(officialText(c, "新建选项")).Cursor(ui.CursorPointer)
 		caret.Children(func() { glyph(c, "chevron-down-outline-regular", 12).TextColor(c.Theme().Background) })
 		caret.Menu(func(m *ui.Menu) {
-			if m.Item(officialText(c, "新建自动化任务")).ID("schedule/new").Chosen() {
-				a.scheduleStartNewConversation()
+			if m.Item(localizedText(c, "在会话中创建", "Create in a session")).ID("schedule/new").Disabled(a.opening).Chosen() {
+				a.scheduleStartNewConversation(c)
+			}
+			if m.Item(localizedText(c, "手动创建", "Create manually")).ID("schedule/manual").Disabled(!a.scheduleCanStartManual()).Chosen() {
+				a.scheduleStartManual()
 			}
 		})
 	})
@@ -741,6 +761,14 @@ func scheduleRuleRow(c *ui.Context, label string, last bool, child func()) {
 	})
 }
 
+func (s *scheduleState) ruleChanged(f *scheduleForm) {
+	if f == &s.Create {
+		s.CreateError = ""
+		return
+	}
+	s.Dirty, s.Error = true, ""
+}
+
 func (a *desktop) scheduleRuleEditor(c *ui.Context, f *scheduleForm, editable bool) {
 	s := &a.schedule
 	kinds := []struct{ id, label string }{{"at", "仅一次"}, {"every", "每 N 秒"}, {"daily", "每天"}, {"weekdays", "周一至周五"}, {"weekly", "每周"}, {"cron", "自定义"}}
@@ -771,16 +799,14 @@ func (a *desktop) scheduleRuleEditor(c *ui.Context, f *scheduleForm, editable bo
 				if choice.id == "weekdays" {
 					f.Weekdays = "1,2,3,4,5"
 				}
-				s.Dirty = true
-				s.Error = ""
+				s.ruleChanged(f)
 			}
 		})
 	})
 	input := func(label string, value *string, placeholder string) {
 		field := ui.TextInput(c, value).Label(officialText(c, label)).Placeholder(placeholder).Width(180).Height(32).Padding(0, 8).Radius(16).Border(.5, c.Theme().Border).Background(c.Theme().Background).FontSize(14).TextAlign(ui.End).Disabled(!editable)
 		if field.Changed() {
-			s.Dirty = true
-			s.Error = ""
+			s.ruleChanged(f)
 		}
 	}
 	switch f.Kind {
@@ -825,8 +851,7 @@ func scheduleZoneRow(a *desktop, c *ui.Context, f *scheduleForm, editable, last 
 				item := m.Item(scheduleZoneName(choice, now)).ID(choice).Radio(choice == f.TimeZone).Disabled(!editable)
 				if item.Chosen() {
 					f.TimeZone = choice
-					s.Dirty = true
-					s.Error = ""
+					s.ruleChanged(f)
 				}
 			}
 		})
@@ -960,8 +985,7 @@ func scheduleWeekdayRow(a *desktop, c *ui.Context, f *scheduleForm, editable, la
 					}
 				}
 				f.Weekdays = strings.Join(values, ",")
-				s.Dirty = true
-				s.Error = ""
+				s.ruleChanged(f)
 			}
 		}
 	})
@@ -1049,37 +1073,56 @@ func scheduleWeekdays(value string) ([]int, error) {
 func (a *desktop) scheduleCreateDialog(c *ui.Context) {
 	s := &a.schedule
 	viewportWidth, viewportHeight := c.Size()
-	pageDialogBase(c, &s.CreateOpen, func(backdrop, panel ui.Element) {
+	open := s.CreateOpen
+	pageDialogBase(c, &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, .43))
-		panel.Column().Width(min(float32(560), viewportWidth-32)).MaxHeight(viewportHeight - 48).Padding(24).Gap(16).Radius(16).Background(railBackground).Label(officialText(c, "新建自动化任务"))
+		pad := float32(24)
+		if viewportWidth < 460 || viewportHeight < 600 {
+			pad = 16
+		}
+		panel.Column().Width(min(float32(560), viewportWidth-32)).Height(min(float32(624), viewportHeight-32)).
+			Padding(pad).Gap(16).Radius(16).Background(c.Theme().Background).Label(officialText(c, "新建自动化任务"))
 		panel.Children(func() {
-			appText(c, officialText(c, "新建自动化任务")).FontSize(18).FontWeight(500)
-			if a.sessionID == "" {
-				small(c, officialText(c, "请先打开一个会话，任务将关联到当前会话。")).TextColor(c.Theme().Warning).FillWidth()
+			appText(c, officialText(c, "新建自动化任务")).FontSize(18).FontWeight(500).Shrink(0)
+			ui.Scroll(c).TrackScroll(&s.CreateScroll).Grow(1).MinHeight(0).FillWidth().Children(func() {
+				ui.Column(c).FillWidth().Gap(12).Padding(2, 6, 2, 2).Children(func() {
+					title := ui.TextInput(c, &s.Create.Title).Label(officialText(c, "自动化任务名称")).
+						Placeholder(officialText(c, "请输入任务名称")).Height(36).FillWidth().Disabled(s.Saving)
+					prompt := ui.TextAreaBase(c, &s.Create.Prompt).FillWidth().Height(96).Padding(10, 12).
+						Radius(12).Border(.5, c.Theme().Border).Background(c.Theme().Background).
+						Label(officialText(c, "自动化任务内容")).Placeholder(officialText(c, "请输入任务内容")).Disabled(s.Saving)
+					if title.Changed() || prompt.Changed() {
+						s.CreateError = ""
+					}
+					ui.Column(c).FillWidth().Children(func() {
+						a.scheduleCreateDestinations(c)
+						a.scheduleRuleEditor(c, &s.Create, !s.Saving)
+					})
+					a.scheduleDeliveryLimitView(c)
+				})
+			})
+			if s.CreateError != "" {
+				appText(c, s.CreateError).FontSize(13).TextColor(c.Theme().Danger).FillWidth().MaxLines(2).Tooltip(s.CreateError)
 			}
-			createTitle := ui.TextInput(c, &s.Create.Title).Label(officialText(c, "自动化任务名称")).Placeholder(officialText(c, "例如：每日检查构建状态")).Height(36).FillWidth()
-			if createTitle.Changed() {
-				s.Error = ""
-			}
-			createPrompt := ui.TextAreaBase(c, &s.Create.Prompt).FillWidth().MinHeight(80).MaxHeight(180).Padding(8, 10).Label(officialText(c, "自动化任务内容")).Placeholder(officialText(c, "请输入提醒内容"))
-			if createPrompt.Changed() {
-				s.Error = ""
-			}
-			a.scheduleRuleEditor(c, &s.Create, true)
-			if s.Error != "" {
-				appText(c, s.Error).FontSize(13).TextColor(c.Theme().Danger).FillWidth()
-			}
-			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-				if ui.Button(c, officialText(c, "关闭")).Height(30).Clicked() {
-					s.CreateOpen = false
-					s.Error = ""
+			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Shrink(0).Children(func() {
+				if ui.Button(c, officialText(c, "取消")).Height(32).Disabled(s.Saving).Clicked() {
+					open = false
 				}
-				if ui.Button(c, officialText(c, "创建任务")).Height(30).Disabled(a.sessionID == "" || s.Saving).Clicked() {
+				label := officialText(c, "创建任务")
+				if s.Saving {
+					label = localizedText(c, "创建中…", "Creating…")
+				}
+				disabled := s.Saving || strings.TrimSpace(s.Create.Title) == "" || strings.TrimSpace(s.Create.Prompt) == "" ||
+					s.Create.TargetKind == "new" && (s.LimitLoading || s.CreateLimit <= 0)
+				if ui.Button(c, label).Height(32).Background(c.Theme().Text).TextColor(c.Theme().Background).Disabled(disabled).Clicked() {
 					a.scheduleCreate()
 				}
 			})
 		})
 	})
+	if !open && !s.Saving {
+		s.CreateOpen = false
+	}
 }
 
 func (a *desktop) scheduleDeleteDialog(c *ui.Context) {

@@ -81,6 +81,7 @@ const routes = new Map(Object.entries({
   // rc.5 tasks belong to this project Host, independently of their delivery
   // target; none of these requests requires a live target Session.
   "schedule/catalog": [],
+  "schedule/deliveryLimits": [],
   "schedule/create": ["request"],
   "schedule/list": ["request"],
   "schedule/view": ["request"],

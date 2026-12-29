@@ -93,8 +93,30 @@ async function testClose() {
   abort.abort();
 }
 
+function testLiveOutcomes() {
+  const root = host(id => id !== "private");
+  const events = [];
+  const followers = new Map([["open", {}]]);
+  const status = installNativeSessionStatus(root, { followers, emitEvent: e => events.push(e) });
+  for (const id of ["open", "private", "scheduled"]) turn(root, id, 1, undefined, "turn/start");
+  assert.deepEqual(events.splice(0), [{ type: "native/session-start", sessionId: "scheduled", raw: { data: { turn: 1 } } }]);
+  assert.deepEqual(status.snapshot(), { items: [] });
+  turn(root, "open", 1);
+  turn(root, "private", 1);
+  turn(root, "scheduled", 1, { kind: "error", error: { message: "private detail" } });
+  turn(root, "scheduled", 2, { kind: "aborted", reason: "user" });
+  assert.deepEqual(events, ["error", "aborted"].map((kind, i) => ({
+    type: "native/session-result", sessionId: "scheduled", raw: { data: { turn: i + 1, reason: { kind } } },
+  })));
+  assert.equal(status.read("scheduled").completedTurn, 2);
+  assert.equal(status.read("scheduled").failed, false);
+  assert.equal(status.read("open").completedTurn, 1);
+  status.close();
+}
+
+testLiveOutcomes();
 await testReadSemantics();
 await testMarkFailures();
 await testFollow();
 await testClose();
-console.log("sessionStatus Node behavior: 4 passed, 0 failed");
+console.log("sessionStatus Node behavior: 5 passed, 0 failed");

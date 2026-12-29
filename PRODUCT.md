@@ -2,6 +2,8 @@
 
 <!-- impeccable:product-schema 1 -->
 
+> Desktop UI changes follow [MyGo Arc](docs/mygo-arc.md) and [AGENTS.md](AGENTS.md). The poster format, artwork, screenshots and release evidence below describe the original campaign brief. Check the current build for product behavior, themes and release status.
+
 ## Platform
 
 Windows desktop

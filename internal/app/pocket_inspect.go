@@ -21,7 +21,7 @@ func (c pocketSourceClient) inspectSongs(ctx context.Context, tracks []pocketTra
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if seen[t.ID] || !validPocketTrack(t) {
+		if seen[t.ID] || t.isProgram() || !validPocketTrack(t) {
 			continue
 		}
 		seen[t.ID] = true

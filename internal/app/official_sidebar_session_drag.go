@@ -3,6 +3,7 @@ package app
 import (
 	"slices"
 	"sort"
+	"time"
 
 	"dsh-mygo/internal/host/dsh"
 	"github.com/egoist/mygo/ui"
@@ -24,9 +25,9 @@ import (
 
 // sidebarSessionDrag is the value one Session row drags.
 type sidebarSessionDrag struct {
-	// The view-order key below may be an account key, not a workspace path.
+	// Session references need the actual workspace path.
 	path, title string
-	// project is the Workspace the row belongs to; a drag never leaves it.
+	// The ordering key can be an account key. Reordering stays inside it.
 	project string
 	// id is the Session the row lists.
 	id string
@@ -35,31 +36,80 @@ type sidebarSessionDrag struct {
 	pinned bool
 }
 
+type sidebarQuoteCue struct {
+	label   string
+	blocked bool
+}
+
+const sidebarQuoteDelay = 380 * time.Millisecond
+
+// The marker owns the dwell timer, so moving to another row, leaving the
+// sidebar or cancelling the drag also drops the pending hint.
+func (hint sidebarQuoteCue) marker(c *ui.Context, row ui.Element) {
+	icon, ink := "layers-outline-regular", c.Theme().Text
+	if hint.blocked {
+		icon, ink = "warning-outline-regular", c.Theme().Warning
+	}
+	row.Description(hint.label)
+	mark := glyph(c.Key("quote-destination"), icon, 14).TextColor(ink)
+	since := ui.Local(mark, "since", c.Now)
+	if wait := sidebarQuoteDelay - c.Now().Sub(*since); wait > 0 {
+		c.After(wait)
+		return
+	}
+	// Point to this row, not the one below. In a narrow popup where neither
+	// side has room, place the hint above or below the row instead.
+	width, _ := c.Size()
+	r := row.Bounds()
+	room := width - (r.X + r.W) - 24
+	ui.Overlay(c, func() {
+		tip := ui.Box(c).IgnoreInput(true)
+		if room >= 180 {
+			tip.AttachTo(row, ui.AnchorRight, ui.AnchorLeft).MarginStart(16).MaxWidth(room)
+		} else {
+			tip.AttachTo(row, ui.AnchorBottom, ui.AnchorTop).Margin(10, 0, 0, 0).MaxWidth(width - 16)
+		}
+		chatDropTip(tip).Children(func() {
+			appText(c, hint.label).FontSize(13).FixedLineHeight(18).TextColor(hoverCardLabelPrimary)
+		})
+	})
+}
+
 // sidebarSessionDropTarget wires one row as a Session drop target: it marks the
 // half of the row under the pointer (Rows.tsx rowHalf:215-218, Rows.module.css
 // .dropBefore/.dropAfter) and commits the drop there.
-func (a *desktop) sidebarSessionDropTarget(c *ui.Context, row ui.Element, project string, session dsh.Session, pinned bool) {
-	drag, over := ui.DragOver[sidebarSessionDrag](row)
-	drop, dropped := ui.Drop[sidebarSessionDrag](row)
-	if over || dropped {
-		a.sidebarSessionDragActive = true
+func (a *desktop) sidebarSessionDropTarget(c *ui.Context, row ui.Element, path string, session dsh.Session, pinned bool) sidebarQuoteCue {
+	value, dropped := ui.Drop[shelfDirectSource](row)
+	if !dropped {
+		value, _ = ui.DragOver[shelfDirectSource](row)
 	}
-	target := drag
-	if dropped {
-		target = drop
+	if value == nil {
+		return sidebarQuoteCue{}
 	}
-	if !(over || dropped) || !sidebarSessionDragLands(target, project, session.ID, pinned) {
-		return
+	target, reorder := value.(sidebarSessionDrag)
+	if !reorder {
+		// The status gutter and action area belong to the same destination
+		// as its title. Never let them fall through to the current draft.
+		if !mygoExtras {
+			return sidebarQuoteCue{}
+		}
+		return a.shelfConversationTarget(c, value.directShelfValue(), dropped, row, path, session.ID)
+	}
+	a.sidebarSessionDragActive = true
+	project := a.workspaceViewOrderAccount(path)
+	if !sidebarSessionDragLands(target, project, session.ID, pinned) {
+		return sidebarQuoteCue{}
 	}
 	_, y, _ := row.PointerPosition()
 	before := y < row.Bounds().H/2
-	if over {
+	if !dropped {
 		a.sidebarSessionDropMarker(c, session.ID, before)
 	}
 	if dropped {
 		a.sidebarSessionReorder(target, project, session.ID, before)
 		c.Invalidate()
 	}
+	return sidebarQuoteCue{}
 }
 
 // sidebarSessionDragLands reports whether a drag may land on the row: only in

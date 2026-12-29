@@ -15,6 +15,11 @@ func TestChatMarkdownFontsFollowPreferenceChanges(t *testing.T) {
 		"textFontFamily": `"Arial", sans-serif`, "codeFontFamily": `"Cascadia Code", monospace`,
 	}}
 	initial := a.markdownStyle().Theme
+	for i, want := range []float32{25, 23, 22, 18} {
+		if got := initial.Headings[i].Size * initial.FontSize; math.Abs(float64(got-want)) > .01 {
+			t.Errorf("H%d = %.1fpx at 18px body, want %.1fpx", i+1, got, want)
+		}
+	}
 	if initial.FontSize != 18 || initial.Font != "Arial, sans-serif" || initial.CodeFont != "Cascadia Code, monospace" || initial.CodeSize*initial.FontSize != 16 {
 		t.Fatalf("preferences did not reach Markdown: %+v", initial)
 	}

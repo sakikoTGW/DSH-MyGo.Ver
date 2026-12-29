@@ -65,9 +65,14 @@ func (s *shelfController) longPreview(c *ui.Context, v shelf.Item) {
 type shelfEditPages struct {
 	parts    []string
 	at, size int
+	live     *promptEditor
 }
 
 func (s *shelfController) editedEntry() shelf.Item {
+	// A shortcut can read the draft before this frame builds the editor.
+	if p := s.editPages.live; p != nil {
+		p.syncText(s.entry)
+	}
 	v := *s.entry
 	if len(s.editPages.parts) > 0 {
 		v.Text = strings.Join(s.editPages.parts, "")

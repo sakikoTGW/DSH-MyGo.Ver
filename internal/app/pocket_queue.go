@@ -388,10 +388,28 @@ func (p *pocketQueue) pickSong(step int, automatic bool, after string, tried map
 type pocketAdvance struct {
 	step            int
 	automatic, back bool
+	episode         bool
 	tried           map[string]bool
 }
 
+func (a pocketAdvance) started(p *pocketQueue, t pocketTrack) {
+	// Don't discard the previous queue while an episode is still loading.
+	if a.episode {
+		p.setQueue([]pocketTrack{t}, true)
+	}
+	p.started(t, a.back)
+}
+
+// A manually selected episode must stay selected on error. This also
+// covers resumes and songs in a mixed queue, without replacing that queue.
+func (a pocketAdvance) manualProgram(id string) bool {
+	return a.episode || !a.automatic && strings.HasPrefix(id, "program:")
+}
+
 func (a *pocketAdvance) skip(p *pocketQueue, id string, err error) (pocketTrack, bool) {
+	if a.manualProgram(id) {
+		return pocketTrack{}, false
+	}
 	if !errors.Is(err, errPocketUnavailable) && !errors.Is(err, errPocketPath) && !errors.Is(err, os.ErrNotExist) {
 		return pocketTrack{}, false
 	}
@@ -435,13 +453,24 @@ func (s *shelfController) startPocketTrack(t pocketTrack, advance pocketAdvance)
 	if p.switching || w == nil || !validPocketTrack(t) {
 		return
 	}
+	s.finishPocketScrub(false)
 	// A slow network request (or a run of missing entries) must not
 	// lock the controls. A new selection supersedes it until Open starts.
 	if p.cancel != nil {
 		p.cancel()
 	}
 	if p.audio == nil {
-		p.audio = &pocketPlayback{}
+		device := &pocketPlayback{}
+		device.onStreamError = func() {
+			// Unlike a synchronous call to the UI thread this cannot block
+			// the audio worker while the UI waits for a device command.
+			w.Update(func() {
+				if s.window == w {
+					s.handlePocketStreamError(device)
+				}
+			})
+		}
+		p.audio = device
 	}
 	device := p.audio
 	showPlayer := !advance.automatic && !p.mini && !p.deck && (p.page == "music" || p.page == "home")
@@ -450,7 +479,9 @@ func (s *shelfController) startPocketTrack(t pocketTrack, advance pocketAdvance)
 	recent := p.takeRecent(t.ID)
 	resumeAt := p.resumePosition(t)
 	index := p.availability
-	p.nextID = ""
+	if !advance.manualProgram(t.ID) {
+		p.nextID = ""
+	}
 	p.pendingID = t.ID
 	p.loading = true
 	p.notice = ""
@@ -472,6 +503,7 @@ func (s *shelfController) startPocketTrack(t pocketTrack, advance pocketAdvance)
 			mygo.RunOnMain(func() {
 				if ctx.Err() == nil && !s.closed && s.window == w && p.audio == device {
 					p.switching = true
+					s.refresh()
 				} else {
 					cancel()
 				}
@@ -506,6 +538,7 @@ func (s *shelfController) startPocketTrack(t pocketTrack, advance pocketAdvance)
 				}
 				return
 			}
+			wasSwitching := p.switching
 			p.loading, p.switching = false, false
 			p.pendingID = ""
 			p.cancel = nil
@@ -516,6 +549,12 @@ func (s *shelfController) startPocketTrack(t pocketTrack, advance pocketAdvance)
 				if p.revision == revision {
 					if next, ok := advance.skip(&p.pocketQueue, t.ID, err); ok {
 						s.startPocketTrack(next, advance)
+						// Failed Open may have kept the old stream or closed
+						// it. Check once while the next candidate resolves.
+						if wasSwitching {
+							s.updateMusic()
+							s.refresh()
+						}
 						return
 					}
 				}
@@ -523,7 +562,12 @@ func (s *shelfController) startPocketTrack(t pocketTrack, advance pocketAdvance)
 				// the exhausted queue if it finished while resolving.
 				p.playing = false
 				s.updateMusic()
-				if !p.playing {
+				if advance.manualProgram(t.ID) {
+					p.notice = s.tr("这期节目暂时无法播放，请换一期。", "This episode is unavailable. Try another one.")
+					if errors.Is(err, errPocketNetwork) || errors.Is(err, errPocketStaleMedia) {
+						p.notice = s.tr("节目加载失败，请稍后重试。", "Couldn't load this episode. Try again later.")
+					}
+				} else if !p.playing {
 					p.failedID = t.ID
 					p.notice = s.tr("暂时没有可播放的歌曲", "No songs available right now")
 					if errors.Is(err, errPocketNetwork) {
@@ -532,10 +576,13 @@ func (s *shelfController) startPocketTrack(t pocketTrack, advance pocketAdvance)
 				}
 			} else {
 				p.failedID = ""
+				if advance.manualProgram(t.ID) && p.nextID == t.ID {
+					p.nextID = ""
+				}
 				p.retireRecording(t.ID)
 				changed := p.media.ID != file.recording.ID
 				p.media = file.recording
-				p.started(t, advance.back)
+				advance.started(&p.pocketQueue, t)
 				p.path, p.cleanup = path, cleanup
 				p.restoreStoppedLyrics()
 				if i := p.index(t.ID); i >= 0 {
@@ -543,6 +590,7 @@ func (s *shelfController) startPocketTrack(t pocketTrack, advance pocketAdvance)
 				}
 				p.peaks = device.Peaks()
 				p.rhythm = device.Rhythm()
+				p.scrub = pocketScrub{}
 				if changed || p.current.ID != p.album.id {
 					if p.cancelAlbum != nil {
 						p.cancelAlbum()
@@ -550,7 +598,6 @@ func (s *shelfController) startPocketTrack(t pocketTrack, advance pocketAdvance)
 					}
 					p.album = file.album
 					p.artOpen = false
-					p.scrub = pocketScrub{}
 				}
 				if p.deck || p.mini || p.desktopLyrics != pocketLyricsOff {
 					s.loadPocketAlbum()
@@ -565,12 +612,42 @@ func (s *shelfController) startPocketTrack(t pocketTrack, advance pocketAdvance)
 	}()
 }
 
+func (s *shelfController) handlePocketStreamError(device *pocketPlayback) {
+	p := &s.pocket
+	if s.closed || device == nil || p.audio != device || device.retired.Load() || p.switching || !p.playing || !device.streamFailed.Load() {
+		return
+	}
+	// An interrupted stream has no valid position. Never treat this as a
+	// natural end or advance the queue while the player is hidden.
+	s.syncPocketPlayback(false, 0, 0, time.Now())
+	s.refresh()
+}
+
+func (s *shelfController) updateMusic() {
+	p := &s.pocket
+	if p.audio == nil || p.path == "" {
+		return
+	}
+	playing, position, duration := p.audio.Status()
+	s.syncPocketPlayback(playing, position, duration, time.Now())
+}
+
+// A successful pause can report the last few milliseconds, including the
+// exact duration. Consume the playing edge before checking for natural EOF.
+func (s *shelfController) syncPocketToggle(playing bool, position, duration int) {
+	if !playing {
+		s.pocket.playing = false
+	}
+	s.syncPocketPlayback(playing, position, duration, time.Now())
+}
+
 // A single end-of-track timer keeps the queue working even when the native
 // window is hidden. Paused playback has no timer. Only the visible player
 // needs progress updates.
-func (s *shelfController) updateMusic() {
+func (s *shelfController) syncPocketPlayback(playing bool, position, duration int, at time.Time) {
 	p := &s.pocket
 	// A seek, restart or track switch can legitimately move the clock back.
+	p.playbackEpoch++
 	p.lyricDrawnMS = 0
 	defer p.rememberMusic()
 	defer s.refreshDesktopLyrics()
@@ -578,14 +655,16 @@ func (s *shelfController) updateMusic() {
 		p.end.Stop()
 		p.end = nil
 	}
-	if p.audio == nil || p.path == "" {
-		return
-	}
 	was := p.playing
-	p.playing, p.position, p.duration = p.audio.Status()
-	p.sampledAt = time.Now()
+	p.playing, p.position, p.duration = playing, position, duration
+	p.sampledAt = at
 	p.nextSample = p.sampledAt.Add(300 * time.Millisecond)
 	if !p.playing {
+		if p.audio != nil && p.audio.streamFailed.Load() {
+			p.scrub = pocketScrub{}
+			p.notice = s.tr("播放中断，请重新选择歌曲。", "Playback stopped. Select the track again.")
+			return
+		}
 		if was && p.duration > 0 && p.position >= p.duration-30 {
 			if p.mode == pocketRepeatOne && p.nextID == "" && p.failedID == "" && !p.loading {
 				if p.audio.Toggle() == nil {
@@ -597,7 +676,7 @@ func (s *shelfController) updateMusic() {
 		}
 		return
 	}
-	w, device := s.window, p.audio
+	w, device, epoch := s.window, p.audio, p.playbackEpoch
 	if w == nil {
 		return
 	}
@@ -605,7 +684,9 @@ func (s *shelfController) updateMusic() {
 	s.prepareNextMusic()
 	p.end = time.AfterFunc(delay, func() {
 		w.Update(func() {
-			if s.closed || s.window != w || p.audio != device || p.loading {
+			// The old stream remains audible while a replacement is resolving.
+			// Refresh its end, but never sample through an actual source swap.
+			if s.closed || s.window != w || p.audio != device || p.playbackEpoch != epoch || p.switching {
 				return
 			}
 			s.updateMusic()
@@ -616,13 +697,21 @@ func (s *shelfController) updateMusic() {
 
 func (s *shelfController) samplePocketMusic(c *ui.Context) {
 	p := &s.pocket
-	if p.page != "music" || p.browser != nil || s.compact || p.audio == nil || !p.playing || p.switching {
+	if p.scrub.active && (p.motion.kind == "hide" || p.motion.kind == "close" || s.compact || p.page != "music" || p.artOpen) {
+		s.finishPocketScrub(false)
+	}
+	if p.page != "music" || s.compact || p.audio == nil || !p.playing || p.switching {
+		return
+	}
+	if p.browser != nil && !p.programProgressVisible() && (c.Preferences().ReduceMotion || len(p.rhythm.sections) == 0 ||
+		!p.dailyOnAir() && (c.Preferences().HighContrast || !p.mixOnAir())) {
 		return
 	}
 	if !c.Now().Before(p.nextSample) {
 		playing, pos, duration := p.audio.Status()
 		if !playing {
-			s.updateMusic()
+			s.syncPocketPlayback(false, pos, duration, c.Now())
+			s.refresh()
 			return
 		}
 		p.sampledAt = c.Now()
@@ -643,6 +732,7 @@ func (s *shelfController) togglePocketMusic() {
 	if p.switching {
 		return
 	}
+	s.finishPocketScrub(false)
 	if p.loading && p.cancel != nil {
 		p.cancel()
 		p.cancel, p.loading = nil, false
@@ -658,8 +748,9 @@ func (s *shelfController) togglePocketMusic() {
 	}
 	if err := p.audio.Toggle(); err != nil {
 		p.notice = fmt.Sprint(err)
-		return
+		s.updateMusic()
+	} else {
+		s.syncPocketToggle(p.audio.Status())
 	}
-	s.updateMusic()
 	s.refresh()
 }

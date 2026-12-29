@@ -10,6 +10,21 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func bundledPluginCount(t *testing.T) int {
+	t.Helper()
+	packages, err := bundledPlugins.ReadDir("bundled-plugins")
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, p := range packages {
+		if p.IsDir() {
+			count++
+		}
+	}
+	return count
+}
+
 // TestBundledPluginsInstallOnce proves the shipped plugins land in the plugin
 // directory as ordinary plugin files and that a second launch leaves them alone.
 func TestBundledPluginsInstallOnce(t *testing.T) {
@@ -63,10 +78,12 @@ func TestBundledPluginRendersSettingInsidePluginCard(t *testing.T) {
 	installBundledNativePlugins(root)
 	a := nativePluginPageTestDesktop()
 	a.stateDir = root
+	a.memoryPlugin = memoryPluginEnabled(root)
 	a.project.Path = filepath.Join(root, "demo")
 	a.settings.locale = "zh-CN"
 	runtimes, failures, index, err := loadNativePluginsIn(root, a.nativePluginHostServices())
-	if err != nil || len(failures) != 0 || len(runtimes) != 0 || len(index.Disabled) != 1 {
+	if err != nil || len(failures) != 0 || len(runtimes) != bundledPluginCount(t)-1 ||
+		len(index.Disabled) != 1 || index.Disabled[dir].Name != isolationPluginName {
 		t.Fatalf("implicit activation on upgrade: %v %v", err, failures)
 	}
 	a.adoptNativePlugins(runtimes, failures, index, nil, 0)
@@ -90,10 +107,11 @@ func TestBundledPluginRendersSettingInsidePluginCard(t *testing.T) {
 			}
 		}
 		sw, ok := page.AccessByRole(ui.RoleSwitch, "启用 工作区隔离")
-		if entries != 1 || marks != 1 || experimental != 1 || !ok || sw.Disabled || sw.Checked != enabled || !page.HasText("实验性插件") {
+		if entries != 1 || marks != bundledPluginCount(t) || experimental != 1 || !ok || sw.Disabled || sw.Checked != enabled || !page.HasText("实验性插件") ||
+			!page.HasText("已安装插件") || !page.HasText("查看 内存优化") {
 			t.Fatalf("expected one tagged experimental plugin with a real switch: %v", page.Texts())
 		}
-		for _, hidden := range []string{"每个工作区独立数据目录", "已安装插件", "插件目录", "重新加载", "plugins.features", "此版本尚未接入设置保存。", "MyGo 插件", "敬请期待"} {
+		for _, hidden := range []string{"每个工作区独立数据目录", "插件目录", "重新加载", "plugins.features", "此版本尚未接入设置保存。", "MyGo 插件", "敬请期待"} {
 			if page.HasText(hidden) {
 				t.Fatalf("list leaked %q: %v", hidden, page.Texts())
 			}

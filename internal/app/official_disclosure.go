@@ -40,12 +40,10 @@ func disclosureLeadingBox(c *ui.Context, idle string, open, hovered bool, color 
 	box := ui.Row(c).Size(disclosureLeadingBoxSize, disclosureLeadingBoxSize).Center().Shrink(0).
 		Margin(0, disclosureGap, 0, 0)
 	box.Children(func() {
-		switch {
-		case open:
-			glyph(c, "chevron-up-outline-regular", disclosureGlyph).TextColor(color)
-		case hovered:
-			glyph(c, "chevron-down-outline-regular", disclosureGlyph).TextColor(color)
-		default:
+		if open || hovered {
+			glyph(c, "chevron-down-outline-regular", disclosureGlyph).TextColor(color).
+				Rotate(180 * chatTransition(c, box, "details", open))
+		} else {
 			glyph(c, idle, disclosureGlyph).TextColor(color)
 		}
 	})

@@ -65,13 +65,13 @@ func (a *desktop) scanWorkspaceSessions(path string) []dsh.Session {
 	return preview
 }
 
-// previewSessions fills the first screen from the workspace's own home before
-// the kernel is ready. The kernel takes about ten seconds to mount its plugins;
-// the session list on disk is available immediately, so the window shows the
-// user's own sessions instead of an empty shell while it waits. A ready kernel's
-// refreshSessionList replaces this preview with the authoritative list.
+// Reconnects can use a disk preview. The initial startup view covers the list
+// until the Host provides the authoritative catalogue.
 func (a *desktop) previewSessions(path string) {
 	if path == "" || a.client != nil || a.window == nil {
+		return
+	}
+	if a.awaitingStartup() {
 		return
 	}
 	go func() {

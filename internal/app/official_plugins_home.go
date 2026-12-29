@@ -109,26 +109,25 @@ func (a *desktop) pluginHomeHeader(c *ui.Context) {
 					a.loadPlugins()
 					a.ensureSettingsLoaded(true)
 				}
-				add := ui.PrimarySplitButton(c, "")
-				add.Group.Height(32).Radius(12).Background(c.Theme().Text).Disabled(p.Status != "ready")
-				// PluginManagerPage.tsx:83-110: the primary segment carries the 13px plus
-				// over the label; the arrow is 32px wide and names the add method. Each
-				// segment paints the button's own fill so its hover takes
-				// --dsw-alias-button-primary-hover (neutral-bluish-750 dark / -100 light,
-				// design-platform.css:216,368) instead of the theme accent the split
-				// button inherits.
-				fill, hover := c.Theme().Text, ui.Hex("#43454a")
-				if !c.Theme().Dark {
-					hover = ui.Hex("#ebeef2")
-				}
+				// SplitButton paints its own separator and chevron when constructed.
+				// Give only this control an inverted neutral palette.
+				fill, ink := c.Theme().Text, c.Theme().Background
+				hover := fill.Mix(ink, .10)
+				primary := *c.Theme()
+				primary.Accent, primary.AccentText, primary.TextMuted = fill, ink, ink
+				var add ui.SplitButtonParts
+				ui.Themed(c, &primary).Background(ui.Transparent).Children(func() {
+					add = ui.PrimarySplitButton(c, "")
+				})
+				add.Group.Height(32).Radius(12).Background(fill).TextColor(ink).Disabled(p.Status != "ready")
 				add.Button.Label(officialText(c, "添加插件")).Row().Gap(6).AlignItems(ui.Center).Padding(0, 12).Background(fill).Children(func() {
-					glyph(c, "plus-outline-regular", 13).TextColor(c.Theme().AccentText)
-					appText(c, officialText(c, "添加插件")).FontSize(13).FixedLineHeight(20).TextColor(c.Theme().AccentText)
+					glyph(c, "plus-outline-regular", 13).TextColor(ink)
+					appText(c, officialText(c, "添加插件")).FontSize(13).FixedLineHeight(20).TextColor(ink)
 				})
 				if add.Button.Hovered() && p.Status == "ready" {
 					add.Button.Background(hover)
 				}
-				add.Arrow.Label(officialText(c, "选择添加插件方式")).Width(32).TextColor(c.Theme().AccentText).Background(fill).Menu(func(m *ui.Menu) {
+				add.Arrow.Label(officialText(c, "选择添加插件方式")).Width(32).TextColor(ink).Background(fill).Menu(func(m *ui.Menu) {
 					if m.Item(officialText(c, "安装第三方插件")).
 						Subtitle(officialText(c, "支持 npm 包、Git 仓库和本地目录")).Chosen() {
 						a.openPluginInstall("", nil, true, false)

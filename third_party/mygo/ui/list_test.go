@@ -140,6 +140,30 @@ func TestListHugeScrollsByFractions(t *testing.T) {
 	}
 }
 
+func TestListRestoreVisibleAnchor(t *testing.T) {
+	s := ListState{Key: func(i int) any { return i + 100 }}
+	height := float32(140)
+	tt := coreNewTester(func(c *context) {
+		coreList(c, &s, 50, func(i int) { coreBox(c).Height(height) }).Grow(1).Padding(8, 0)
+	}, 300, 400)
+	s.ScrollToInset(10, 90)
+	if _, _, ok := s.VisibleAnchor(); ok {
+		t.Fatal("pending request should not report the old position")
+	}
+	tt.Frame()
+	key, inset, ok := s.VisibleAnchor()
+	if !ok || key != 110 || inset != 90 {
+		t.Fatalf("wrong anchor: %v, %v", key, inset)
+	}
+	height = 42
+	s.ScrollToInset(10, inset)
+	tt.Frame()
+	r, ok := rowBox(tt, &s, 10)
+	if !ok || r.Y+r.H < 9 || r.Y+r.H > 10 {
+		t.Fatalf("shortened row scrolled out of view: %v", r)
+	}
+}
+
 func TestListScrollTo(t *testing.T) {
 	var s ListState
 	tt := coreNewTester(func(c *context) {

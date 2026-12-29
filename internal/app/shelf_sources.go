@@ -118,18 +118,11 @@ type shelfMessageText struct {
 	role, raw, visible string
 }
 
-func (a *desktop) shelfMessageAction(c *ui.Context, owner ui.Element, m transcriptMessage) {
-	if !a.shelfEnabled() || m.Role != "assistant" && m.Role != "user" {
-		return
-	}
-	text := m.replyCopy
-	if text == "" {
-		text = m.Text
-	}
+func shelfVisibleMessage(owner ui.Element, role, text string) string {
 	cache := ui.Local(owner, "shelf-visible", func() shelfMessageText { return shelfMessageText{} })
-	if cache.role != m.Role || cache.raw != text {
-		*cache = shelfMessageText{role: m.Role, raw: text}
-		if m.Role == "assistant" {
+	if cache.role != role || cache.raw != text {
+		*cache = shelfMessageText{role: role, raw: text}
+		if role == "assistant" {
 			cache.visible = shelfVisibleReply(text)
 		} else {
 			cache.visible = secretmask.Mask(text)
@@ -138,8 +131,24 @@ func (a *desktop) shelfMessageAction(c *ui.Context, owner ui.Element, m transcri
 			cache.visible = ""
 		}
 	}
-	if cache.visible != "" {
-		a.shelfTextAction(c, shelf.Item{Kind: shelf.Message, Text: cache.visible, Origin: a.shelfMessageOrigin(m)})
+	return cache.visible
+}
+
+func (a *desktop) shelfMessageAction(c *ui.Context, owner ui.Element, m transcriptMessage, raw string, idle bool) {
+	if !a.shelfEnabled() || m.Role != "assistant" && m.Role != "user" {
+		return
+	}
+	if text := shelfVisibleMessage(owner, m.Role, raw); text != "" {
+		item := shelf.Item{Kind: shelf.Message, Text: text, Origin: a.shelfMessageOrigin(m)}
+		// Both adjacent actions are safe drag origins. A tap still copies
+		// the original, but a drag carries only the same visible text as Pocket.
+		items := shelf.Collection{item}
+		owner.Drag(shelfDrag{items: items})
+		a.shelfNativeDragPreview(owner, items, messageDragPreview())
+		if idle {
+			owner.Tooltip(localizedText(c, "点击复制，或拖入草稿", "Click to copy or drag into a draft"))
+		}
+		a.shelfTextAction(c, item)
 	}
 }
 
@@ -151,10 +160,18 @@ func (a *desktop) shelfCodeAction(c *ui.Context, m transcriptMessage, language, 
 
 func (a *desktop) shelfTextAction(c *ui.Context, item shelf.Item) {
 	title := localizedText(c, "暂存消息", "Collect message")
+	size, glyphSize := float32(28), float32(16)
 	if item.Kind == shelf.Code {
 		title = localizedText(c, "暂存代码", "Collect code")
+	} else if item.Kind == shelf.Message {
+		metrics := a.messageMetrics()
+		size, glyphSize = metrics.button, metrics.glyph
 	}
-	b := shelfIcon(c, "layers-outline-regular", title, false).TabStop(false).KeepFocus().Tooltip(localizedText(c, "点击暂存，或拖入提示词、材料一起用", "Click to collect, or drop a prompt or material here"))
+	b := iconButtonWithSize(c, "layers-outline-regular", title, glyphSize, false).Size(size, size).
+		TabStop(false).KeepFocus().Tooltip(localizedText(c, "点击暂存，或拖入提示词、材料一起用", "Click to collect, or drop a prompt or material here"))
+	if b.Pressed() {
+		b.Background(c.Theme().SurfacePressed)
+	}
 	a.shelfContentButton(c, b, item)
 }
 
@@ -308,9 +325,9 @@ func shelfMarker() transfer.Data {
 	return transfer.New(transfer.NewItem(transfer.Bytes("application/x-mygo-shelf", []byte{1})))
 }
 
-func (a *desktop) shelfComposerTarget(c *ui.Context, card ui.Element) {
+func (a *desktop) shelfComposerTarget(c *ui.Context, card ui.Element) (shelfDrag, bool) {
 	if !mygoExtras {
-		return
+		return shelfDrag{}, false
 	}
 	// Protect the whole composer including its placeholder when no other
 	// editor has focus. Other panels use the focused editor's own bounds.
@@ -327,24 +344,41 @@ func (a *desktop) shelfComposerTarget(c *ui.Context, card ui.Element) {
 		}
 	}
 	d, over, dropped := shelfDirectDrop(card, false)
-	if over {
-		card.Shadow(0, 0, 0, 2, shelfAccent(c))
+	if over || dropped {
+		dismissShelfCaption(c)
 	}
 	if dropped {
-		a.localShelf().take(d, shelfIntent{insert: true})
+		a.dropIntoComposer(c, d)
 	}
+	return d, over
 }
 
-func (a *desktop) shelfConversationTarget(c *ui.Context, text, row ui.Element, path, id string) {
-	if !mygoExtras {
+func (a *desktop) dropIntoComposer(c *ui.Context, d shelfDrag) {
+	if reason := a.chatDropBlocked(c, d, a.project.Path, a.sessionID); reason != "" {
+		a.notice = reason
 		return
 	}
-	d, over, dropped := shelfDrop(text, false)
-	if over {
-		row.Background(shelfTint(c))
-		text.TextColor(shelfAccent(c))
+	a.localShelf().take(d, shelfIntent{insert: true})
+}
+
+func (a *desktop) shelfConversationTarget(c *ui.Context, d shelfDrag, dropped bool, row ui.Element, path, id string) sidebarQuoteCue {
+	dismissShelfCaption(c)
+	reason := a.chatDropBlocked(c, d, path, id)
+	if id == "" || a.archivedSessions[id] {
+		reason = localizedText(c, "此会话不可编辑", "This conversation is read-only")
 	}
 	if dropped {
-		a.localShelf().take(d, shelfIntent{insert: true, quote: true, path: path, session: id})
+		if reason != "" {
+			a.notice = reason
+		} else {
+			a.localShelf().take(d, shelfIntent{insert: true, quote: true, path: path, session: id})
+		}
+		return sidebarQuoteCue{}
 	}
+	if reason != "" {
+		row.Background(c.Theme().SurfaceHover)
+		return sidebarQuoteCue{label: reason, blocked: true}
+	}
+	row.Background(c.Theme().SurfacePressed)
+	return sidebarQuoteCue{label: localizedText(c, "松开后引用到草稿", "Drop to quote in draft")}
 }

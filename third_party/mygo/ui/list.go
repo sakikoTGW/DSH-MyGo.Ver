@@ -350,6 +350,7 @@ type listRequest struct {
 	row                                int
 	align                              Align
 	y                                  float64
+	inset                              float64
 }
 
 type listRowID struct {
@@ -381,6 +382,22 @@ type followMark struct {
 func (s *ListState) ScrollTo(row int, align Align) {
 	s.req = listRequest{set: true, row: row, align: align}
 	s.scrolled = true
+}
+
+// VisibleAnchor returns the first visible key and the distance its top has
+// scrolled above the padded start. It excludes an unlaid or pending position.
+func (s *ListState) VisibleAnchor() (key any, inset float64, ok bool) {
+	if !s.laidOut || s.req.set || s.first > s.last || s.anchorKey == nil {
+		return nil, 0, false
+	}
+	return s.anchorKey, s.inset, true
+}
+
+// ScrollToInset restores a VisibleAnchor after its key has been located in
+// a new list. If wrapping or folding shortened the row, keep it in view.
+func (s *ListState) ScrollToInset(row int, inset float64) {
+	s.ScrollTo(row, Start)
+	s.req.inset = inset
 }
 
 // ScrollIntoView scrolls the list as little as shows row whole, as
@@ -1614,7 +1631,7 @@ func (e *node) layoutList(w, h float32) {
 		case req.align == End:
 			ya = H - padBottom - size
 		default:
-			ya = start
+			ya = start - min(req.inset, max(0, size-1))
 		}
 	default:
 		a = s.anchor

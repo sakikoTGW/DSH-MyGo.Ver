@@ -311,6 +311,8 @@ func (s *shelfController) pocketTransport(c *ui.Context, face pocketFace) {
 				title := s.tr("播放", "Play")
 				if p.playing {
 					title = s.tr("暂停", "Pause")
+				} else if face == faceQueue && p.resumePosition(p.current) > 0 {
+					title = s.tr("继续播放", "Resume")
 				}
 				b := ui.ButtonBase(c).Size(size, size).Center().Radius(size / 2).Label(title).Tooltip(title).Cursor(ui.CursorPointer).Disabled(p.switching || (p.loading || len(p.tracks) == 0) && p.path == "")
 				if face == facePlayer {

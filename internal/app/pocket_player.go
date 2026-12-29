@@ -17,12 +17,27 @@ type pocketPlayback struct {
 	retired atomic.Bool
 }
 
+// The worker only posts a notification. A new stream may have replaced the
+// failed one on the same device before the UI thread receives it.
+type pocketAudioEvents struct {
+	streamFailed  atomic.Bool
+	onStreamError func()
+}
+
+func (e *pocketAudioEvents) signalStreamError() {
+	e.streamFailed.Store(true)
+	if e.onStreamError != nil {
+		e.onStreamError()
+	}
+}
+
 type pocketPlayerState struct {
 	profiles      []pocketCloudLocalAccount
 	stopDiscovery context.CancelFunc
 	pocketQueue
 	session                                *pocketSessionStore
 	lastPlaylist                           string
+	daily                                  pocketDailyState
 	browser                                *pocketMusicBrowser
 	scrub                                  pocketScrub
 	mini, deck, editMix, focusMix, artOpen bool
@@ -47,6 +62,7 @@ type pocketPlayerState struct {
 	audio                                  *pocketPlayback
 	path                                   string
 	sampledAt, nextSample                  time.Time
+	playbackEpoch                          uint64 // Discontinuities only, never regular progress samples.
 	position, duration                     int
 	playing, loading, picking, adding      bool
 	switching                              bool // WinMM is replacing the device's current source
@@ -68,7 +84,7 @@ func (p *pocketPlayerState) closeMusic() {
 		p.cancelTitles()
 	}
 	p.releasePlayback()
-	*p = pocketPlayerState{}
+	*p = pocketPlayerState{playbackEpoch: p.playbackEpoch}
 }
 
 func (p *pocketPlayerState) releasePlayback() {
@@ -97,6 +113,7 @@ func (p *pocketPlayerState) releasePlayback() {
 		device.retired.Store(true)
 		device.Close()
 		p.audio = nil
+		p.playbackEpoch++
 	}
 	if p.cleanup != nil {
 		p.cleanup()
@@ -107,6 +124,7 @@ func (p *pocketPlayerState) releasePlayback() {
 	p.playing, p.loading, p.artOpen = false, false, false
 	p.switching = false
 	p.pendingID = ""
+	p.sampledAt, p.nextSample = time.Time{}, time.Time{}
 	p.position, p.duration, p.peaks, p.scrub = 0, 0, [48]float32{}, pocketScrub{}
 	p.nextID, p.failedID, p.notice = "", "", ""
 	p.rememberMusic()
@@ -164,6 +182,7 @@ func (s *shelfController) pocketPlayer(c *ui.Context) {
 	if b := p.browser; b != nil {
 		zone.Children(func() {
 			s.musicBrowserView(c, b)
+			s.programProgress(c, b)
 			if p.notice != "" {
 				ui.Text(c, p.notice).FillWidth().Padding(3, 16, 8, 16).FontSize(12).MaxLines(3).Tooltip(p.notice).TextColor(c.Theme().TextMuted)
 			}
@@ -172,11 +191,16 @@ func (s *shelfController) pocketPlayer(c *ui.Context) {
 	}
 	zone.Children(func() {
 		empty := len(p.tracks) == 0 && len(p.library.Tracks) == 0 && p.path == ""
-		pocketHeaderRow(c).Height(46).Children(func() {
+		header := pocketHeaderRow(c).Height(46)
+		if width, _ := c.Size(); width < 356 && !empty {
+			header.Padding(0, 6).Gap(1)
+		}
+		header.Children(func() {
 			if shelfIcon(c, "chevron-left-outline-regular", s.tr("收起音乐", "Close music"), false).Clicked() {
 				s.openPocket("home")
 			}
 			s.playlistsButton(c)
+			s.dailyPicksButton(c)
 			if !empty {
 				s.openCloudButton(c)
 			}
@@ -230,6 +254,19 @@ func (s *shelfController) pocketPlayer(c *ui.Context) {
 	})
 }
 
+func (s *shelfController) dailyPicksButton(c *ui.Context) {
+	p := &s.pocket
+	label := s.tr("每日推荐", "Daily picks")
+	button := ui.ButtonBase(c).Height(31).Padding(0, 6).Center().Radius(8).Cursor(ui.CursorPointer).Label(label).Tooltip(label).Disabled(p.importing)
+	if button.Hovered() {
+		button.Background(c.Theme().SurfaceHover)
+	}
+	button.Children(func() { ui.Text(c, s.tr("日推", "Daily")).FontSize(15).FontWeight(600).SingleLine() })
+	if button.Clicked() {
+		s.openDaily(nil, p.daily.source)
+	}
+}
+
 func (s *shelfController) musicAddButton(c *ui.Context) {
 	if shelfIcon(c, "plus-outline-regular", s.tr("打开音频", "Open audio"), false).Tooltip(s.tr("添加本机歌曲或导出的歌单", "Add local music or an exported playlist")).Clicked() {
 		s.pickPocketMusic()
@@ -256,10 +293,11 @@ func (s *shelfController) musicControls(c *ui.Context) {
 	p := &s.pocket
 	title, source := p.current.Title, p.recording().Source
 	if p.current.Artist != "" {
-		source = p.current.Artist + " · " + source
-	}
-	if p.current.ID != "" && p.path == "" {
-		source = s.tr("继续播放 · ", "Resume · ") + pocketTime(p.position) + "   " + source
+		if source == "" {
+			source = p.current.Artist
+		} else {
+			source = p.current.Artist + " · " + source
+		}
 	}
 	if title == "" {
 		title = s.tr("选择歌曲播放", "Choose a song")
@@ -276,7 +314,8 @@ func (s *shelfController) musicControls(c *ui.Context) {
 			})
 			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 				if p.path != "" {
-					btn := ui.ButtonBase(c).FillWidth().Label(s.tr("展开随身听", "Expand player")).Tooltip(s.tr("展开随身听", "Expand player")).Cursor(ui.CursorPointer)
+					expand := s.tr("展开随身听", "Expand player")
+					btn := ui.ButtonBase(c).FillWidth().Label(expand).Description(title).Tooltip(title + "\n" + expand).Cursor(ui.CursorPointer)
 					btn.Children(func() { ui.Text(c, title).FillWidth().FontSize(18).FontWeight(600).SingleLine() })
 					if btn.Clicked() {
 						s.changePocketFace(faceDeck)
@@ -284,7 +323,7 @@ func (s *shelfController) musicControls(c *ui.Context) {
 				} else {
 					ui.Text(c, title).FillWidth().FontSize(18).FontWeight(600).SingleLine().Tooltip(title)
 				}
-				ui.Text(c, source).FillWidth().SingleLine().FontSize(12).TextColor(c.Theme().TextMuted)
+				ui.Text(c, source).FillWidth().SingleLine().FontSize(13).TextColor(c.Theme().TextMuted).Tooltip(source)
 			})
 			s.pocketTransport(c, faceQueue)
 		})
@@ -371,7 +410,9 @@ func (s *shelfController) musicList(c *ui.Context) {
 				ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
 					label := ui.Text(c, track.Title).FillWidth().SingleLine().FontSize(metaSize).Tooltip(track.Title)
 					if selected {
-						label.TextColor(shelfAccent(c))
+						// The playback symbol already carries the accent. Keep the
+						// track name readable over the highlighted row in both themes.
+						label.FontWeight(600).TextColor(c.Theme().Text)
 					}
 					source := track.Source
 					if track.Artist != "" {
@@ -525,8 +566,8 @@ func (s *shelfController) seekPocketMusic(ms int) {
 	}
 	if err := p.audio.Seek(max(0, min(ms, p.duration-1))); err != nil {
 		p.notice = s.tr("无法定位到这个位置", "Could not seek")
-	} else {
-		s.updateMusic()
 	}
+	// Seeking can fail either before or after WinMM has stopped the stream.
+	s.updateMusic()
 	s.refresh()
 }

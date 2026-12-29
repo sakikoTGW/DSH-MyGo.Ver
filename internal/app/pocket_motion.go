@@ -78,7 +78,7 @@ func (s *shelfController) finishPocketMotion(kind string) {
 			s.followPocketCaption()
 		})
 		s.refresh()
-	case "show", "land", "expand", "switch":
+	case "show", "land", "expand":
 		s.refresh()
 	case "fold":
 		s.selectPocketPage("home")
@@ -126,11 +126,8 @@ func (s *shelfController) drawPocket(c *ui.Context) {
 			m.startAt = c.Now()
 		}
 		dur := 240 * time.Millisecond
-		switch m.kind {
-		case "hide", "close":
+		if m.kind == "hide" || m.kind == "close" {
 			dur = 145 * time.Millisecond
-		case "switch":
-			dur = 160 * time.Millisecond
 		}
 		t := float32(c.Now().Sub(m.startAt)) / float32(dur)
 		if c.Preferences().ReduceMotion {
@@ -162,8 +159,6 @@ func (s *shelfController) drawPocket(c *ui.Context) {
 			case "land":
 				k := .965 + .035*pocketLand.at(t)
 				layer.Scale(k, k)
-			case "switch":
-				layer.Opacity(.83 + .17*v)
 			}
 		}
 	}
@@ -303,16 +298,13 @@ func (s *shelfController) drawPocketDrawer(c *ui.Context, w, h float32) {
 
 // Each slot retains its hit rectangle. Only its contents step back and
 // move aside, so crossing a neighbour cannot change the drop target twice.
-func (m *pocketMotion) shortcut(c *ui.Context, b ui.Element, order []string, key string, dock bool, width float32) {
+func (m *pocketMotion) shortcut(c *ui.Context, b ui.Element, order []string, key string, dock bool, width float32) ui.Element {
 	dragging := b.Dragging()
 	if dragging {
 		m.nextDrag = pocketDrag{key, dock}
 	}
-	if c.Preferences().ReduceMotion {
-		return
-	}
 	if m.drag.key == "" && !dragging && (m.landed == "" || c.Now().Sub(m.landAt) > 260*time.Millisecond) {
-		return
+		return b
 	}
 	if m.drag.key == "" && dragging {
 		b.Jump("lift", 0)
@@ -320,6 +312,19 @@ func (m *pocketMotion) shortcut(c *ui.Context, b ui.Element, order []string, key
 	i, j, k := slices.Index(order, m.drag.key), slices.Index(order, m.target), slices.Index(order, key)
 	var x, back float32
 	if i >= 0 && j >= 0 && m.drag.dock == dock {
+		if i == k {
+			// MyGo paints a floating copy of the drag source. Leave that
+			// button empty and paint just one icon in the actual gap.
+			size := min(float32(32), width-2)
+			left := (float32(j-i)+.5)*width - size/2
+			face := ui.Box(c).Absolute().Left(left).Top((40-size)/2).Size(size, size).Center().Radius(size/2).
+				IgnoreInput(true).Background(c.Theme().Surface).Border(1, c.Theme().Border)
+			lift := b.AnimateTo("lift", 1, ui.Animation{Duration: 165 * time.Millisecond, Ease: pocketLift.at})
+			if !c.Preferences().ReduceMotion {
+				face.Translate(0, -2*lift)
+			}
+			return face
+		}
 		if i < k && k <= j {
 			x, back = -width, 1
 		}
@@ -328,20 +333,21 @@ func (m *pocketMotion) shortcut(c *ui.Context, b ui.Element, order []string, key
 		}
 	}
 	if dragging {
-		b.Opacity(.14).Background(c.Theme().Surface).Border(1, c.Theme().Border)
-		lift := b.AnimateTo("lift", 1, ui.Animation{Duration: 165 * time.Millisecond, Ease: pocketLift.at})
-		b.Scale(1+.08*lift, 1+.08*lift).Rotate(-2*lift).Translate(0, -3*lift)
-		return
+		// Outside the row the toolkit's copy follows the pointer as usual.
+		return b.Opacity(0).Background(c.Theme().Surface).Border(1, c.Theme().Border)
 	}
 	b.Jump("lift", 0)
-	// On commit the layout has already moved each displaced neighbour.
-	if i < 0 || m.drag.key == "" {
-		b.Jump("aside", 0)
+	// Displaced buttons must not take hits from their neighbours' slots.
+	// Shift all affected icons together, even when the pointer reverses.
+	if x != 0 {
+		b.IgnoreInput(true)
 	}
-	slide := b.AnimateTo("aside", x, ui.Animation{Duration: 200 * time.Millisecond, Ease: pocketShift.at})
+	if c.Preferences().ReduceMotion {
+		return b.Translate(x, 0)
+	}
 	depth := b.Animate("back", back, 120*time.Millisecond)
 	scale := 1 - .10*depth
-	if m.landed == key {
+	if m.drag.key == "" && m.landed == key {
 		t := float32(c.Now().Sub(m.landAt)) / float32(240*time.Millisecond)
 		if t < 1 {
 			scale += .08 * (1 - pocketLand.at(t))
@@ -349,5 +355,5 @@ func (m *pocketMotion) shortcut(c *ui.Context, b ui.Element, order []string, key
 			c.AnimationFrame()
 		}
 	}
-	b.Translate(slide, 2*depth+float32(math.Sin(float64(depth)*math.Pi))).Scale(scale, scale)
+	return b.Translate(x, 2*depth+float32(math.Sin(float64(depth)*math.Pi))).Scale(scale, scale)
 }

@@ -131,7 +131,7 @@ func (a *desktop) trajectoryView(c *ui.Context) {
 	groups := a.trajectoryGroups()
 	rows, foldedReasoning, foldedTools := trajectoryRows(groups, state)
 	root.Children(func() {
-		a.trajectoryToolbar(c, state, groups)
+		a.trajectoryToolbar(c, state, groups, root.Bounds().W)
 		a.trajectoryRequestNavigation(c, state, groups)
 		if (state.hideReasoning || state.hideTools) && strings.TrimSpace(state.query) == "" {
 			a.trajectoryFoldNote(c, state, foldedReasoning, foldedTools)
@@ -353,7 +353,7 @@ func trajectoryHasEventRow(rows []trajectoryDisplayRow, key string) bool {
 // live search, and the honest note that this build has one loaded window. The
 // official toolbar also has a recorded-duration switch; here the timeline uses
 // recorded Turn durations whenever sessionMeta has both boundaries.
-func (a *desktop) trajectoryToolbar(c *ui.Context, state *trajectoryViewState, groups []trajectoryGroup) {
+func (a *desktop) trajectoryToolbar(c *ui.Context, state *trajectoryViewState, groups []trajectoryGroup, width float32) {
 	reasoning, tools := 0, 0
 	for _, group := range groups {
 		for _, event := range group.events {
@@ -365,33 +365,37 @@ func (a *desktop) trajectoryToolbar(c *ui.Context, state *trajectoryViewState, g
 			}
 		}
 	}
-	ui.Row(c).FillWidth().Shrink(0).Height(trajectoryToolbarHeight).Padding(0, trajectoryPagePad).
-		Gap(trajectoryColumnGap).AlignItems(ui.Center).
-		BorderWidth(0, 0, .5, 0).BorderColor(c.Theme().Border).Children(func() {
-		appText(c, officialText(c, "轨迹")).FontSize(13).FixedLineHeight(24).FontWeight(500).Shrink(0)
-		small(c, fmt.Sprintf("%d %s · %d %s", len(groups), officialStreamText(c, "轮", "turns"),
-			a.trajectoryEventCount(), officialStreamText(c, "条", "events"))).FontSize(11).Shrink(0)
+	// Use the actual pane width. A sidebar or inspector can make the available
+	// space much smaller than the native window.
+	compact := width < 760
+	summary := func() {
+		if !compact {
+			appText(c, officialText(c, "轨迹")).FontSize(13).FixedLineHeight(24).FontWeight(500).Shrink(0)
+		}
+		if width >= 450 || !a.trajectoryLoading && !a.trajectoryHasMore {
+			small(c, fmt.Sprintf("%d %s · %d %s", len(groups), officialStreamText(c, "轮", "turns"),
+				a.trajectoryEventCount(), officialStreamText(c, "条", "events"))).FontSize(11).SingleLine().MinWidth(0)
+		}
 		if a.trajectoryLoading {
-			small(c, officialText(c, "正在加载更早的历史…")).FontSize(11).Shrink(0)
+			small(c, localizedText(c, "正在加载更早的历史…", "Loading earlier history…")).FontSize(11).SingleLine().MinWidth(0)
 		} else if a.trajectoryHasMore {
+			label := localizedText(c, "加载更早", "Load earlier")
 			load := ui.ButtonBase(c).Height(24).Padding(0, 8).Radius(6).Shrink(0).
-				Label(officialText(c, "加载更早")).Tooltip(officialText(c, "加载更早的历史")).
+				Label(label).Tooltip(localizedText(c, "加载更早的历史", "Load earlier history")).
 				Cursor(ui.CursorPointer).TextColor(c.Theme().TextMuted)
 			if load.Hovered() {
 				load.Background(c.Theme().SurfaceHover).TextColor(c.Theme().Text)
 			}
 			load.Children(func() {
-				appText(c, officialText(c, "加载更早")).FontSize(12).FixedLineHeight(24)
+				appText(c, label).FontSize(12).FixedLineHeight(24)
 			})
 			if load.Clicked() {
 				a.loadOlderTrajectory()
 			}
 		}
-		if a.trajectoryError != "" {
-			small(c, a.trajectoryError).FontSize(11).TextColor(c.Theme().Danger).Shrink(0).MaxLines(1)
-		}
 		ui.Spacer(c)
-
+	}
+	controls := func() {
 		modeLabel := officialStreamText(c, "等宽", "Equal")
 		modeTip := officialStreamText(c, "按操作序号等宽显示", "Equal operation sequence")
 		if state.timelineDuration {
@@ -438,9 +442,10 @@ func (a *desktop) trajectoryToolbar(c *ui.Context, state *trajectoryViewState, g
 		if all.Clicked() {
 			state.hideReasoning, state.hideTools = !allCollapsed, !allCollapsed
 		}
-
+	}
+	search := func() {
 		if strings.TrimSpace(state.query) != "" {
-			clear := iconButton(c, "close-outline-regular", officialText(c, "清除搜索"))
+			clear := iconButton(c, "close-outline-regular", localizedText(c, "清除搜索", "Clear search"))
 			clear.Size(24, 24)
 			if clear.Clicked() {
 				state.query = ""
@@ -448,8 +453,25 @@ func (a *desktop) trajectoryToolbar(c *ui.Context, state *trajectoryViewState, g
 		}
 		glyph(c, "search-outline-regular", 12).TextColor(c.Theme().TextMuted)
 		ui.TextInput(c.Key("trajectory-search"), &state.query).
-			Label(officialText(c, "搜索轨迹")).Placeholder(officialText(c, "搜索")).
-			Width(164).Height(26).FontSize(12).Radius(6).Shrink(0)
+			Label(localizedText(c, "搜索轨迹", "Search trajectory")).Placeholder(localizedText(c, "搜索", "Search")).
+			Width(164).Height(26).FontSize(12).Radius(6).MinWidth(84).Shrink(1)
+	}
+	ui.Column(c).FillWidth().Shrink(0).Padding(0, trajectoryPagePad).
+		BorderWidth(0, 0, .5, 0).BorderColor(c.Theme().Border).Children(func() {
+		ui.Row(c).FillWidth().Height(trajectoryToolbarHeight).Gap(trajectoryColumnGap).AlignItems(ui.Center).Children(func() {
+			summary()
+			if !compact {
+				controls()
+			}
+			search()
+		})
+		if compact {
+			ui.Row(c).Wrap().FillWidth().Gap(trajectoryColumnGap).AlignItems(ui.Center).Padding(0, 0, 6).Children(controls)
+		}
+		if a.trajectoryError != "" {
+			small(c, a.trajectoryError).FillWidth().FontSize(12).FixedLineHeight(18).TextColor(c.Theme().Danger).
+				Wrap().MaxLines(2).Tooltip(a.trajectoryError).Role(ui.RoleAlert)
+		}
 	})
 }
 

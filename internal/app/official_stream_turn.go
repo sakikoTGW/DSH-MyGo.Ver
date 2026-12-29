@@ -31,19 +31,15 @@ const (
 	// turnTailGap is TurnTailNodeView.module.css:1-5 root gap.
 	turnTailGap = float32(16)
 	// turnTailActionsTop and turnTailActionsLeft are its .actions offsets.
-	// AssistantMarkdown.module.css:1-7: the icon row sits 16px below the body;
-	// the turn-tail column gap already contributes it, so the row adds none.
-	turnTailActionsTop  = float32(0)
+	// The previous body supplies 12px, or a preceding delivery supplies
+	// 16px. TurnTailNodeView adds 4px in either case.
+	turnTailActionsTop  = float32(4)
 	turnTailActionsLeft = float32(-6)
 
 	// Usage pill geometry from TurnUsagePanel.module.css:17-47.
-	usagePillHeight   = float32(28)
-	usagePillPadX     = float32(8)
-	usagePillPadY     = float32(6)
-	usagePillGap      = float32(4)
-	usagePillFontSize = float32(12) // secondary 13px - 1
-	usagePillLine     = float32(24)
-	usageGlyphSize    = float32(15)
+	usagePillPadX = float32(8)
+	usagePillPadY = float32(6)
+	usagePillGap  = float32(4)
 
 	// Usage dialog from stat-dialog.module.css:1-104.
 	usageDialogWidth   = float32(300)
@@ -328,23 +324,32 @@ func (a *desktop) turnTailView(c *ui.Context, message transcriptMessage, turn in
 			a.changedFilesCard(c, turn)
 			a.deliverablesView(c, turn)
 		}
-		actions := ui.Row(c).Height(28).Gap(feedbackRowGap).AlignItems(ui.Center).Shrink(0).
+		metrics := a.messageMetrics()
+		actions := ui.Row(c).MinHeight(metrics.button).Wrap().GapX(feedbackRowGap).GapY(2).AlignItems(ui.Center).Shrink(0).
 			Margin(turnTailActionsTop, 0, 0, turnTailActionsLeft)
 		if !reveal {
 			actions.Opacity(0)
 		}
 		actions.Children(func() {
-			a.copyMessageAction(c, message, 16)
+			a.copyMessageAction(c, message, metrics.glyph)
 			// The Like/Dislike pair sits between copy and the extra actions
 			// (MessageFeedbackActions.tsx:1-8, MessageIconActions.tsx:65).
-			a.messageFeedbackActions(c, message)
+			a.messageFeedbackActions(c, message, metrics)
 			a.messageExtraActions(c, message)
-			a.branchMessageAction(c, message, turn)
-			ui.Row(c).Gap(8).Margin(8, 0, 0, 0).AlignItems(ui.Center).Shrink(0).Children(func() {
-				if usage, ok := a.sessionMeta.turnUsage(turn); ok && a.performanceUsageDetailed() {
-					a.turnUsageAction(c, message, usage)
+			a.branchMessageAction(c, message, turn, metrics)
+			usage, hasUsage := a.sessionMeta.turnUsage(turn)
+			showUsage := hasUsage && a.performanceUsageDetailed()
+			clock := a.messageClock(c, message)
+			if !showUsage && clock == "" {
+				return
+			}
+			// Wrap the metadata together. A wrapped date must never disappear
+			// into the navigation rail or leave a partial year on screen.
+			ui.Row(c).MaxWidthPercent(100).MinWidth(0).Gap(8).Padding(0, 0, 0, 8).AlignItems(ui.Center).Children(func() {
+				if showUsage {
+					a.turnUsageAction(c, message, usage, metrics, clock)
 				}
-				a.messageClockInEndInfo(c, message)
+				a.messageClockLabel(c, clock, metrics, true)
 			})
 		})
 	})
@@ -352,7 +357,7 @@ func (a *desktop) turnTailView(c *ui.Context, message transcriptMessage, turn in
 
 // Recency only controls visibility. A historical response can fork at its
 // own turn/end when it closed the turn (TurnTailNodeView.tsx:60-79).
-func (a *desktop) branchMessageAction(c *ui.Context, message transcriptMessage, turn int) {
+func (a *desktop) branchMessageAction(c *ui.Context, message transcriptMessage, turn int, metrics messageActionMetrics) {
 	boundary, eligible := a.sessionMeta.replyForkBoundary(turn, message)
 	available := eligible && a.client != nil && !a.opening
 	label := officialText(c, "在新对话中分支")
@@ -362,13 +367,13 @@ func (a *desktop) branchMessageAction(c *ui.Context, message transcriptMessage, 
 		available = false
 		label = officialStreamText(c, "正在创建分支…", "Creating branch…")
 	}
-	button := ui.ButtonBase(c).Size(28, 28).Center().Shrink(0).Radius(8).
-		Label(label).Tooltip(label).Cursor(ui.CursorPointer).TextColor(labelCaption).Disabled(!available)
+	button := ui.ButtonBase(c).Size(metrics.button, metrics.button).Center().Shrink(0).Radius(8).
+		Label(label).Tooltip(label).Cursor(ui.CursorPointer).TextColor(c.Theme().TextMuted).Disabled(!available)
 	if available && button.Hovered() {
 		button.Background(c.Theme().SurfaceHover).TextColor(labelSecondary)
 	}
 	button.Children(func() {
-		glyph(c, "branch-outline-regular", 15)
+		glyph(c, "branch-outline-regular", metrics.glyph)
 	})
 	if button.Clicked() && available {
 		attributes := map[string]any{
@@ -421,18 +426,6 @@ func (a *desktop) messageExtraActions(c *ui.Context, message transcriptMessage) 
 	}
 }
 
-// messageClockInEndInfo draws only the assistant clock text: the caller owns the
-// end-info row's 8px gap and 8px left margin (MessageIconActions.module.css:30-37).
-func (a *desktop) messageClockInEndInfo(c *ui.Context, message transcriptMessage) {
-	ms, ok := a.messageTimestamp(message)
-	if !ok {
-		return
-	}
-	text := messageClockText(ms, messageClockNow(), officialLanguageID(c.Locale()) == "en")
-	appText(c, text).FontSize(messageAssistantClockSize).FixedLineHeight(messageClockLineHeight).
-		TextColor(c.Theme().TextMuted).Shrink(0).SingleLine()
-}
-
 // exactTokenCount is token-format.ts:23-30 with the Chinese dictionary's ","
 // group separator (ui-chat/src/client/locale.ts:80). The compact form is
 // compactTokenCount (official_footer.go), whose rounding is token-format.ts:9-15.
@@ -456,20 +449,42 @@ func tokenCountLabel(count string) string { return count + " tok" }
 // turnUsageAction is TurnUsagePanel: a 28px pill that opens the 300px stat
 // dialog. The pill label is t('message.turnUsage.consumed', {total}) = "用量
 // {total}" (locale.ts:196-205).
-func (a *desktop) turnUsageAction(c *ui.Context, message transcriptMessage, usage turnTokenUsage) {
+func (a *desktop) turnUsageAction(c *ui.Context, message transcriptMessage, usage turnTokenUsage, metrics messageActionMetrics, clock string) {
 	key := "usage:" + message.ID
 	open := a.expanded[key]
 	total := tokenCountLabel(compactTokenCount(usage.TotalTokens))
 	label := officialStreamText(c, "用量 ", "Usage ") + total
-	pill := ui.ButtonBase(c).Height(usagePillHeight).Padding(usagePillPadY, usagePillPadX).
-		Gap(usagePillGap).Row().AlignItems(ui.Center).Radius(8).Shrink(0).
+	// Reserve a complete timestamp. Remove the redundant prefix before
+	// dropping the reading, and keep the full value on the control.
+	visible := label
+	available := a.chatReadingWidth(c) - turnTailActionsLeft
+	if available < 480 {
+		measure := func(text string) float32 {
+			w, _ := c.MeasureText(0, ui.Span{Text: text, Size: metrics.secondary - 1})
+			return w
+		}
+		available -= 8 + 2*usagePillPadX + metrics.glyph - 1 + usagePillGap
+		if clock != "" {
+			available -= 8 + measure(clock)
+		}
+		if measure(label) > available {
+			visible = total
+			if measure(total) > available {
+				visible = ""
+			}
+		}
+	}
+	pill := ui.ButtonBase(c).Height(metrics.button).Padding(usagePillPadY, usagePillPadX).
+		Gap(usagePillGap).Row().AlignItems(ui.Center).Radius(8).MinWidth(metrics.glyph + 2*usagePillPadX).Shrink(1).Tooltip(label).
 		TextColor(c.Theme().TextMuted).Label(officialStreamText(c, "本轮用量", "Turn usage")).Cursor(ui.CursorPointer)
 	if pill.Hovered() || open {
 		pill.Background(c.Theme().SurfaceHover)
 	}
 	pill.Children(func() {
-		glyph(c, "database-outline-regular", usageGlyphSize)
-		appText(c, label).FontSize(usagePillFontSize).FixedLineHeight(usagePillLine).SingleLine()
+		glyph(c, "database-outline-regular", metrics.glyph-1).Shrink(0)
+		if visible != "" {
+			appText(c, visible).FontSize(metrics.secondary - 1).FixedLineHeight(metrics.line).SingleLine().MinWidth(0).Shrink(1)
+		}
 	})
 	if pill.Clicked() {
 		a.setExpanded(key, !open)

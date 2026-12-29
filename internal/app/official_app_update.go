@@ -688,7 +688,12 @@ func (a *desktop) appUpdateDialog(c *ui.Context) {
 	open := true
 	ui.DialogBase(c, &open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, .55))
-		panel.Column().Width(420).Padding(20).Gap(12).Radius(16).
+		w, h := c.Size()
+		width := float32(420)
+		if mandatory && a.updateContract.policy.Page != "" {
+			width = 480
+		}
+		panel.Column().Width(min(width, w-32)).MaxHeight(h-32).Padding(20).Gap(12).Radius(16).
 			Background(c.Theme().Surface).Border(.5, c.Theme().Border)
 		locale := a.settings.locale
 		if officialLanguageID(locale) == "" {
@@ -700,28 +705,40 @@ func (a *desktop) appUpdateDialog(c *ui.Context) {
 			title = text("mandatoryTitle")
 		}
 		panel.Children(func() {
-			appText(c, title).FontSize(18).FontWeight(600)
-			if a.updateContract.policy.Title != "" {
-				appText(c, a.updateContract.policy.Title).FontSize(14).FontWeight(600)
-			}
-			if a.updateContract.policy.Detail != "" {
-				appText(c, a.updateContract.policy.Detail).FontSize(13).FixedLineHeight(20).TextColor(c.Theme().TextMuted)
-			}
-			if a.updateContract.policyConfigError != "" {
-				appText(c, "强制更新策略配置无效："+a.updateContract.policyConfigError).FontSize(12).FixedLineHeight(18).TextColor(c.Theme().Danger)
-			}
-			if a.updateContract.policy.Error != "" {
-				appText(c, "强制更新策略暂不可用").FontSize(12).FixedLineHeight(18).TextColor(c.Theme().Danger)
-			}
-			if state.message != "" {
-				appText(c, state.message).FontSize(13).FixedLineHeight(20).TextColor(c.Theme().TextMuted)
-			}
-			small(c, strings.ReplaceAll(text("updateAvailable"), "{version}", state.version)).FontSize(13)
-			if state.notes != "" {
-				appText(c, state.notes).FontSize(12).FixedLineHeight(18).TextColor(c.Theme().TextMuted).MaxLines(6)
-			}
-			if state.error != "" {
-				appText(c, state.error).FontSize(12).TextColor(c.Theme().Danger)
+			appText(c, title).FontSize(18).FontWeight(600).Shrink(0)
+			small(c, strings.ReplaceAll(text("updateAvailable"), "{version}", state.version)).FontSize(13).Shrink(0)
+			// Long policy text and release notes must not push the update or
+			// restart decisions beyond the window. Keep their full text readable.
+			if a.updateContract.policy.Title != "" || a.updateContract.policy.Detail != "" ||
+				a.updateContract.policyConfigError != "" || a.updateContract.policy.Error != "" ||
+				state.message != "" || state.notes != "" || state.error != "" {
+				// A new failure must be visible even after scrolling to the
+				// last release note. Preserve the offset on ordinary repaints.
+				ui.Scroll(c.Key("update-details:" + state.error)).FillWidth().MinHeight(0).KeepScrollbars(true).Focusable().Label(title).Children(func() {
+					ui.Column(c).FillWidth().Padding(0, 8, 0, 0).Gap(12).Children(func() {
+						if state.error != "" {
+							appText(c, state.error).FontSize(13).FixedLineHeight(20).TextColor(c.Theme().Danger)
+						}
+						if a.updateContract.policy.Title != "" {
+							appText(c, a.updateContract.policy.Title).FontSize(14).FontWeight(600)
+						}
+						if a.updateContract.policy.Detail != "" {
+							appText(c, a.updateContract.policy.Detail).FontSize(13).FixedLineHeight(20).TextColor(c.Theme().TextMuted)
+						}
+						if a.updateContract.policyConfigError != "" {
+							appText(c, "强制更新策略配置无效："+a.updateContract.policyConfigError).FontSize(12).FixedLineHeight(18).TextColor(c.Theme().Danger)
+						}
+						if a.updateContract.policy.Error != "" {
+							appText(c, "强制更新策略暂不可用").FontSize(12).FixedLineHeight(18).TextColor(c.Theme().Danger)
+						}
+						if state.message != "" {
+							appText(c, state.message).FontSize(13).FixedLineHeight(20).TextColor(c.Theme().TextMuted)
+						}
+						if state.notes != "" {
+							appText(c, state.notes).FontSize(12).FixedLineHeight(18).TextColor(c.Theme().TextMuted)
+						}
+					})
+				})
 			}
 			switch {
 			case state.installing:
@@ -731,7 +748,7 @@ func (a *desktop) appUpdateDialog(c *ui.Context) {
 			case state.ready:
 				small(c, text("updateDownloadedDetail")).FontSize(12)
 			}
-			ui.Row(c).FillWidth().Gap(8).Justify(ui.End).Children(func() {
+			ui.Row(c).FillWidth().Shrink(0).Wrap().Gap(8).Justify(ui.End).Children(func() {
 				if mandatory {
 					if ui.Button(c, "刷新").Clicked() {
 						if err := a.mandatoryUpdateAction("refresh", "", 0); err != nil {

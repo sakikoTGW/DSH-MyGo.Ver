@@ -152,7 +152,7 @@ func (s *shelfController) musicAccountsView(c *ui.Context, b *pocketMusicBrowser
 			row := musicRow(c, s.tr("选择账号 ", "Choose profile ")+name+" · "+a.ID).Height(72).Gap(14)
 			row.Children(func() {
 				pocketAvatar(c, s.sleeveImage(b, a.Avatar, pocketTrack{}), a.Name, 52)
-				musicCaption(c, name, fmt.Sprintf(s.tr("ID %s  ·  %d 张歌单", "ID %s  ·  %d playlists"), a.ID, len(a.Lists)))
+				musicCaption(c, name, fmt.Sprintf(s.tr("ID %s  ·  本机记录 %d 张歌单", "ID %s  ·  %d local playlists"), a.ID, len(a.Lists)))
 				glyph(c, "chevron-right-outline-regular", 16).TextColor(c.Theme().TextMuted)
 			})
 			if row.Clicked() {

@@ -208,6 +208,21 @@ func (a *desktop) clearComposerAttachments(sessionID string) {
 	}
 }
 
+// The hover cue and the final drop must use the same editing constraints.
+func (a *desktop) composerFilesBlocked(c *ui.Context) string {
+	switch {
+	case a.sessionID == "" && (a.client == nil || a.project.Path == ""):
+		return localizedText(c, "请先打开会话，再添加附件", "Open a conversation before adding files")
+	case a.readOnlySession || a.archivedSessions[a.sessionID]:
+		return localizedText(c, "此会话不可编辑", "This conversation is read-only")
+	case a.composerComposing:
+		return localizedText(c, "请先完成输入法选字", "Finish composing text first")
+	case a.sending[a.sessionID] || a.composerLocked() || a.opening || a.connecting || a.sendAfterOpen:
+		return localizedText(c, "当前无法添加附件，请稍后再试", "Cannot add attachments right now. Try again shortly.")
+	}
+	return ""
+}
+
 // addComposerFiles follows the desktop path bridge, not the browser fallback.
 // preload-app.ts:107-112 supplies paths; apply.ts:498-533 references ordinary
 // local files and folders inline, and uploads only PNG/JPEG/WebP/GIF here.
@@ -215,11 +230,8 @@ func (a *desktop) clearComposerAttachments(sessionID string) {
 // represented by the @ grammar (apply-inject.client.spec.tsx:635-648).
 func (a *desktop) addComposerFiles(c *ui.Context, paths []string) {
 	sessionID := a.sessionID
-	if sessionID == "" {
-		a.notice = "请先打开会话，再添加附件"
-		return
-	}
-	if a.sending[sessionID] {
+	if reason := a.composerFilesBlocked(c); reason != "" {
+		a.notice = reason
 		return
 	}
 	for _, path := range paths {
@@ -235,6 +247,7 @@ func (a *desktop) addComposerFiles(c *ui.Context, paths []string) {
 	}
 	var refs []composerReference
 	var uploads []*composerAttachment
+	duplicates := 0
 	for _, supplied := range paths {
 		path, err := filepath.Abs(supplied)
 		if err != nil {
@@ -257,6 +270,7 @@ func (a *desktop) addComposerFiles(c *ui.Context, paths []string) {
 			continue
 		}
 		if seenImages[path] {
+			duplicates++
 			continue
 		}
 		seenImages[path] = true
@@ -265,7 +279,19 @@ func (a *desktop) addComposerFiles(c *ui.Context, paths []string) {
 			MediaType: attachmentdrop.MediaTypeForName(info.Name()),
 		})
 	}
+	if sessionID == "" && len(uploads) > 0 {
+		// Only images require a Host receipt. Bind the whole batch to the
+		// creation transaction so a failed or superseded open adds nothing.
+		batch := slices.Clone(paths)
+		a.openSessionTargetWithPreset(a.project.Path, "", "", func() {
+			a.addComposerFiles(nil, batch)
+		}, func(reason string) { a.notice = reason }, nil)
+		return
+	}
 	a.insertComposerFileReferences(refs)
+	if len(refs) > 0 {
+		a.composerDraftChanged()
+	}
 	if len(uploads) > 0 {
 		if a.composerFiles == nil {
 			a.composerFiles = map[string][]*composerAttachment{}
@@ -275,8 +301,13 @@ func (a *desktop) addComposerFiles(c *ui.Context, paths []string) {
 			a.startComposerUpload(sessionID, item)
 		}
 	}
-	if c != nil && (len(refs) > 0 || len(uploads) > 0) {
-		c.Invalidate()
+	if len(refs) > 0 || len(uploads) > 0 {
+		a.focusInput = true
+		if c != nil {
+			c.Invalidate()
+		}
+	} else if duplicates > 0 && duplicates == len(paths) {
+		a.notice = localizedText(c, "图片已在草稿中", "Image already in draft")
 	}
 }
 
@@ -559,48 +590,15 @@ func (a *desktop) composerAttachmentCard(c *ui.Context, item *composerAttachment
 	})
 }
 
-// composerDropOverlay draws the window-level drop invitation
-// (ui-attachment/DropOverlay.tsx, DropOverlay.module.css:1-52): a mask over
-// every pane, decoration only, so the file drag stays over the page beneath it
-// and the composer keeps an accurate over/leave state from its element. The
-// official illustration is an SVG of tilted file cards; the native shell draws
-// the upload glyph in its place.
-func (a *desktop) composerDropOverlay(c *ui.Context) {
-	if a.composerDrag == nil || !a.composerDrag.Active() {
+// Files can land anywhere in the window. Keep the feedback next to the
+// destination, including the image limits supplied by the attachment catalog.
+func (a *desktop) composerDropOverlay(c *ui.Context, card ui.Element) {
+	if reason := a.composerFilesBlocked(c); reason != "" {
+		composerDropCue(c, card, "warning-outline-regular", reason, "", c.Theme().Warning)
 		return
 	}
-	accepting := a.sessionID != ""
-	cat := a.composerAttachmentCat(c)
-	title, desc := cat.DropOverlay(accepting, attachmentdrop.DefaultLimits())
-	width, height := c.Size()
-	if width <= 0 || height <= 0 {
-		return
-	}
-	// --dsw-alias-bg-mask-drop (ui-theme styles/design-platform.css:188, 340).
-	mask := ui.RGBA(255, 255, 255, .70)
-	glyphColor := c.Theme().Accent
-	if c.Theme().Dark {
-		mask = ui.RGBA(39, 39, 48, .70)
-	}
-	ui.Overlay(c, func() {
-		ui.Column(c).Absolute().Left(0).Top(0).Width(width).Height(height).
-			Background(mask).BackdropBlur(10).IgnoreInput(true).Center().Children(func() {
-			ui.Column(c).MaxWidth(max(width-80, 160)).Gap(16).AlignItems(ui.Center).Children(func() {
-				ui.Box(c).Size(115, 84).Center().Children(func() {
-					ui.Box(c).Size(72, 72).Radius(20).Center().
-						Background(c.Theme().Accent.Alpha(.12)).Children(func() {
-						glyph(c, "upload-outline-medium", 38).TextColor(glyphColor)
-					})
-				})
-				appText(c, title).FontSize(20).FontWeight(500).FixedLineHeight(28).
-					TextColor(c.Theme().Text).TextAlign(ui.Center).MaxWidth(max(width-80, 160))
-				if desc != "" {
-					appText(c, desc).FontSize(14).FixedLineHeight(22).
-						TextColor(c.Theme().TextMuted).TextAlign(ui.Center)
-				}
-			})
-		})
-	})
+	title, limits := a.composerAttachmentCat(c).DropOverlay(true, attachmentdrop.DefaultLimits())
+	composerDropCue(c, card, "upload-outline-medium", title, limits, hoverCardLabelSecondary)
 }
 
 // composerAttachmentIntake feeds the composer from MyGo's native file entry
@@ -612,7 +610,7 @@ func (a *desktop) composerDropOverlay(c *ui.Context) {
 // are document-level, so a file dropped anywhere in the window lands in the
 // composer, while an inner element that takes files itself still wins
 // (ui/drop.go:26-34).
-func (a *desktop) composerAttachmentIntake(c *ui.Context, target ui.Element) {
+func (a *desktop) composerAttachmentIntake(c *ui.Context, target ui.Element) (shelfDrag, bool) {
 	if a.composerDrag == nil {
 		a.composerDrag = attachmentdrop.NewTracker()
 	}
@@ -620,11 +618,11 @@ func (a *desktop) composerAttachmentIntake(c *ui.Context, target ui.Element) {
 	// overlay reads its state afterwards in this same frame.
 	if a.importOpen || a.account.loginOpen || a.account.signOutOpen {
 		a.composerDrag.Reset()
-		return
+		return shelfDrag{}, false
 	}
 	// Typed content keeps its original identity and never falls through
 	// into a second upload of the drag's system file representation.
-	local, handled := a.shelfWindowTarget(c, target)
+	drag, local, handled := a.shelfWindowTarget(c, target)
 	opts := transfer.DropOptions{Formats: []transfer.Format{transfer.FileList}, Operations: transfer.Copy}
 	_, over := ui.DataDragOver(target, opts)
 	native, drop := ui.DropData(target, opts)
@@ -645,4 +643,5 @@ func (a *desktop) composerAttachmentIntake(c *ui.Context, target ui.Element) {
 	// The window capture routes non-editable Ctrl+V through
 	// captureComposerClipboard; composerRichKey owns the editor's paste.
 	// Both routes share this same file/bitmap intake and upload rail.
+	return drag, local
 }

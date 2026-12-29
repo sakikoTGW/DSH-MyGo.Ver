@@ -101,6 +101,11 @@ func (c pocketSourceClient) cachedRecording(ctx context.Context, t pocketTrack, 
 		file, cleanup, e := c.resolveTrack(ctx, &song, dir, song.ID != t.ID)
 		return pocketBufferedFile{recording: song, path: file, cleanup: cleanup, err: e}
 	}
+	// Episodes have exactly one recording. Never reuse a catalog match or
+	// search for a song by a similar name, even when the episode is unavailable.
+	if t.isProgram() {
+		return resolve(t)
+	}
 	// A hit is a stable catalog identity, not a signed media address.
 	// A changed or rejected recording gets one fresh search.
 	recording, known := a.checked(t)

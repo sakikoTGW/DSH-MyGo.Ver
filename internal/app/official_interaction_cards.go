@@ -60,7 +60,7 @@ func (a *desktop) approvalDecisionCardView(c *ui.Context, pending *interaction, 
 			title = "工具 " + tool + " 请求越权执行"
 		}
 	}
-	card := ui.Column(c).FillWidth().Radius(16).Clip().
+	card := ui.Column(c).FillWidth().MinHeight(0).Radius(16).Clip().
 		Border(1, warn.Alpha(.55)).Background(composerInputSurface(dark)).
 		Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, .12)).
 		Focusable()
@@ -68,7 +68,7 @@ func (a *desktop) approvalDecisionCardView(c *ui.Context, pending *interaction, 
 	card.Children(func() {
 		// ApprovalPanel.module.css .strip: warn tertiary fill, 10/16 inset,
 		// 13/18 warn ink and the shared 8px state dot.
-		ui.Row(c).FillWidth().Padding(10, 16).Gap(8).AlignItems(ui.Center).
+		ui.Row(c).FillWidth().Shrink(0).Padding(10, 16).Gap(8).AlignItems(ui.Center).
 			Background(warn.Alpha(.12)).Children(func() {
 			ui.Box(c).Size(8, 8).Radius(4).Background(warn).Shrink(0)
 			appText(c, officialText(c, "等待审批")).FontSize(13).FixedLineHeight(18).TextColor(warn)
@@ -76,7 +76,8 @@ func (a *desktop) approvalDecisionCardView(c *ui.Context, pending *interaction, 
 		// .body: 12/16/0, gap 6, the 15/24 500 headline and 13/20 description.
 		// ApprovalPanel.module.css keeps this body independently scrollable so
 		// long correlated commands never push the decision row below the card.
-		ui.Scroll(c.Key("approval-body-" + pending.ID)).FillWidth().MaxHeight(composerDraftMaxHeight).Focusable().Label("审批命令详情").HandleInput(keyboard.body).Children(func() {
+		ui.Scroll(c.Key("approval-body-" + pending.ID)).FillWidth().MinHeight(0).MaxHeight(composerDraftMaxHeight).KeepScrollbars(true).
+			Focusable().Label("审批命令详情").HandleInput(keyboard.body).Children(func() {
 			ui.Column(c).FillWidth().Gap(6).Padding(12, 16, 0).Children(func() {
 				appText(c, title).FontSize(15).FixedLineHeight(24).FontWeight(500).FillWidth()
 				// conversation.approval.detail (ApprovalCommand.tsx): the shell or
@@ -88,7 +89,7 @@ func (a *desktop) approvalDecisionCardView(c *ui.Context, pending *interaction, 
 			})
 		})
 		// .actionRow: 14/16 inset, right-aligned outline reject + primary allow.
-		ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Padding(14, 16).Children(func() {
+		ui.Row(c).FillWidth().Shrink(0).Justify(ui.End).Gap(8).Padding(14, 16).Children(func() {
 			for i, choice := range pending.Choices {
 				var button ui.Element
 				if i == 0 {
@@ -247,7 +248,7 @@ func (a *desktop) questionFormCardView(c *ui.Context, pending *interaction, subm
 	q := &pending.Questions[page]
 	dark := c.Theme().Dark
 	last := page == len(pending.Questions)-1
-	card := ui.Column(c.Key(pending)).FillWidth().Radius(16).Clip().
+	card := ui.Column(c.Key(pending)).FillWidth().MinHeight(0).Radius(16).Clip().
 		Border(0.5, officialBorderL2(dark)).Background(composerInputSurface(dark)).
 		Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, .12))
 	copies := ui.Local(card, "question-copy", func() questionCopyDisclosure { return questionCopyDisclosure{} })
@@ -256,7 +257,7 @@ func (a *desktop) questionFormCardView(c *ui.Context, pending *interaction, subm
 		// .header: 20/20/0/24. The eyebrow (or the question title while
 		// collapsed) leads; the countdown, 「慢慢回答」, collapse and close
 		// actions trail, as QuestionComposer's headerActions.
-		ui.Row(c).FillWidth().Padding(20, 20, 0, 24).Gap(16).AlignItems(ui.Start).Children(func() {
+		ui.Row(c).FillWidth().Shrink(0).Padding(20, 20, 0, 24).Gap(16).AlignItems(ui.Start).Children(func() {
 			ui.Column(c).Grow(1).MinWidth(0).Children(func() {
 				if pending.Minimized {
 					appText(c, q.Question).FontSize(16).FixedLineHeight(22).
@@ -309,7 +310,7 @@ func (a *desktop) questionFormCardView(c *ui.Context, pending *interaction, subm
 		// official card caps itself against the viewport and scrolls this body
 		// so the header and footer actions stay reachable (QuestionComposer
 		// .card max-height min(60vh, 520px), .body overflow-y auto).
-		answerSurface := ui.Scroll(c).FillWidth().MaxHeight(380)
+		answerSurface := ui.Scroll(c).FillWidth().MinHeight(0).MaxHeight(380).KeepScrollbars(true)
 		a.questionWaitFocus(c, answerSurface, pending)
 		answerSurface.Children(func() {
 			ui.Column(c.Key(q)).FillWidth().Padding(0, 24).Gap(4).Children(func() {
@@ -435,7 +436,7 @@ func (a *desktop) questionFormCardView(c *ui.Context, pending *interaction, subm
 		})
 		// .footer: the pager on the leading side, then Skip and the
 		// continue/submit action.
-		ui.Row(c).FillWidth().Padding(14, 20, 14, 20).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).FillWidth().Shrink(0).Padding(14, 20, 14, 20).Gap(8).AlignItems(ui.Center).Children(func() {
 			prev := iconButton(c, "chevron-left-outline-regular", "上一题")
 			prev.Disabled(page == 0 || pending.Submitting)
 			if prev.Clicked() && page > 0 {

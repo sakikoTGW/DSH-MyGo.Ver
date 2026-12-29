@@ -156,13 +156,13 @@ func terminalPanelBody(a *desktop, c *ui.Context) {
 
 func terminalPanelGuide(a *desktop, c *ui.Context, tab *rightbarTabRecord) {
 	state := &tab.terminal
-	ui.Column(c).FillWidth().Shrink(0).Padding(12).Gap(8).Children(func() {
+	ui.Column(c).FillWidth().Grow(1).MinHeight(0).Padding(12).Gap(8).Children(func() {
 		appText(c, officialText(c, "新建终端")).FontSize(13).FixedLineHeight(20).FontWeight(500)
 		appText(c, officialText(c, "在会话工作区运行命令")).FontSize(12).TextColor(c.Theme().TextMuted)
 		if state.notice != "" {
 			appText(c, terminalPanelFailed(c, state.notice)).FontSize(12).Wrap()
 		}
-		ui.Row(c).FillWidth().Gap(8).Children(func() {
+		ui.Row(c).FillWidth().Shrink(0).Wrap().Gap(8).Children(func() {
 			label := officialText(c, "选择 Shell")
 			for _, shell := range state.shells {
 				if shell.Path == state.shellPath {
@@ -183,12 +183,32 @@ func terminalPanelGuide(a *desktop, c *ui.Context, tab *rightbarTabRecord) {
 				a.startTerminalRecord(tab)
 			}
 		})
-		if state.shellMenu {
-			for _, shell := range state.shells {
-				if ui.Button(c, shell.Name).Height(28).Clicked() {
-					state.shellPath, state.shellMenu = shell.Path, false
-				}
-			}
+		if state.shellMenu && len(state.shells) != 0 {
+			// Keep the launcher in place when there are more shells than
+			// fit in the pane. Selecting one must not start a terminal.
+			ui.Scroll(c.Key("terminal-shells")).FillWidth().Grow(1).MinHeight(0).KeepScrollbars(true).Children(func() {
+				ui.Column(c).FillWidth().Padding(0, 8, 0, 0).Gap(4).Children(func() {
+					for _, shell := range state.shells {
+						selected := shell.Path == state.shellPath
+						item := ui.ButtonBase(c.Key(shell.Path)).Row().FillWidth().Height(32).Padding(0, 8).Gap(8).
+							AlignItems(ui.Center).Radius(8).Label(shell.Name).Tooltip(shell.Path).
+							AccessSelected(selected).Cursor(ui.CursorPointer)
+						if item.Hovered() || selected {
+							item.Background(c.Theme().SurfaceHover)
+						}
+						item.Children(func() {
+							appText(c, shell.Name).FontSize(13).SingleLine().Grow(1).MinWidth(0)
+							if selected {
+								glyph(c, "check-outline-regular", 14)
+							}
+						})
+						if item.Clicked() {
+							state.shellPath, state.shellMenu = shell.Path, false
+							c.Invalidate()
+						}
+					}
+				})
+			})
 		}
 	})
 }

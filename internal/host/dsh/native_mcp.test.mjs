@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createRequire } from "node:module";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,8 +23,19 @@ async function host() {
   const { createRuntimeResolution, PluginPackages } = await load("@deepseek-ai/dsh-app-boot");
   const resolution = await createRuntimeResolution({ installAnchor: join(runtimeRoot, "node_modules/@deepseek-ai/dsh/package.json"), home });
   await root.plugin(PluginPackages, { resolution }).await();
-  await root.plugin((await load("@deepseek-ai/dsh-system-prompt")).default).await();
+  const systemPrompt = (await load("@deepseek-ai/dsh-system-prompt")).default;
+  // Newer Hosts build the system prompt on the projection registry.
+  if (systemPrompt.inject?.includes("sessionProjections")) {
+    await root.plugin((await load("@deepseek-ai/dsh-session-data")).SessionDataService).await();
+    await root.plugin((await load("@deepseek-ai/dsh-session-projection")).default).await();
+  }
+  await root.plugin(systemPrompt).await();
   await root.plugin((await load("@deepseek-ai/dsh-tools")).default).await();
+  if (typeof root.get("tools", false)?.setRoot === "function") {
+    await root.plugin(await load("@deepseek-ai/dsh-tool-registry-native")).await();
+  } else if (typeof root.get("tools", false)?.setExecutor === "function") {
+    await root.plugin(await load("@deepseek-ai/dsh-tool-executor-native")).await();
+  }
   await root.plugin((await load("@deepseek-ai/dsh-credentials-local")).default, { path: join(home, "credentials.yaml"), watch: false }).await();
   await root.plugin((await load("@deepseek-ai/dsh-authorization")).default).await();
   await root.plugin((await load("@deepseek-ai/dsh-host-webserver")).default, { host: "127.0.0.1", port: 0 }).await();
@@ -50,11 +62,35 @@ async function viewWhen(manager, name, predicate) {
   assert.fail("Timed out waiting for " + name + ": " + JSON.stringify(manager.list()));
 }
 
+async function runEcho(root, text) {
+  const tools = root.get("tools", false);
+  const signal = AbortSignal.timeout(3000);
+  const name = "mcp__local__echo";
+  if (!tools.setRoot && !tools.setExecutor) return tools.execute({ callId: text, name, arguments: { text }, signal });
+  const { results } = await tools.execute({ calls: [{ id: text, name, arguments: JSON.stringify({ text }) }], signal });
+  return results[0].result;
+}
+
 async function echo(root, text) {
-  const result = await root.get("tools", false).execute({ callId: text, name: "mcp__local__echo", arguments: { text }, signal: AbortSignal.timeout(2000) });
+  const result = await runEcho(root, text);
   assert.equal(result.isError, false, JSON.stringify(result));
   return JSON.parse(result.content[0].text);
 }
+
+test("empty MCP registry can be inspected before the first transport is loaded", options, async t => {
+  const require = createRequire(join(runtimeRoot, "node_modules/@deepseek-ai/dsh-mcp-client/lib/index.js"));
+  const transport = require.resolve("@modelcontextprotocol/client/stdio");
+  if (!transport.endsWith(".cjs") || require.cache[transport]) return t.skip("transport isn't a fresh CommonJS module");
+  const env = await host();
+  try {
+    const service = env.root.get("mcpClientHost", false);
+    assert.deepEqual(env.manager.list(), []);
+    assert.equal(require.cache[transport], undefined);
+    assert.throws(() => service.validate({ serverName: "not valid" }, ["servers", "example"]), /server name/);
+    assert(require.cache[transport]);
+    assert.equal(service.validate({ serverName: "local", transport: "stdio", command: process.execPath }, ["servers", "local"]).serverName, "local");
+  } finally { await env.close(); }
+});
 
 test("stdio connection reconnects, restarts and withdraws tools with its registering plugin", options, async () => {
   const env = await host();
@@ -145,7 +181,7 @@ test("OAuth account actions use actual PKCE exchange, cancellation, sign-out and
     assert.equal(authorization.list().length, 0);
 
     peer.revoke();
-    const denied = await env.root.get("tools", false).execute({ callId: "revoked", name: "mcp__local__echo", arguments: { text: "revoked" }, signal: AbortSignal.timeout(3000) });
+    const denied = await runEcho(env.root, "revoked");
     assert.equal(denied.isError, true);
     await viewWhen(env.manager, "local", view => view?.status.state === "waiting-authorization" && view.status.reason === "rejected");
     assert.equal(authorization.list().length, 0, "Revoked token must not launch a browser flow");

@@ -286,18 +286,26 @@ func (a *desktop) onboardingTitlebar(c *ui.Context, palette onboardingPalette) {
 // button is 240 wide, 60px below the paragraph (lines 82-86); the illustration is
 // placed by lines 88-97 and the 1331x827 artwork overflows it by -67/-40.
 func (a *desktop) onboardingWelcomePage(c *ui.Context, layout onboardingLayout, palette onboardingPalette) {
-	ui.Column(c).Absolute().Left(clampFloat(64, layout.width*0.41667-300, 200)).Top(0).
-		Width(520).Height(layout.height).Justify(ui.Center).Children(func() {
+	width := max(0, min(float32(520), layout.contentWidth()))
+	copyLeft := clampFloat(64, layout.width*0.41667-300, 200)
+	if layout.narrow {
+		copyLeft = (layout.width - width) / 2
+	}
+	ui.Column(c).Absolute().Left(copyLeft).Top(0).
+		Width(width).Height(layout.height).Justify(ui.Center).Children(func() {
 		onboardingHeading(c, onboardingText(c, "onboardingWelcome"), onboardingText(c, "onboardingBrand"), "", 48, palette)
 		ui.Box(c).Height(24) // .heroDescription margin: 24px 0 0 (line 60)
 		onboardingCopyFont(c, appText(c, onboardingText(c, "onboardingIntroduction")).
-			FontSize(16).FontWeight(300).FixedLineHeight(28).TextColor(palette.labelTertiary).Width(520))
+			FontSize(16).FontWeight(300).FixedLineHeight(28).TextColor(palette.labelTertiary).Width(width))
 		ui.Box(c).Height(60) // .start margin: 60px 0 0 (line 85)
 		if onboardingPrimaryButton(c, palette, onboardingText(c, "onboardingStart"), 240, a.onboardingBusy()) {
 			a.onboardingStep = onboardingCreditStep
 			a.recordOnboardingStep()
 		}
 	})
+	if layout.narrow {
+		return // The fixed-size illustration would cover the copy and actions.
+	}
 	left := min(layout.width*0.41667+112.5, 712.5)
 	if layout.width <= 1200 {
 		left = layout.width*0.73333 - 267.5 // line 283
@@ -315,15 +323,20 @@ func (a *desktop) onboardingWelcomePage(c *ui.Context, layout onboardingLayout, 
 // middle (lines 104-117); the two actions are 160 wide each (line 117).
 func (a *desktop) onboardingCreditPage(c *ui.Context, layout onboardingLayout, palette onboardingPalette) {
 	gap := clampFloat(32, (layout.width-994)/3, 164)
-	available := min(layout.width-2*layout.pagePadding(), 1196)
+	available := max(0, min(layout.width-2*layout.pagePadding(), 1196))
 	scale := float32(1)
 	if space := available - gap; space < 994 {
 		scale = max(space/994, 0)
 	}
 	artWidth, copyWidth := 594*scale, 400*scale
+	if copyWidth < 344 { // Two 160px actions and their gap take priority over artwork.
+		artWidth, copyWidth = 0, min(float32(400), available)
+	}
 	ui.Row(c).Absolute().Left(0).Top(-5).Width(layout.width).Height(layout.height).
 		AlignItems(ui.Center).Justify(ui.Center).Gap(gap).Children(func() {
-		ui.Image(c, a.onboardingArtwork(c, "onboarding-recharge")).Width(artWidth).Height(artWidth * 509 / 594).Fit(ui.Contain)
+		if artWidth > 0 {
+			ui.Image(c, a.onboardingArtwork(c, "onboarding-recharge")).Width(artWidth).Height(artWidth * 509 / 594).Fit(ui.Contain)
+		}
 		ui.Column(c).Width(copyWidth).Children(func() {
 			// @media (max-width: 1100px) drops .copy h1 to 26px/40px (line 293);
 			// the welcome and card pages override it (lines 297, 138).

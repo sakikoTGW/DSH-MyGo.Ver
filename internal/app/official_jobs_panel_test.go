@@ -18,6 +18,34 @@ func backgroundJobsView(a *desktop, jobs []rightbarJob) *ui.Tester {
 	}, 360, 1200)
 }
 
+func TestBackgroundJobsFailureDisclosesOnlyObservedDetails(t *testing.T) {
+	old := rightbarJobSource
+	t.Cleanup(func() { rightbarJobSource = old })
+	for _, locale := range []string{"zh-CN", "en"} {
+		a := rightbarFixture(t)
+		s := jobsPanelFor(a)
+		s.probed, s.readCode = true, "native/method-not-allowed"
+		v := ui.NewTester(func(c *ui.Context) {
+			ui.Column(c).Fill().Children(func() { jobsSection(a, c) })
+		}, 320, 400)
+		v.SetLocale(locale)
+		v.Frame()
+		if !v.HasText(localizedTextForLanguage(locale, "当前连接未提供后台任务列表。", "This connection does not provide a background job list.")) {
+			t.Fatalf("missing capability must be distinguished from a disconnected host: %v", v.Texts())
+		}
+		if v.HasText("job/list") || v.HasText(s.readCode) {
+			t.Fatalf("technical details exposed before expansion: %v", v.Texts())
+		}
+		if err := v.Click(localizedTextForLanguage(locale, "技术详情", "Technical details")); err != nil {
+			t.Fatal(err)
+		}
+		v.Frame()
+		if !v.HasText("job/list") || !v.HasText(s.readCode) || v.HasText("job/kill") || v.HasText("job/follow") {
+			t.Fatalf("technical details do not match the failure: %v", v.Texts())
+		}
+	}
+}
+
 func TestBackgroundJobsViewingStateIsPerSessionAndDesktop(t *testing.T) {
 	a := rightbarFixture(t)
 	first := jobsPanelFor(a)
@@ -230,7 +258,7 @@ func TestBackgroundJobsEmptyRosterHidesSection(t *testing.T) {
 	if view.HasText("后台任务") {
 		t.Fatalf("an empty roster still drew the section title: %v", view.Texts())
 	}
-	if view.HasText("后台任务名册未接入") {
+	if view.HasText("未连接到 DSH") || view.HasText("当前连接未提供后台任务列表") || view.HasText("技术详情") {
 		t.Fatalf("an available empty roster was reported as an unwired capability: %v", view.Texts())
 	}
 }

@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"dsh-mygo/internal/host/dsh"
+	"dsh-mygo/internal/host/sessionsearch"
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/text/unicode/norm"
 )
@@ -55,6 +56,7 @@ type sidebarSearch struct {
 	query    string
 	ctx      context.Context
 	cancel   context.CancelFunc
+	ready    <-chan struct{}
 	projects map[string]*sidebarSearchPage
 }
 
@@ -63,12 +65,11 @@ type sidebarSearchPage struct {
 	items            []sidebarSearchHit
 	hasMore, loading bool
 	err              error
+	revision         uint64
+	sources          []sessionsearch.Source
 }
 
-type sidebarSearchHit struct {
-	SessionID string `json:"sessionId"`
-	Snippet   string `json:"snippet"`
-}
+type sidebarSearchHit = sessionsearch.Hit
 
 type sidebarSearchRow struct {
 	path, workspace, snippet string
@@ -123,6 +124,9 @@ func (a *desktop) sidebarRequest(parent context.Context, work func(context.Conte
 	go func() {
 		defer cancel()
 		raw, err := work(ctx)
+		if parent.Err() != nil {
+			return // Superseded query or closed application. No repaint needed.
+		}
 		win.Update(func() { apply(raw, err) })
 	}()
 }
@@ -186,7 +190,7 @@ func (a *desktop) refreshSidebarReading(path string, reading *sidebarReading, ac
 // Automatic acknowledgements require that the completed turn reached the view.
 func (a *desktop) syncSidebarReading(c *ui.Context) {
 	a.nativeWorkspace.sidebar.viewing = ""
-	if !a.opening && a.panel == "" && a.nativeMainPanelKey == "" && a.activeTab == "" && c.WindowActive() && !a.rightbarIsFullscreen(c) {
+	if a.conversationPageOpen() && c.WindowActive() && !c.WindowHidden() && !a.rightbarIsFullscreen(c) {
 		a.nativeWorkspace.sidebar.viewing = a.sessionID
 		a.markSessionRead(a.sessionID)
 	}
@@ -286,6 +290,10 @@ func (a *desktop) sidebarSessionReading(id string) (unread, failed bool) {
 			if session.ID == id {
 				record, exists := reading.items[id]
 				unread := record.ManualUnread || id != a.nativeWorkspace.sidebar.viewing && record.CompletedTurn > record.ReadTurn
+				if m := a.sessionMetas[id]; m != nil && m.lastEndTurn > record.CompletedTurn && (a.completedSessions[id] || a.failedSessions[id]) {
+					// The latest live turn can beat a previous Host snapshot.
+					return true, a.failedSessions[id]
+				}
 				if !reading.ready || !exists {
 					return unread || a.completedSessions[id] || a.failedSessions[id], unread && record.Failed || a.failedSessions[id]
 				}
@@ -301,7 +309,7 @@ func (a *desktop) syncSidebarSearch() {
 }
 
 func (a *desktop) syncSessionSearch(search *sidebarSearch, query string) {
-	if query != search.query {
+	if query != search.query || a.messageCatalogChanged(search) {
 		if search.cancel != nil {
 			search.cancel()
 		}
@@ -313,58 +321,96 @@ func (a *desktop) syncSessionSearch(search *sidebarSearch, query string) {
 	if search.projects == nil {
 		search.projects = map[string]*sidebarSearchPage{}
 	}
+	// session/search takes only a query. Workspaces on the same Host share
+	// one page, and sessionSearchRows assigns its hits to their owning paths.
+	var hosts map[*dsh.Client]*sidebarSearchPage
 	for _, project := range a.projects {
 		path, client := project.Path, a.sidebarClient(project.Path)
 		page := search.projects[path]
 		if page != nil && page.client == client {
 			continue
 		}
-		page = &sidebarSearchPage{client: client, loading: client != nil}
-		search.projects[path] = page
 		if client == nil {
-			page.err = errors.New("工作区尚未连接，无法搜索会话历史")
+			search.projects[path] = &sidebarSearchPage{err: errors.New("工作区尚未连接，无法搜索会话历史")}
 			continue
 		}
-		parent := a.ctx
-		if parent == nil {
-			parent = context.Background()
-		}
-		// Each query owns one cancellation tree across its project reads.
-		if search.cancel == nil {
-			var cancel context.CancelFunc
-			parent, cancel = context.WithCancel(parent)
-			search.cancel = cancel
-			search.ctx = parent
-		} else {
-			parent = search.ctx
-		}
-		a.sidebarRequest(parent, func(ctx context.Context) (json.RawMessage, error) {
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(180 * time.Millisecond):
+		if hosts == nil {
+			hosts = make(map[*dsh.Client]*sidebarSearchPage)
+			for _, existing := range search.projects {
+				if existing != nil && existing.client != nil {
+					hosts[existing.client] = existing
+				}
 			}
-			return client.Call(ctx, "session", "search", map[string]string{"query": query})
-		}, func(raw json.RawMessage, err error) {
-			if search.query != query || search.projects[path] != page || a.sidebarClient(path) != client {
+		}
+		if existing := hosts[client]; existing != nil {
+			search.projects[path] = existing
+			continue
+		}
+		page = &sidebarSearchPage{client: client, loading: true}
+		search.projects[path], hosts[client] = page, page
+		// Local searches don't start a process or issue an RPC. Let them
+		// overlap the input frame. Legacy transports keep the shared timer.
+		if search.cancel == nil {
+			parent := a.ctx
+			if parent == nil {
+				parent = context.Background()
+			}
+			ctx, cancel := context.WithCancel(parent)
+			search.ctx, search.cancel = ctx, cancel
+		}
+		index := client.MessageIndex()
+		if index != nil {
+			page.sources = a.messageSources(client)
+			page.revision = index.Revision()
+			if win := a.window; win != nil {
+				parent := search.ctx
+				index.OnChange(func() {
+					if parent.Err() == nil {
+						win.Invalidate()
+					}
+				})
+			}
+		} else if search.ready == nil {
+			ready := make(chan struct{})
+			search.ready = ready
+			timer := time.AfterFunc(18*time.Millisecond, func() { close(ready) })
+			cancel := search.cancel
+			search.cancel = func() {
+				cancel()
+				timer.Stop()
+			}
+		}
+		parent, ready := search.ctx, search.ready
+		a.requestMessageHits(parent, page, query, ready, func(hits []sidebarSearchHit, more bool, err error) {
+			if search.query != query || search.ctx != parent || parent.Err() != nil {
+				return
+			}
+			// The first workspace may have switched Hosts during the read.
+			active := false
+			for _, project := range a.projects {
+				if search.projects[project.Path] == page && a.sidebarClient(project.Path) == client {
+					active = true
+					break
+				}
+			}
+			if !active {
+				for path, stale := range search.projects {
+					if stale == page {
+						delete(search.projects, path)
+					}
+				}
 				return
 			}
 			page.loading = false
-			var value struct {
-				Items   *[]sidebarSearchHit `json:"items"`
-				HasMore bool                `json:"hasMore"`
-			}
-			if err == nil {
-				err = json.Unmarshal(raw, &value)
-			}
-			if err == nil && value.Items == nil {
-				err = errors.New("session search response has no items")
-			}
-			page.err = err
-			if err == nil {
-				page.items, page.hasMore = *value.Items, value.HasMore
-			}
+			page.items, page.hasMore, page.err = hits, more, err
 		})
+	}
+	if len(search.projects) > len(a.projects) {
+		current := make(map[string]*sidebarSearchPage, len(a.projects))
+		for _, project := range a.projects {
+			current[project.Path] = search.projects[project.Path]
+		}
+		search.projects = current
 	}
 }
 
@@ -383,63 +429,15 @@ func (a *desktop) sidebarSearchResults() ([]sidebarSearchRow, bool) {
 }
 
 func (a *desktop) sessionSearchRows(search *sidebarSearch, query string, bodyOnly bool) ([]sidebarSearchRow, bool) {
-	known := map[string]sidebarSearchRow{}
-	var local []sidebarSearchRow
-	for _, project := range a.projects {
-		for _, session := range a.sidebarProjectSessions(project.Path) {
-			if session.ID == "" || session.Origin == subagentOrigin || a.archivedSessions[session.ID] && !a.showArchived ||
-				a.archiveOnly && !a.archivedSessions[session.ID] {
-				continue
-			}
-			if _, exists := known[session.ID]; exists {
-				continue
-			}
-			title := a.sessionDisplayTitle(session.ID, session.Title)
-			row := sidebarSearchRow{path: project.Path, workspace: project.Name, session: session, score: sidebarSearchScore(query, title, project.Name, session.ID)}
-			known[session.ID] = row
-			if !bodyOnly && (query == "" || row.score > 0) {
-				local = append(local, row)
-			}
-		}
+	var idx sessionSearchIndex
+	matches, more := idx.find(a, search, query, bodyOnly, false)
+	rows := make([]sidebarSearchRow, 0, len(matches))
+	for _, m := range matches {
+		d := &idx.docs[m.index]
+		rows = append(rows, sidebarSearchRow{path: d.path, workspace: d.workspace,
+			session: a.sidebarProjectSessions(d.path)[d.position], score: m.score, snippet: m.snippet})
 	}
-	sort.SliceStable(local, func(i, j int) bool {
-		if local[i].score != local[j].score {
-			return local[i].score > local[j].score
-		}
-		return local[i].session.UpdatedAt > local[j].session.UpdatedAt
-	})
-	ordered := append([]sidebarSearchRow(nil), local...)
-	included, snippets := map[string]bool{}, map[string]string{}
-	for _, row := range ordered {
-		included[row.session.ID] = true
-	}
-	hasMore := false
-	if query != "" && search.query == query {
-		for _, project := range a.projects {
-			page := search.projects[project.Path]
-			if page == nil {
-				continue
-			}
-			hasMore = hasMore || page.hasMore
-			for _, hit := range page.items {
-				row, exists := known[hit.SessionID]
-				if !exists || row.path != project.Path {
-					continue
-				}
-				if _, exists := snippets[hit.SessionID]; !exists {
-					snippets[hit.SessionID] = hit.Snippet
-				}
-				if !included[hit.SessionID] {
-					ordered = append(ordered, row)
-					included[hit.SessionID] = true
-				}
-			}
-		}
-	}
-	for i := range ordered {
-		ordered[i].snippet = snippets[ordered[i].session.ID]
-	}
-	return ordered, hasMore
+	return rows, more
 }
 
 func sidebarSearchFold(value string) string {
@@ -452,14 +450,18 @@ func sidebarSearchFold(value string) string {
 }
 
 func sidebarSearchScore(query, title, workspace, id string) int {
+	return foldedSearchScore(strings.Fields(sidebarSearchFold(query)), sidebarSearchFold(title), sidebarSearchFold(workspace), sidebarSearchFold(id))
+}
+
+func foldedSearchScore(terms []string, title, workspace, id string) int {
 	total := 0
-	for _, term := range strings.Fields(sidebarSearchFold(query)) {
+	for _, term := range terms {
 		best := 0
-		for _, text := range []string{title, workspace} {
-			folded := sidebarSearchFold(text)
+		for _, folded := range []string{title, workspace} {
 			score := 0
 			if strings.HasPrefix(folded, term) {
-				score = 4
+				best = 4
+				break
 			} else if strings.Contains(folded, term) {
 				score = 3
 			} else if sidebarWordSubsequence(term, folded) {
@@ -469,7 +471,7 @@ func sidebarSearchScore(query, title, workspace, id string) int {
 				best = score
 			}
 		}
-		if best == 0 && strings.Contains(sidebarSearchFold(id), term) {
+		if best == 0 && strings.Contains(id, term) {
 			best = 1
 		}
 		if best == 0 {
@@ -481,25 +483,35 @@ func sidebarSearchScore(query, title, workspace, id string) int {
 }
 
 func sidebarWordSubsequence(term, text string) bool {
-	want, chars := []rune(term), []rune(text)
-	if len(want) == 0 {
+	if term == "" {
 		return false
 	}
-	for start, char := range chars {
-		if char != want[0] || start > 0 && (unicode.IsLetter(chars[start-1]) || unicode.IsNumber(chars[start-1])) && !unicode.Is(unicode.Han, char) {
-			continue
-		}
-		at := 0
-		for _, char := range chars[start:] {
-			if char == want[at] {
-				at++
-				if at == len(want) {
-					return true
+	// Only the first rune needs a word boundary. Starting at the earliest
+	// eligible position leaves every possible suffix for the remaining runes.
+	for i, r := range term {
+		at := strings.IndexRune(text, r)
+		if i == 0 && at > 0 && !unicode.Is(unicode.Han, r) {
+			for at > 0 {
+				prev, _ := utf8.DecodeLastRuneInString(text[:at])
+				if !unicode.IsLetter(prev) && !unicode.IsNumber(prev) {
+					break
 				}
+				_, size := utf8.DecodeRuneInString(text[at:])
+				next := at + size
+				offset := strings.IndexRune(text[next:], r)
+				if offset < 0 {
+					return false
+				}
+				at = next + offset
 			}
 		}
+		if at < 0 {
+			return false
+		}
+		_, size := utf8.DecodeRuneInString(text[at:])
+		text = text[at+size:]
 	}
-	return false
+	return true
 }
 
 func (a *desktop) sidebarSearchView(c *ui.Context) {

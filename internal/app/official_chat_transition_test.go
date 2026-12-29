@@ -124,7 +124,7 @@ func TestChatTransitionArchiveAfterFirstSend(t *testing.T) {
 					t.Fatal("before acknowledgement the draft should belong only to its new session")
 				}
 			}
-			// Apply the same acknowledgement path as sendCapturedComposer.
+			// Apply the same acknowledgement path as sendDraft.
 			if !a.clearAcceptedComposerSnapshot(a.composerDraftSnapshot()) || !a.flushDraft() {
 				t.Fatal("send did not clear the named draft")
 			}

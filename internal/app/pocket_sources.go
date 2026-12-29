@@ -76,7 +76,7 @@ func validPocketTrack(t pocketTrack) bool {
 		return (t.Source == "清单" || t.Source == pocketNetease || t.Source == pocketQQ) &&
 			pocketMetadataID(t.Source, t.Title, t.Artist) == t.ID
 	}
-	return pocketTrackURL(t) == t.URL && (t.Source == pocketNetease && strings.HasPrefix(t.ID, "netease:") ||
+	return pocketTrackURL(t) == t.URL && (t.Source == pocketNetease && (strings.HasPrefix(t.ID, "netease:") || t.isProgram()) ||
 		t.Source == pocketQQ && strings.HasPrefix(t.ID, "qq:"))
 }
 
@@ -85,6 +85,10 @@ func validPocketTrack(t pocketTrack) bool {
 func pocketTrackURL(track pocketTrack) string {
 	kind, id, _ := strings.Cut(track.ID, ":")
 	switch {
+	case kind == "program":
+		if episode, _, ok := pocketProgramIDs(track.ID); ok {
+			return "https://music.163.com/program?id=" + episode
+		}
 	case kind == "netease" && pocketNumber.MatchString(id):
 		return "https://music.163.com/song?id=" + id
 	case kind == "qq" && pocketMid.MatchString(id):
@@ -353,6 +357,9 @@ func (c pocketSourceClient) resolveTrack(ctx context.Context, track *pocketTrack
 		return "", nil, errPocketUnavailable
 	}
 	source, id, _ := strings.Cut(track.ID, ":")
+	if source == "program" {
+		return c.resolveProgram(ctx, *track, dir)
+	}
 	var endpoint string
 	var err error
 	if source == "netease" {

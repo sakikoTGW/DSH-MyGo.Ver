@@ -20,6 +20,7 @@ type Renderer struct {
 	d      drawer
 	diff   scene.Differ
 	damage []image.Rectangle
+	panel  panelBase
 	// canvas is allocated only when a canvas needs drawing in memory,
 	// reused between its redraws, and dropped with the frame by Release.
 	canvas *canvasScratch
@@ -36,7 +37,7 @@ func (r *Renderer) Render(s *scene.Scene) []image.Rectangle {
 	}
 	bounds := r.diff.Bounds()
 	for _, d := range r.damage {
-		r.d.draw(&r.Image, s, d, bounds)
+		r.d.drawPanel(&r.Image, s, d, bounds, &r.panel)
 	}
 	r.diff.Remember(s)
 	return r.damage
@@ -79,6 +80,12 @@ func area(rects []image.Rectangle) int {
 func (r *Renderer) whole(s *scene.Scene) bool {
 	r.diff.Reach = 1 // a pixel's antialiased edge
 	damage, ok := r.diff.Diff(s)
+	if r.panel.prepare(s, &r.diff, damage) {
+		// Redrawing from the saved pixels never samples the last frame.
+		// In particular, a caret need not damage the entire backdrop.
+		r.damage = append(r.damage[:0], damage...)
+		return false
+	}
 	if !ok {
 		return true
 	}

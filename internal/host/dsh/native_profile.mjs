@@ -863,6 +863,26 @@ function sessionQueryOverride(dshHome) {
   return SESSION_QUERY_OVERRIDE_ID + "\n    path: " + JSON.stringify(path) + "\n    openAt: first-search\n";
 }
 
+// Share only the adjacent marker checks. Keep the fresh read before each
+// legacy append, and recheck the file after a write before testing another row.
+function ensureNativePatchRows(path, dshHome, existingDesktopPatch, terminalHost) {
+  const read = () => readFileSync(path, "utf8");
+  let source = read();
+  if (existingDesktopPatch && !source.includes(SESSION_QUERY_OVERRIDE_ID)) {
+    writeFileSync(path, read().trimEnd() + "\n" + sessionQueryOverride(dshHome), "utf8");
+    source = read();
+  }
+  if (terminalHost && !source.includes("id: terminal-controller")) {
+    writeFileSync(path, read().trimEnd()
+      + "\n- insert:\n    - id: terminal-controller\n      name: '@deepseek-ai/dsh-api-terminal-controller'\n", "utf8");
+    source = read();
+  }
+  if (!source.includes("id: client-modules")) {
+    writeFileSync(path, read().trimEnd()
+      + "\n- insert:\n    - id: client-modules\n      name: '@deepseek-ai/dsh-client-modules'\n", "utf8");
+  }
+}
+
 function seed(path, data) {
   try { writeFileSync(path, data, { encoding: "utf8", flag: "wx", mode: 0o600 }); }
   catch (error) { if (error.code !== "EEXIST") throw error; }
@@ -954,7 +974,8 @@ export async function resolveNativeProfile(runtimeRoot, dshHome, managementHome)
   const patchPath = join(profileDir, "cordis.patch.yml");
   // The old native-runtime file was regenerated at launch; keep that behavior
   // for standalone clients. A desktop profile is seeded once, never reset.
-  if (!managed || !existsSync(patchPath)) {
+  const existingDesktopPatch = managed && existsSync(patchPath);
+  if (!existingDesktopPatch) {
     let patch = "- insert:\n" + rows.map(([id, name, config]) =>
       `    - id: ${id}\n      name: '${name}'\n${config ? `      config:\n${config}` : ""}`,
     ).join("");
@@ -971,20 +992,8 @@ export async function resolveNativeProfile(runtimeRoot, dshHome, managementHome)
     }
     if (managed) seed(patchPath, patch);
     else writeFileSync(patchPath, patch, "utf8");
-  } else if (!readFileSync(patchPath, "utf8").includes(SESSION_QUERY_OVERRIDE_ID)) {    // A profile seeded before this layer existed still gets the same override
-    // once; the rest of the file is left untouched.
-    writeFileSync(patchPath, readFileSync(patchPath, "utf8").trimEnd() + "\n" + sessionQueryOverride(dshHome), "utf8");
   }
-  if (terminalHost && !readFileSync(patchPath, "utf8").includes("id: terminal-controller")) {
-    // A desktop profile is seeded once. Add the official terminal service to
-    // an older profile without resetting the rest of its composed layers.
-    writeFileSync(patchPath, readFileSync(patchPath, "utf8").trimEnd()
-      + "\n- insert:\n    - id: terminal-controller\n      name: '@deepseek-ai/dsh-api-terminal-controller'\n", "utf8");
-  }
-  if (!readFileSync(patchPath, "utf8").includes("id: client-modules")) {
-    writeFileSync(patchPath, readFileSync(patchPath, "utf8").trimEnd()
-      + "\n- insert:\n    - id: client-modules\n      name: '@deepseek-ai/dsh-client-modules'\n", "utf8");
-  }
+  ensureNativePatchRows(patchPath, dshHome, existingDesktopPatch, terminalHost);
   const bundles = ["@deepseek-ai/dsh-base"];
   // 0.2.2 retired the Team profile bundle and composes Team in dsh-base; its
   // loader also drops the retired name from an existing manifest.

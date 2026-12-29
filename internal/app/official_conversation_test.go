@@ -79,12 +79,13 @@ func TestConversationProcessLabelReportsTurnOutcome(t *testing.T) {
 
 func TestConversationRowGapMatchesOfficialFlowSpacing(t *testing.T) {
 	plain := flowRow{key: "a"}
-	process := flowRow{key: "b", process: true}
+	process := flowRow{key: "b", process: true, turnHeader: true}
+	step := flowRow{key: "step", process: true, stepGroup: true}
 	// ChatView.module.css:89-98: an Assistant response row takes 12px; the Turn
 	// header (turn-process) keeps 16px on both sides; other rows take the 4px
 	// flow default (ChatView.module.css:82-87).
 	response := flowRow{key: "c", response: true}
-	rows := []flowRow{plain, process, response, plain}
+	rows := []flowRow{plain, process, response, plain, plain, response, step, step, response}
 	for _, tc := range []struct {
 		index int
 		want  float32
@@ -92,7 +93,12 @@ func TestConversationRowGapMatchesOfficialFlowSpacing(t *testing.T) {
 		{0, 0},
 		{1, 16},
 		{2, 16},
-		{3, 4},
+		{3, 12},
+		{4, 4},
+		{5, 12},
+		{6, 12},
+		{7, 4},
+		{8, 12},
 	} {
 		if got := conversationRowGap(rows, tc.index); got != tc.want {
 			t.Fatalf("conversationRowGap(index %d) = %v; want %v", tc.index, got, tc.want)

@@ -7,6 +7,47 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func footerInk(c *ui.Context) ui.Color {
+	if c.Theme().Dark {
+		return labelCaption
+	}
+	return labelSecondary
+}
+
+// Reserve space for the context meter before laying out either statistic.
+// Fall back to the existing compact readings together, then icons if needed.
+// The detailed controls keep their complete accessible names and dialogs.
+func (a *desktop) footerReadings(c *ui.Context, activity, usage []string) ([]string, []string) {
+	measure := func(text string) float32 {
+		w, _ := c.MeasureText(0, ui.Span{Text: text, Size: 12})
+		return w
+	}
+	const gap = 12
+	const iconWidth = 8 + 14 + 8
+	remaining := a.composerCardWidth(c) + gap
+	if _, _, percent, known := a.sessionMeta.Context.Occupancy(); known {
+		remaining -= gap + iconWidth + 6 + measure(fmt.Sprintf("%d%%", percent))
+	}
+	var summary, extra float32
+	for _, group := range [][]string{activity, usage} {
+		if len(group) == 0 {
+			continue
+		}
+		remaining -= gap + iconWidth
+		summary += 6 + measure(group[len(group)-1])
+		if len(group) == 2 {
+			extra += measure(group[0]) + 12 + measure("·")
+		}
+	}
+	if summary > remaining {
+		return nil, nil
+	}
+	if summary+extra > remaining {
+		return activity[max(0, len(activity)-1):], usage[max(0, len(usage)-1):]
+	}
+	return activity, usage
+}
+
 // metadataFooter fills the official slot with the SDK's authoritative projection.
 // Connection state is exposed as a status label; only actual usage is painted.
 func (a *desktop) metadataFooter(c *ui.Context) {
@@ -62,24 +103,29 @@ func (a *desktop) metadataFooter(c *ui.Context) {
 			}
 			// Detailed mode makes each pill a button that opens its own dialog
 			// (StatsPills.tsx:196-244 DialogPill); compact mode stays a plain span.
-			statPill := func(statID, iconKey string, readings []string) {
+			ink := footerInk(c)
+			statPill := func(statID, iconKey string, readings, visible []string) {
 				if len(readings) == 0 {
 					return
 				}
+				reading := strings.Join(readings, " · ")
 				render := func() {
-					glyph(c, iconKey, 14).TextColor(labelCaption)
-					for i, text := range readings {
+					glyph(c, iconKey, 14).TextColor(ink)
+					for i, text := range visible {
 						if i > 0 {
-							appText(c, "·").FontSize(12).FixedLineHeight(20).TextColor(labelCaption).Margin(0, 6)
+							appText(c, "·").FontSize(12).FixedLineHeight(20).TextColor(ink)
 						}
-						appText(c, text).FontSize(12).FixedLineHeight(20).TextColor(labelCaption).SingleLine().MinWidth(0)
+						appText(c, text).FontSize(12).FixedLineHeight(20).TextColor(ink).SingleLine().MinWidth(0)
 					}
 				}
 				if compact {
-					ui.Row(c).AlignItems(ui.Center).Gap(6).Padding(1, 8).Radius(8).Children(render)
+					row := ui.Row(c).AlignItems(ui.Center).Gap(6).Padding(1, 8).Radius(8)
+					if len(visible) == 0 {
+						row.Label(reading).Tooltip(reading)
+					}
+					row.Children(render)
 					return
 				}
-				reading := strings.Join(readings, " · ")
 				pill := ui.ButtonBase(c).Row().AlignItems(ui.Center).Gap(6).Padding(1, 8).Radius(8).
 					Label(reading).Tooltip(reading).Cursor(ui.CursorPointer)
 				if pill.Hovered() {
@@ -104,8 +150,9 @@ func (a *desktop) metadataFooter(c *ui.Context) {
 			if cacheText != "" {
 				usageReadings = append(usageReadings, cacheText)
 			}
-			statPill("activity", "gauge-outline-regular", activityReadings)
-			statPill("usage", "database-outline-regular", usageReadings)
+			activity, usage := a.footerReadings(c, activityReadings, usageReadings)
+			statPill("activity", "gauge-outline-regular", activityReadings, activity)
+			statPill("usage", "database-outline-regular", usageReadings, usage)
 			// ContextMeter.tsx: the meter shares the dock row with the readings.
 			a.contextMeter(c)
 		})

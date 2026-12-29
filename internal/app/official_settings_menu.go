@@ -150,10 +150,16 @@ func settingsMenuGroupHeading(c *ui.Context, label string) ui.Element {
 // left, the current value in the tertiary tone, and a right chevron
 // (ModelSelect.module.css:343-394, 34px high, padding 0 8, gap 6).
 func settingsMenuCell(c *ui.Context, label, value string, action func()) {
+	settingsMenuCellEnabled(c, label, value, true, action)
+}
+
+func settingsMenuCellEnabled(c *ui.Context, label, value string, enabled bool, action func()) {
 	row := ui.ButtonBase(c).Row().Height(settingsMenuRowMinHeight).FillWidth().
 		Padding(0, 8).Gap(6).Radius(settingsMenuRowRadius).AlignItems(ui.Center).
-		Label(label + " " + value).Cursor(ui.CursorPointer)
-	if row.Hovered() {
+		Label(label + " " + value).Cursor(ui.CursorPointer).Disabled(!enabled)
+	if !enabled {
+		row.Opacity(.6)
+	} else if row.Hovered() {
 		row.Background(c.Theme().SurfaceHover)
 	}
 	row.Children(func() {
@@ -162,7 +168,7 @@ func settingsMenuCell(c *ui.Context, label, value string, action func()) {
 			SingleLine().TextAlign(ui.End).TextColor(settingsMenuTertiary(c))
 		glyph(c, "chevron-right-outline-regular", settingsMenuChevronSize).TextColor(settingsMenuTertiary(c))
 	})
-	if row.Clicked() {
+	if enabled && row.Clicked() {
 		action()
 	}
 }

@@ -55,6 +55,31 @@ test("boot caches package directories and UTF-8 manifests only until clear", t =
   assert.equal(reads.get(manifest), 3);
 });
 
+test("only the boot version file can prime a direct read before resolution", t => {
+  const { cache, runtime, manifest: other, paths, reads } = fixture(t);
+  const pkg = join(runtime, "node_modules", "@deepseek-ai", "dsh-app-boot");
+  const manifest = join(pkg, "package.json");
+  fs.mkdirSync(pkg, { recursive: true });
+  fs.writeFileSync(manifest, original);
+  for (let i = 0; i < 2; i++) assert.equal(cache.read(other, "utf8"), original);
+  assert.equal(reads.get(other), 2);
+  for (let i = 0; i < 400; i++) assert.equal(cache.read(manifest, "utf8"), original);
+  assert.equal(paths.get(pkg), 1);
+  assert.equal(reads.get(manifest), 1);
+  const replacement = join(pkg, "next.json");
+  fs.writeFileSync(replacement, updated);
+  fs.renameSync(replacement, manifest);
+  assert.equal(cache.read(manifest, "utf8"), updated);
+  fs.unlinkSync(manifest);
+  assert.throws(() => cache.read(manifest, "utf8"), { code: "ENOENT" });
+  fs.writeFileSync(manifest, original);
+  assert.equal(cache.read(manifest, "utf8"), original);
+  cache.clear();
+  const count = reads.get(manifest);
+  for (let i = 0; i < 2; i++) assert.equal(cache.read(manifest, "utf8"), original);
+  assert.equal(reads.get(manifest), count + 2);
+});
+
 test("manifest probes see installs and removals and delegate ambiguous failures", t => {
   const { cache, manifest, runtime, root } = fixture(t);
   assert.equal(cache.exists(manifest), true);
@@ -150,6 +175,66 @@ test("a directory replaced by a junction stops qualifying during boot", t => {
   assert.equal(reads.get(manifest), 3);
 });
 
+test("canonical packages share a parent scan without accepting links or short spellings", t => {
+  const { root, runtime, cache, paths } = fixture(t);
+  const parent = join(runtime, "node_modules", "@deepseek-ai");
+  const first = join(parent, "first");
+  const second = join(parent, "other-directory");
+  for (const dir of [first, second]) fs.mkdirSync(dir, { recursive: true });
+  assert.equal(cache.realpath(first), first);
+  assert.equal(cache.realpath(second), second);
+  assert.equal(cache.jsRealpath(second), second);
+  assert.equal(paths.has(second), false);
+  assert.deepEqual(cache.jsRealpath(second, "buffer"), fs.realpathSync(second, "buffer"));
+  assert.deepEqual(cache.realpath(second, "buffer"), fs.realpathSync.native(second, "buffer"));
+  if (process.platform === "win32") {
+    for (const name of ["Other-Directory", "OTHER-~1"]) {
+      const alias = join(parent, name);
+      if (fs.existsSync(alias)) {
+        assert.equal(cache.jsRealpath(alias), fs.realpathSync(alias));
+        assert.equal(cache.realpath(alias), fs.realpathSync.native(alias));
+      } else assert.throws(() => cache.realpath(alias), { code: "ENOENT" });
+      assert.equal(paths.get(alias), 1);
+    }
+  }
+  const relocated = join(root, "relocated");
+  fs.renameSync(parent, relocated);
+  fs.symlinkSync(relocated, parent, process.platform === "win32" ? "junction" : "dir");
+  // Same leaf identity, but the parent has become a link.
+  assert.equal(cache.realpath(second), fs.realpathSync.native(second));
+  assert.equal(cache.jsRealpath(second), fs.realpathSync(second));
+});
+
+test("a linked node_modules parent invalidates a previously canonical scope", t => {
+  const { root, runtime, cache, pkg, manifest, reads } = fixture(t);
+  assert.equal(cache.realpath(pkg), pkg);
+  assert.equal(cache.read(manifest, "utf8"), original);
+  const parent = join(runtime, "node_modules");
+  const moved = join(root, "elsewhere");
+  fs.renameSync(parent, moved);
+  fs.symlinkSync(moved, parent, process.platform === "win32" ? "junction" : "dir");
+  assert.equal(cache.read(manifest, "utf8"), original);
+  assert.equal(reads.get(manifest), 2);
+  assert.equal(cache.jsRealpath(pkg), fs.realpathSync(pkg));
+  assert.equal(cache.realpath(pkg), fs.realpathSync.native(pkg));
+});
+
+test("a failed parent enumeration falls back to the requested realpath operation", t => {
+  const { runtime } = fixture(t);
+  const parent = join(runtime, "node_modules");
+  const first = join(parent, "first"), second = join(parent, "next");
+  for (const child of [first, second]) fs.mkdirSync(child);
+  let scans = 0;
+  const cache = createBootCache(runtime, {
+    ...fs,
+    readdirSync() { scans++; throw new Error("unavailable"); },
+  });
+  assert.equal(cache.realpath(first), first);
+  assert.equal(cache.jsRealpath(second), fs.realpathSync(second));
+  assert.equal(cache.realpath(second), fs.realpathSync.native(second));
+  assert.equal(scans, 1);
+});
+
 test("an unrecognized app-boot entry imports the original filesystem", async t => {
   const { runtime } = fixture(t);
   const dir = join(runtime, "node_modules", "@deepseek-ai", "dsh-app-boot", "lib");
@@ -167,6 +252,25 @@ test("an unrecognized app-boot entry imports the original filesystem", async t =
 });
 
 const runtime = process.env.DSH_MYGO_RUNTIME_ROOT;
+test("installed package directories match native and JavaScript resolution", {
+  skip: process.platform !== "win32" || !runtime,
+}, t => {
+  const modules = join(runtime, "node_modules");
+  const dirs = [modules, join(modules, "@deepseek-ai")].flatMap(parent =>
+    fs.readdirSync(parent, { withFileTypes: true }).filter(e => e.isDirectory() && !e.name.startsWith("@"))
+      .map(e => join(parent, e.name)));
+  const measure = (native, plain) => {
+    const start = performance.now();
+    const result = [native, plain, plain].map(fn => dirs.map(dir => fn(dir)));
+    return { result, ms: (performance.now() - start).toFixed(1) };
+  };
+  const cache = createBootCache(runtime);
+  const baseline = measure(fs.realpathSync.native, fs.realpathSync);
+  const cached = measure(cache.realpath, cache.jsRealpath);
+  cache.clear();
+  assert.deepEqual(cached.result, baseline.result);
+  t.diagnostic(dirs.length + " directories, uncached " + baseline.ms + "ms, cached " + cached.ms + "ms");
+});
 test("the installed SDK keeps plugin imports native and restores bindings before ready", {
   skip: process.platform !== "win32" || !runtime,
 }, async t => {
@@ -177,17 +281,22 @@ test("the installed SDK keeps plugin imports native and restores bindings before
   assert.equal(typeof sdk.runProfile, "function");
   if (process.env.MYGO_EXPECT_BOOT_CACHE === "1") assert.equal(typeof sdk.releaseBootCache, "function");
   if (sdk.releaseBootCache) {
+    assert.notEqual(view.default, fs);
+    assert.equal(view.default.readFileSync, view.readFileSync);
+    assert.equal(view.default.writeFileSync, fs.writeFileSync);
     assert.notEqual(view.existsSync, fs.existsSync);
     assert.notEqual(view.readFileSync, nativeRead);
     assert.notEqual(view.realpathSync, nativeReal);
   }
-  const plugin = await import("data:text/javascript,export {existsSync,readFileSync,realpathSync} from 'node:fs'");
+  const plugin = await import("data:text/javascript,export {default,existsSync,readFileSync,realpathSync} from 'node:fs'");
+  assert.equal(plugin.default, fs);
   assert.equal(plugin.existsSync, fs.existsSync);
   assert.equal(plugin.readFileSync, nativeRead);
   assert.equal(plugin.realpathSync, nativeReal);
   assert.equal(fs.readFileSync, nativeRead);
   assert.equal(fs.realpathSync, nativeReal);
   sdk.releaseBootCache?.();
+  assert.equal(view.default, fs);
   assert.equal(view.existsSync, fs.existsSync);
   assert.equal(view.readFileSync, nativeRead);
   assert.equal(view.realpathSync, nativeReal);

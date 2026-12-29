@@ -15,6 +15,12 @@ MyGo 在 DSH 本体之上只做“桌面壳 + 原生桥接 + 运行时补丁”�
 6. 本文件没有记录的 DSH 边界改动，视为未完成。
 7. API key 只允许存在本机 `admin/.credentials.yaml`；仓库、runtime、发布包都不得包含 `.credentials.yaml`，`build-bundle.ps1` 会拒绝这种载荷。
 
+## MyGo 内存优化插件
+
+- **原状**　桌面端按用户设置向 Node 传递老生代堆大小，工作区后台启动期间的短期对象由 Node 自动分配。
+- **改动**　MyGo 仅在启动时读取随附的 `mygo.memory` 插件声明和本机启停状态。启用后，统一工作区后台通过 MyGo 的 `internal/host/dsh` 启动适配器增加 `--max-semi-space-size=8`。老生代设置保持原值。若 Node 明确拒绝这一个选项，去掉它重试一次。插件关闭后重启应用恢复原参数。
+- **原因与功能**　减少加载官方运行配置期间的内存峰值。文件搜索同时改为按可见位置生成结果行。插件不改写 DSH 安装包、Profile 或插件清单，不替换官方模块，不向插件脚本传递搜索内容。升级时可运行 `TestMemoryPluginNodeArguments` 和 `TestMemoryPluginStartupAndToggle` 验证两条启动路径。
+
 ## 兼容性结论
 
 用 MyGo 的 `internal/host/dsh/bridge.mjs` 直接启动内核（headless，未启动窗口）验证：
@@ -57,9 +63,15 @@ MyGo 在 DSH 本体之上只做“桌面壳 + 原生桥接 + 运行时补丁”�
 ### 桌面启动与退出
 
 - **启动时的安装包读取**。原来 DSH 加载插件和首次热更新核对会反复解析同一目录、读取同一份清单。Windows 统一 Host 用 [native_boot_cache.mjs](../internal/host/dsh/native_boot_cache.mjs) 只为已核对的 `dsh-app-boot/lib/index.js` 提供临时文件读取接口。仅在入口链接期间安装解析钩子，插件仍使用原生 `node:fs`。此举减少重复读盘，保留官方解析、监听和服务激活顺序。
+  - DSH 逐个检查插件兼容性时，会通过默认导入重新读取 `dsh-app-boot/package.json`。这个入口的默认导入与具名导入现在共用同一次启动的清单内容，官方版本判断仍逐项执行。只有这份版本清单允许在包目录首次解析前主动核对路径。
+  - [native_profile.mjs](../internal/host/dsh/native_profile.mjs) 连续检查会话查询、终端和客户端模块三个标记时共用一份 `cordis.patch.yml` 原文。需要补写旧配置时，写入前重读，后面的检查也会重新读取。后续配置解析和热更新独立运行。
   - 对照 0.2.2-rc.5、0.3.0-rc.4 的入口文件 SHA-256。文件指纹或路径不符、Node 无对应接口时走原始导入。升级后先测原路径，验证过新的文件和读取方式后才能扩展指纹列表。
   - Windows 原先用 `existsSync` 逐层探测依赖的 `package.json`。在上述范围内，对安装目录下的清单改用 `statSync` 跟随链接并即时查询，减少重复的文件系统调用。遇到异常交回原函数，找不到文件时不缓存结果。可用 `node --test internal/host/dsh/native_boot_cache.test.mjs` 检查安装、删除、链接替换和启动后还原。
-  - 仅复用安装根下规范路径一致的顶层包目录和 UTF-8 清单。命中前检查文件标识、时间和大小，跳过链接、查找失败和用户配置。进入扩展阶段前释放并恢复原生函数，超时保护为 120 秒。没有跨启动的缓存文件。见[启动对照](../benchmarks/2026-12-20/dsh-profile/README.md#windows-启动期间的重复读盘)。
+  - 仅复用安装根下规范路径一致的顶层包目录和 UTF-8 清单。安装根和 @deepseek-ai 目录首次查询仍走原生解析，此后复用目录列表中的实际拼写。检查目录和文件标识、时间和大小，链接、别名和不确定的条目交回原始解析。进入扩展阶段前释放并恢复原生函数，超时保护为 120 秒。没有跨启动的缓存文件。见[启动对照](../benchmarks/2026-12-20/dsh-profile/README.md#windows-启动期间的重复读盘)。
+
+- **Windows 启动预读**。本机统一 Host 在准备桥接文件前启动[后台预读](../internal/host/dsh/startup_read_ahead.go)。核对 SDK 包名和版本后，分别抽查最多四个脚本和四份包清单。两类合计至少两次成功读取各耗时 5 毫秒以上才触发。若只有清单慢，则只预读清单。否则按隔离采集的首次使用顺序预读脚本、清单和启动数据，跳过已抽查的文件。并发数按 Go 可用并行度限制在 4 至 16 之间。每份文件最多读 32 KiB，就绪、取消或超时 20 秒即停止调度。只读安装目录中的普通文件，读取失败直接跳过。DSH 仍自行解析、读取并执行插件。
+  - 升级后可用 [collect-boot-hints.mjs](../tools/dsh-profile/collect-boot-hints.mjs) 对隔离的统一 Host 采集启动路径，参数依次为 SDK 根目录、配套运行环境和新的 JSON 文件路径。按顺序核对生成的 files 列表后再更新 `startup_hints.json`。版本不符时跳过预读。
+  - 自动发现本机 Windows 运行环境时，[依赖检查](../internal/app/runtime_bundle.go) 每批最多读取八份官方包清单。一次扫描内共享顶层依赖的检查结果，各包独有的嵌套依赖仍按原路径检查。直接指定 SDK 的 Host 计时未包含此步骤。
 
 - **编译缓存**。原来所有 Node Host 都使用私有磁盘编译缓存，首次启动要在握手前同步写入上千个文件。Windows 的统一桌面 Host 现在不设置 `NODE_COMPILE_CACHE`，也不继承外部缓存选项。已有文件原样保留。其他模式继续使用各自的私有缓存，在握手前刷新初始模块。实测依据见[桌面复测记录](../benchmarks/2026-12-20/dsh-profile/README.md#windows-编译缓存和退出复测)。
 - **启动进度**。原来异步进度可能积压在输出队列中，父进程接收时刻难以区分各阶段。桥接在进入下一阶段前等待进度写出，`ready` 附带可选的 `startupMs`。Go 在 `adapter/startup.json` 中只保存约定阶段的累计毫秒数，旧桥接没有该字段也正常连接。相减可得两个时间点之间的耗时，例如 `history - plugins` 表示启动插件至检查会话服务完成，`ready - flush` 包含缓存刷新。原有 `elapsedMs` 仍包含 Go 准备和进程启动。

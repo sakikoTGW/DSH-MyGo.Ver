@@ -32,6 +32,13 @@ func (c pocketSourceClient) probeTrack(ctx context.Context, t *pocketTrack, alte
 		return errPocketSource
 	}
 	source, id, _ := strings.Cut(t.ID, ":")
+	if source == "program" {
+		endpoint, size, err := c.programMedia(ctx, *t)
+		if err != nil {
+			return err
+		}
+		return c.probeMedia(ctx, endpoint, size)
+	}
 	if source == "netease" {
 		return c.probeCloudRecordings(ctx, []string{id})[id]
 	}

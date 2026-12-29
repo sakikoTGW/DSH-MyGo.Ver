@@ -567,6 +567,10 @@ func (st *State) SetSuggestion(offset int, text string) {
 // frame.
 func (st *State) Focused() bool { return st.ed.focused }
 
+// Composing reports whether an input method has provisional text in the
+// buffer. Wait for it to finish before saving or inserting at the caret.
+func (st *State) Composing() bool { return st.ed.markedActive }
+
 // VisibleLines returns the first and the last line, from 0, that the
 // last frame showed, those hidden by folds among them.
 func (st *State) VisibleLines() (first, last int) { return st.ed.shown[0], st.ed.shown[1] }

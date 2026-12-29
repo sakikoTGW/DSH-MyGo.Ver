@@ -20,11 +20,15 @@ func TestMarkdownRenderedInlineAndFenceUseIndependentCodeSizes(t *testing.T) {
 		ui.Column(c).Fill().Padding(12).Children(func() {
 			markdown.View(c, "`"+inline+"`\n\n```text\n"+fence+"\n```", a.markdownStyle())
 			ui.Text(c, inline).Font("Consolas").FontSize(codeSize + 1).TextColor(markdownTheme.Text).Label("inline size reference")
-			ui.Text(c, fence).Font("Consolas").FontSize(codeSize).TextColor(markdownTheme.Text).Label("fence size reference")
+			// Use the same grayscale rasterization as the bounded code body.
+			// ClearType and grayscale cross the pixel threshold at different
+			// edges even for the same font size.
+			appText(c, fence).Font("Consolas").FontSize(codeSize).TextColor(markdownTheme.Text).Label("fence size reference")
 		})
 	}, 700, 400)
 	check := func() {
 		t.Helper()
+		view.Frame() // The code layer reads its measured bounds on the next frame.
 		view.Frame()
 		pixels := view.Image()
 		for _, pair := range [][2]string{{inline, "inline size reference"}, {fence, "fence size reference"}} {

@@ -148,6 +148,14 @@ func (r IgnoreRule) matches(base, path string, isDir bool) bool {
 // matchIgnoreGlob reports whether a `/`-joined name matches a `/`-joined
 // pattern, where `**` spans directory separators and other wildcards do not.
 func matchIgnoreGlob(pattern, name string) bool {
+	// Most repository rules are literal paths or simple extension globs.
+	// Neither needs segment slices or rune conversion.
+	if !strings.ContainsAny(pattern, "*?[\\") {
+		return pattern == name
+	}
+	if strings.HasPrefix(pattern, "*") && !strings.ContainsAny(pattern[1:], "*?[\\/") {
+		return !strings.Contains(name, "/") && strings.HasSuffix(name, pattern[1:])
+	}
 	return matchIgnorePath(strings.Split(pattern, "/"), strings.Split(name, "/"))
 }
 
@@ -319,12 +327,15 @@ type parentDotIgnore struct {
 // leave out. It reads each ignore file once, so one matcher serves one walk;
 // a new walk takes a new matcher and sees edited ignore files.
 type IgnoreMatcher struct {
-	root       string
-	sources    ignoreSources
-	files      map[string]IgnoreFile
-	gitExclude IgnoreFile
-	global     IgnoreFile
-	parentDot  []parentDotIgnore
+	root               string
+	sources            ignoreSources
+	files              map[string]IgnoreFile
+	gitExclude         IgnoreFile
+	global             IgnoreFile
+	parentDot          []parentDotIgnore
+	prepared           bool
+	base               string
+	gitRules, dotRules []IgnoreFile
 }
 
 // NewIgnoreMatcher returns a matcher for Git ignore files below root and the
@@ -458,17 +469,45 @@ func (m *IgnoreMatcher) Match(path string, isDir bool) IgnoreMatch {
 			}
 		}
 	}
-	for _, file := range m.filesFor(path, ignoreGlobal|ignoreGit) {
+	git, dot := m.gitRules, m.dotRules
+	if m.sources == ignoreGlobal {
+		apply(m.global, path)
+		return match
+	}
+	if !m.prepared || path[:strings.LastIndexByte(path, '/')+1] != m.base {
+		git = m.filesFor(path, ignoreGlobal|ignoreGit)
+		dot = m.filesFor(path, ignoreDot)
+	}
+	for _, file := range git {
 		apply(file, path)
 	}
 	for i := len(m.parentDot) - 1; i >= 0; i-- {
 		parent := m.parentDot[i]
 		apply(parent.file, parent.prefix+"/"+path)
 	}
-	for _, file := range m.filesFor(path, ignoreDot) {
+	for _, file := range dot {
 		apply(file, path)
 	}
 	return match
+}
+
+// PrepareDirectory shares a rule chain across siblings. A complete directory
+// listing already tells us which rule files are absent. Avoid opening them.
+// base is relative to the matcher's root, or empty for the root itself.
+func (m *IgnoreMatcher) PrepareDirectory(base string, hasGitIgnore, hasDotIgnore bool) {
+	if !hasGitIgnore && m.sources&ignoreGit != 0 {
+		m.files[base+"\x00.gitignore"] = IgnoreFile{}
+	}
+	if !hasDotIgnore && m.sources&ignoreDot != 0 {
+		m.files[base+"\x00.ignore"] = IgnoreFile{}
+	}
+	m.base = base
+	if base != "" {
+		m.base += "/"
+	}
+	m.gitRules = m.filesFor(m.base+".", ignoreGlobal|ignoreGit)
+	m.dotRules = m.filesFor(m.base+".", ignoreDot)
+	m.prepared = true
 }
 
 // filesFor returns the selected source files in shallowest-to-deepest order.

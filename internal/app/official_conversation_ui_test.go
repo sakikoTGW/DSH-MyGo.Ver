@@ -70,6 +70,12 @@ func TestConversationHeaderMatchesOfficialChrome(t *testing.T) {
 	if !view.HasText("问候") || !view.HasText("标准模式") {
 		t.Fatalf("conversation header lost its title or preset label: %q", view.Texts())
 	}
+	title, titleOK := view.Find("问候")
+	tab, tabOK := view.Find("对话")
+	// Find returns the whole tab button, including 10px hit padding.
+	if !titleOK || !tabOK || title.X != tab.X+10 {
+		t.Errorf("title and tab must share the same left edge: %+v %+v", title, tab)
+	}
 	if err := view.Click("展开右侧边栏"); err != nil {
 		t.Fatalf("collapsed right sidebar has no expand button: %v; %q", err, view.Texts())
 	}
@@ -135,15 +141,18 @@ func TestTurnPreviewTextTrimsToFirstLine(t *testing.T) {
 // percentage resolves to a parsed SVG and the cache returns the same handle.
 func TestContextRingSVGCoversEveryPercent(t *testing.T) {
 	for percent := 0; percent <= 100; percent++ {
-		svg := contextRingSVG(percent)
+		svg := contextRingSVG(percent, true)
 		if svg == nil {
 			t.Fatalf("percent %d produced no SVG", percent)
 		}
-		if again := contextRingSVG(percent); again != svg {
+		if again := contextRingSVG(percent, true); again != svg {
 			t.Fatalf("percent %d was not cached", percent)
 		}
+		if light := contextRingSVG(percent, false); light == nil || light == svg {
+			t.Fatalf("light meter must have its own visible track at %d%%", percent)
+		}
 	}
-	if contextRingSVG(-5) == nil || contextRingSVG(150) == nil {
+	if contextRingSVG(-5, true) == nil || contextRingSVG(150, true) == nil {
 		t.Fatal("out-of-range percentages must clamp instead of failing")
 	}
 }

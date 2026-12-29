@@ -31,24 +31,38 @@ func (d *pocketScrub) turn(angle float64, position, duration int) {
 	d.preview = max(0, min(float64(max(0, duration-1)), d.preview+delta*30000/(2*math.Pi)))
 }
 
+func (s *shelfController) finishPocketScrub(commit bool) {
+	p := &s.pocket
+	if !p.scrub.active {
+		return
+	}
+	ms := p.displayPosition()
+	p.scrub = pocketScrub{}
+	if commit && p.audio != nil && !p.loading && p.duration > 0 {
+		s.seekPocketMusic(ms)
+		return
+	}
+	s.refresh()
+}
+
 func (s *shelfController) pocketVinyl(c *ui.Context, edge float32, tint ui.Color) {
 	p := &s.pocket
 	label := s.tr("转动唱片调节进度", "Turn the record to seek")
 	disc := ui.ButtonBase(c).Size(edge, edge).Radius(edge / 2).Cursor(ui.CursorGrab).Label(label).Tooltip(label).Disabled(p.loading || p.duration <= 0)
 	x, y, _ := disc.PointerPosition()
-	if disc.PressCanceled() || p.loading {
-		p.scrub = pocketScrub{}
+	if disc.PressCanceled() || p.loading || p.motion.kind == "hide" || p.motion.kind == "close" {
+		s.finishPocketScrub(false)
 	} else if disc.Pressed() {
 		dx, dy := x-edge/2, y-edge/2
 		if dx*dx+dy*dy > 64 {
+			wasDragging := p.scrub.active
 			p.scrub.turn(math.Atan2(float64(dy), float64(dx)), p.position, p.duration)
+			if !wasDragging {
+				s.refresh()
+			}
 		}
-	} else if p.scrub.active {
-		ms := p.displayPosition()
-		p.scrub = pocketScrub{}
-		if p.audio != nil && p.audio.Seek(ms) == nil {
-			s.updateMusic()
-		}
+	} else {
+		s.finishPocketScrub(true)
 	}
 	if p.scrub.active {
 		disc.Tooltip(pocketTime(p.displayPosition()))

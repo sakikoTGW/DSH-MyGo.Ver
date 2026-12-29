@@ -107,6 +107,7 @@ func (a *desktop) commitSessionArchive(path, id string, clearSelection bool) err
 		a.archivedSessions = map[string]bool{}
 	}
 	a.archivedSessions[id] = true
+	a.sessionAlerts.dismiss(id)
 	a.unpinSession(id)
 	a.refreshNativeWorkspaces()
 	return nil

@@ -997,10 +997,20 @@ func (t *Tester) Scroll(x, y, dx, dy float32) {
 	t.send(platform.SurfaceEvent{Kind: platform.PointerScroll, X: float64(x), Y: float64(y), DX: float64(dx), DY: float64(dy), Precise: true})
 }
 
+// DragFilesOver moves an external file drag without committing the drop.
+func (t *Tester) DragFilesOver(x, y float32) {
+	t.send(platform.SurfaceEvent{Kind: platform.FileDragOver, X: float64(x), Y: float64(y)})
+}
+
+// DragFilesLeave cancels the simulated external file drag.
+func (t *Tester) DragFilesLeave() {
+	t.send(platform.SurfaceEvent{Kind: platform.FileDragLeave})
+}
+
 // DropFiles drops files dragged from another app at (x, y), as from
 // Finder, and reports whether an element took them (DroppedFiles).
 func (t *Tester) DropFiles(x, y float32, paths ...string) bool {
-	t.send(platform.SurfaceEvent{Kind: platform.FileDragOver, X: float64(x), Y: float64(y)})
+	t.DragFilesOver(x, y)
 	taken := t.rt.event(platform.SurfaceEvent{Kind: platform.FileDrop, X: float64(x), Y: float64(y), Files: paths})
 	t.settle()
 	return taken
@@ -1166,6 +1176,10 @@ func (t *Tester) SetClipboard(s string) { t.h.clipboard, t.h.clipboardData = s, 
 // or the text it copied; SetClipboardData puts data on the clipboard, as
 // another app copies HTML.
 func (t *Tester) ClipboardData() transfer.Data { return t.h.readClipboardData(nil) }
+
+// NativeDragData returns a snapshot of the pending native drag offer.
+// It is a headless testing observation, not a platform drag simulation.
+func (t *Tester) NativeDragData() transfer.Data { return t.h.dragData.Snapshot() }
 
 func (t *Tester) SetClipboardData(d transfer.Data) {
 	t.h.clipboardData = d.Snapshot()

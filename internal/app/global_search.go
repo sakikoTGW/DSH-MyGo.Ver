@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"dsh-mygo/internal/features/sidebar/sidebarfiles"
 	"dsh-mygo/internal/host/dsh"
@@ -33,20 +32,72 @@ type globalSearchState struct {
 	selected string
 	list     ui.ListState
 	history  sidebarSearch
+	chats    sessionSearchIndex
 	files    *searchFilePage
 	recent   map[string][]string
 }
 
 type searchFilePage struct {
+	revision                    uint64
 	root, session, query        string
 	client                      *dsh.Client
 	cancel                      context.CancelFunc
 	paths                       []string
+	entries                     []searchEntry
+	group, workspace            string
 	loading, incomplete, failed bool
 }
 type searchEntry struct {
 	key, title, icon, hint, detail, group string
 	run                                   func()
+}
+
+// Files occupy one contiguous range, including on the All tab. Let the
+// virtual list request labels for the visible rows instead of allocating a
+// second list and a callback per match. Other groups keep their own actions.
+type searchRows struct {
+	fixed                  []searchEntry
+	paths                  []string
+	start                  int
+	root, workspace, group string
+}
+
+func (r searchRows) len() int            { return len(r.fixed) + len(r.paths) }
+func (r searchRows) lazyFile(i int) bool { return i >= r.start && i < r.start+len(r.paths) }
+
+func (r searchRows) at(i int) searchEntry {
+	if r.lazyFile(i) {
+		return fileSearchLabel(r.workspace, r.group, r.paths[i-r.start])
+	}
+	if i >= r.start {
+		i -= len(r.paths)
+	}
+	return r.fixed[i]
+}
+
+func (r searchRows) action(a *desktop, i int) func() {
+	if r.lazyFile(i) {
+		root, rel := r.root, r.paths[i-r.start]
+		return func() { a.revealSearchFile(root, rel) }
+	}
+	return r.at(i).run
+}
+
+func (r searchRows) startsGroup(i int, group string) bool {
+	if r.lazyFile(i - 1) {
+		return group != r.group
+	}
+	return i == 0 || r.at(i-1).group != group
+}
+
+// Preserve selection across an asynchronous change in another group without
+// building all file labels just to compare their keys.
+func (r searchRows) matches(i int, key string) bool {
+	if r.lazyFile(i) {
+		rel, ok := strings.CutPrefix(key, "file/")
+		return ok && rel == r.paths[i-r.start]
+	}
+	return r.at(i).key == key
 }
 
 func (a *desktop) openGlobalSearch() {
@@ -60,6 +111,7 @@ func (s *globalSearchState) close() {
 		s.history.cancel()
 	}
 	s.history = sidebarSearch{}
+	s.chats = sessionSearchIndex{}
 	if s.files != nil {
 		s.files.cancel()
 		s.files = nil
@@ -97,7 +149,7 @@ func (a *desktop) syncSearchFiles(query string) {
 	s := &a.globalSearch
 	root, id := a.project.Path, a.sessionID
 	if p := s.files; p != nil {
-		if p.root == root && p.query == query && p.session == id && p.client == a.client {
+		if p.root == root && p.query == query && p.session == id && p.client == a.client && (p.loading || p.revision == a.fileIndex.revision()) {
 			return
 		}
 		p.cancel()
@@ -111,36 +163,45 @@ func (a *desktop) syncSearchFiles(query string) {
 		parent = context.Background()
 	}
 	ctx, cancel := context.WithCancel(parent)
-	p := &searchFilePage{root: root, session: id, query: query, client: a.client, cancel: cancel, loading: true}
+	p := &searchFilePage{root: root, session: id, query: query, client: a.client, cancel: cancel, loading: true, revision: a.fileIndex.revision()}
 	s.files = p
-	find := a.workspaceFilesSearch(root)
 	prefs := a.sidebarFilesPrefs(&sidebarFilesPane{root: root})
 	req := sidebarfiles.SearchRequestOf(filepath.ToSlash(query), prefs)
 	win := a.window
-	work := func() {
-		if win != nil {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(160 * time.Millisecond):
-			}
-		}
-		res, fail := find(id, req, ctx.Done())
-		if ctx.Err() != nil {
-			return
-		}
-		var paths []string
+	filter := func(res sidebarfiles.WorkspaceSearchAnswer) []string {
+		paths := make([]string, 0, len(res.Matches))
 		for _, m := range res.Matches {
 			if m.Kind != sidebarfiles.KindFile || !filepath.IsLocal(m.Path) || !prefs.ShowHidden && strings.Contains("/"+m.Path, "/.") {
 				continue
 			}
-			paths = append(paths, m.Path)
+			paths = append(paths, filepath.ToSlash(m.Path))
 		}
+		return paths
+	}
+	// In the common case the results are already available in this frame.
+	// Never wait on a directory scan or a watch refresh on the UI thread.
+	var redraw func()
+	if win != nil {
+		redraw = win.Invalidate
+	}
+	opts := a.workspaceFileOptions(root)
+	if res, ok := a.fileIndex.trySearch(opts, req, ctx.Done(), redraw); ok {
+		p.paths, p.loading, p.incomplete = filter(res), false, res.Truncated || res.Incomplete
+		return
+	}
+	find := a.indexedWorkspaceFilesSearch(root)
+	work := func() {
+		res, fail := find(id, req, ctx.Done())
+		if ctx.Err() != nil {
+			return
+		}
+		paths := filter(res)
 		settle := func() {
 			if s.files != p || ctx.Err() != nil {
 				return
 			}
 			p.paths, p.loading, p.incomplete, p.failed = paths, false, res.Truncated || res.Incomplete, fail != nil
+			p.entries = nil
 		}
 		if win != nil {
 			win.Update(settle)
@@ -154,6 +215,26 @@ func (a *desktop) syncSearchFiles(query string) {
 		work()
 	}
 }
+
+func fileSearchLabel(workspace, group, rel string) searchEntry {
+	folder, name := workspace, rel
+	if i := strings.LastIndexByte(rel, '/'); i >= 0 {
+		folder, name = rel[:i], rel[i+1:]
+	}
+	return searchEntry{key: "file/" + rel, title: name, hint: folder, group: group, icon: "file"}
+}
+
+// Without the memory plugin, keep the original per-page cache.
+func (a *desktop) searchFileEntries(root, group string, paths []string) []searchEntry {
+	items := make([]searchEntry, 0, len(paths))
+	for _, rel := range paths {
+		entry := fileSearchLabel(a.project.Name, group, rel)
+		entry.run = func() { a.revealSearchFile(root, rel) }
+		items = append(items, entry)
+	}
+	return items
+}
+
 func (a *desktop) revealSearchFile(root, rel string) {
 	if root != a.project.Path || !filepath.IsLocal(rel) {
 		return
@@ -172,7 +253,8 @@ func (a *desktop) revealSearchFile(root, rel string) {
 	a.openFilePreview(path)
 }
 
-func (a *desktop) searchEntries(c *ui.Context) (items []searchEntry, busy bool, status string) {
+func (a *desktop) searchEntries(c *ui.Context) (rows searchRows, busy bool, status string) {
+	var items []searchEntry
 	s := &a.globalSearch
 	q := strings.TrimSpace(s.query)
 	all := s.tab == searchAll
@@ -192,7 +274,7 @@ func (a *desktop) searchEntries(c *ui.Context) (items []searchEntry, busy bool, 
 	var actions, settings []searchEntry
 	if all || s.tab == searchActions {
 		// Use the same live contributions as the plugin command palette.
-		for _, cmd := range mygoui.MatchCommands(slots.ShortcutCommands(a), q) {
+		for _, cmd := range mygoui.MatchCommands(slots.ShortcutActions(a), q) {
 			if strings.HasPrefix(cmd.ID, mygoui.CommandSelectWorkspace+":") || strings.HasPrefix(cmd.ID, mygoui.CommandSelectSession+":") || cmd.Run == nil {
 				continue
 			}
@@ -242,16 +324,16 @@ func (a *desktop) searchEntries(c *ui.Context) (items []searchEntry, busy bool, 
 		}
 	}
 	if chats {
-		rows, more := a.sessionSearchRows(&s.history, q, s.tab == searchBody)
-		if all && q == "" {
-			rows = rows[:min(5, len(rows))]
-		}
-		for _, r := range rows {
-			if a.archivedSessions[r.session.ID] {
+		matches, more := s.chats.find(a, &s.history, q, s.tab == searchBody, all && q == "")
+		items = slices.Grow(items, len(matches))
+		group := tr("聊天", "Chats")
+		for _, m := range matches {
+			r := &s.chats.docs[m.index]
+			if a.archivedSessions[r.id] {
 				continue
 			}
-			title := sessionTitle(a.sessionDisplayTitle(r.session.ID, r.session.Title))
-			items = append(items, searchEntry{key: "chat/" + r.session.ID, title: title, hint: r.workspace, detail: r.snippet, icon: "clock-outline-regular", group: tr("聊天", "Chats"), run: func() { a.navigateSessionTarget(r.path, r.session.ID, nil) }})
+			path, id := r.path, r.id
+			items = append(items, searchEntry{key: "chat/" + id, title: r.title, hint: r.workspace, detail: m.snippet, icon: "clock-outline-regular", group: group, run: func() { a.navigateSessionTarget(path, id, nil) }})
 		}
 		for _, page := range s.history.projects {
 			busy = busy || page.loading
@@ -264,28 +346,41 @@ func (a *desktop) searchEntries(c *ui.Context) (items []searchEntry, busy bool, 
 		}
 	}
 	if files {
-		root := a.project.Path
-		paths := s.recent[root]
-		group := tr("最近的文件", "Recent files")
+		root, p := a.project.Path, s.files
+		paths, group := s.recent[root], tr("最近的文件", "Recent files")
 		if q != "" {
-			paths = nil
-			group = tr("文件", "Files")
-			if p := s.files; p != nil {
-				paths = p.paths
-				busy = busy || p.loading
-				if p.failed {
-					status = tr("文件搜索失败", "File search failed")
-				} else if p.incomplete {
-					status = tr("部分文件未显示，请细化关键词", "Some files omitted, refine the query")
-				}
+			paths, group = nil, tr("文件", "Files")
+		}
+		if p != nil {
+			paths = p.paths
+			busy = busy || p.loading
+			if p.failed {
+				status = tr("文件搜索失败", "File search failed")
+			} else if p.incomplete {
+				status = tr("部分文件未显示，请细化关键词", "Some files omitted, refine the query")
 			}
 		}
-		for _, rel := range paths {
-			folder := filepath.ToSlash(filepath.Dir(rel))
-			if folder == "." {
-				folder = a.project.Name
+		if a.searchMemoryEnabled() {
+			rows.start, rows.paths = len(items), paths
+			rows.root, rows.workspace, rows.group = root, a.project.Name, group
+			if p != nil {
+				p.entries = nil
 			}
-			items = append(items, searchEntry{key: "file/" + rel, title: filepath.Base(rel), hint: folder, group: group, icon: "file", run: func() { a.revealSearchFile(root, rel) }})
+		} else {
+			var entries []searchEntry
+			if p == nil {
+				entries = a.searchFileEntries(root, group, paths)
+			} else {
+				if p.entries == nil || p.group != group || p.workspace != a.project.Name {
+					p.entries = a.searchFileEntries(root, group, paths)
+					p.group, p.workspace = group, a.project.Name
+				}
+				entries = p.entries
+			}
+			if !all {
+				return searchRows{fixed: entries}, busy, status
+			}
+			items = append(items, entries...)
 		}
 	}
 	if all && q != "" || s.tab == searchProjects {
@@ -301,11 +396,12 @@ func (a *desktop) searchEntries(c *ui.Context) (items []searchEntry, busy bool, 
 			}})
 		}
 	}
-	if all && q == "" && len(items) < 5 {
-		items = append(items, actions[:min(len(actions), 5-len(items))]...)
+	if n := len(items) + len(rows.paths); all && q == "" && n < 5 {
+		items = append(items, actions[:min(len(actions), 5-n)]...)
 	} else if !all || q != "" {
 		items = append(items, actions...)
 		items = append(items, settings...)
 	}
+	rows.fixed = items
 	return
 }

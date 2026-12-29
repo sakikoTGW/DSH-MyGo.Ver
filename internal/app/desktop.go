@@ -53,8 +53,10 @@ type desktop struct {
 	runtimes                   map[string]*projectRuntime
 	runtimeDir, node, stateDir string
 	isolateWorkspaces          bool // fixed for this process, including background previews
+	memoryPlugin               bool // activation snapshot taken before any workspace Host starts
 	workspaceGeneration        uint64
 	runtimeProvisioning        bool
+	startupHelp                *startupRecovery
 	providerEnv                bool
 	permissionMode             string
 	storageError, notice       string
@@ -97,6 +99,8 @@ type desktop struct {
 	historyPageError  bool
 	chatLaidOut       bool
 	chatTailSession   string
+	chatTailProject   string
+	chatPlaces        []chatPlace
 	chatTailSeen      chatTailStamp
 	chatTailUnread    bool
 	importOpen        bool
@@ -139,6 +143,8 @@ type desktop struct {
 	// scan applied, so the next scan can clear the ones no longer matched.
 	typedRefDoc                           *richtext.Document
 	typedRefDraft                         string
+	typedRefVersion                       uint64
+	typedRefSession                       string
 	typedRefRevision                      uint64
 	typedRefKey                           string
 	typedRefs                             []composerTypedReference
@@ -147,6 +153,7 @@ type desktop struct {
 	stopEscape                            officialStopShortcutState
 	paletteOpen                           bool
 	globalSearch                          globalSearchState
+	fileIndex                             workspaceFileIndex
 	query                                 string
 	highlight                             int
 	commandList                           ui.ListState
@@ -201,6 +208,7 @@ type desktop struct {
 	archiveOnly                        bool
 	completedSessions                  map[string]bool
 	failedSessions                     map[string]bool
+	sessionAlerts                      sessionNotifications
 	onboardingPreview                  bool
 	modelPicker                        modelPickerState
 	titleButtonsTheme                  mygo.ThemeSource
@@ -310,6 +318,7 @@ type desktop struct {
 func (a *desktop) closeRuntime() {
 	// The application context and UI loop have stopped before this finalizer.
 	a.globalSearch.close()
+	a.fileIndex.close()
 	if a.shelf != nil {
 		a.shelf.dispose()
 	}
@@ -426,6 +435,7 @@ func (a *desktop) selectProject(path string) {
 		return
 	}
 	previous := a.project.Path
+	a.fileIndex.close()
 	a.draftSession = nil
 	a.cancelSessionNavigation()
 	a.closeOptionalFeatures()
@@ -646,53 +656,29 @@ func (a *desktop) sendDraft(accelerated bool, semanticSnapshot workspace.DraftSn
 	a.trackProductEvent("send_button_click", a.sendAnalyticsAttributes(id, mode))
 	a.notice = ""
 	a.sending[id] = true
-	if codecRequired {
-		go func() {
+	// Show the draft as composed, including references, before waiting on
+	// a plugin codec. The same request ID follows it into the Host inbox.
+	echoID := a.echoComposerSubmission(prompt, records, queued)
+	promptID := a.transcript.echoRPCID(echoID)
+	go func() {
+		if codecRequired {
 			ctx, cancel := context.WithTimeout(a.ctx, 20*time.Second)
-			defer cancel()
 			serialized, err := a.serializeComposerDraft(ctx, semanticSnapshot)
-			if err != nil {
+			cancel()
+			prompt = strings.TrimFunc(serialized, composerWhitespace)
+			if err != nil || prompt == "" && len(attachments) == 0 {
 				a.updateRuntimeUI(func() {
 					delete(a.sending, id)
 					if a.client == client && a.project.Path == path && a.sessionID == id {
-						a.notice = "引用序列化失败：" + err.Error()
+						a.transcript.dropQueuedEcho(promptID)
+						if err != nil {
+							a.notice = "引用序列化失败：" + err.Error()
+						}
 					}
 				})
 				return
 			}
-			prompt := strings.TrimFunc(serialized, composerWhitespace)
-			a.updateRuntimeUI(func() {
-				if prompt == "" && len(attachments) == 0 {
-					delete(a.sending, id)
-					return
-				}
-				echoID := ""
-				if a.client == client && a.project.Path == path && a.sessionID == id {
-					echoID = a.echoComposerSubmission(prompt, records, queued)
-				}
-				a.sendCapturedComposer(client, id, path, prompt, mode, attachments, files, semanticSnapshot, echoID)
-			})
-		}()
-		return
-	}
-	// Ordinary text keeps the existing synchronous optimistic echo path.
-	echoID := a.echoComposerSubmission(prompt, records, queued)
-	a.sendCapturedComposer(client, id, path, prompt, mode, attachments, files, semanticSnapshot, echoID)
-}
-
-// Only the local submission requests a jump. Its later acknowledgement and
-// incoming stream chunks must respect a reader who has since scrolled away.
-func (a *desktop) echoComposerSubmission(prompt string, attachments []attachmentRecord, queued bool) string {
-	id := a.transcript.submissionEcho(prompt, attachments, queued)
-	if id != "" && !queued {
-		a.timeline.ScrollToEnd()
-	}
-	return id
-}
-
-func (a *desktop) sendCapturedComposer(client *dsh.Client, id, path, prompt, mode string, attachments []dsh.AttachmentRef, files []*composerAttachment, semanticSnapshot workspace.DraftSnapshot, echoID string) {
-	promptID := a.transcript.echoRPCID(echoID)
-	go func() {
+		}
 		ctx, cancel := context.WithTimeout(a.ctx, 20*time.Second)
 		defer cancel()
 		err := client.SendPromptWithID(ctx, id, prompt, mode, attachments, promptID)
@@ -704,9 +690,7 @@ func (a *desktop) sendCapturedComposer(client *dsh.Client, id, path, prompt, mod
 			delete(a.sending, id)
 			if err != nil {
 				if a.client == client && a.project.Path == path && a.sessionID == id {
-					if echoID != "" {
-						a.transcript.dropEcho(echoID)
-					}
+					a.transcript.dropQueuedEcho(promptID)
 					a.notice = "发送消息失败：" + err.Error()
 				}
 				return
@@ -722,6 +706,16 @@ func (a *desktop) sendCapturedComposer(client *dsh.Client, id, path, prompt, mod
 			a.retireComposerAttachments(id, files)
 		})
 	}()
+}
+
+// Only the local submission requests a jump. Its later acknowledgement and
+// incoming stream chunks must respect a reader who has since scrolled away.
+func (a *desktop) echoComposerSubmission(prompt string, attachments []attachmentRecord, queued bool) string {
+	id := a.transcript.submissionEcho(prompt, attachments, queued)
+	if id != "" {
+		a.timeline.ScrollToEnd()
+	}
+	return id
 }
 
 func (a *desktop) stop() {

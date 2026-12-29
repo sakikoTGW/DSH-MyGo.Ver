@@ -233,13 +233,16 @@ func documentPreviewHeader(a *desktop, c *ui.Context, path string) bool {
 	ui.Row(c).Height(38).FillWidth().Shrink(0).Padding(0, 6).Gap(4).
 		AlignItems(ui.Center).BorderWidth(0, 0, .5, 0).BorderColor(c.Theme().Border).Children(func() {
 		closeRequested = iconButton(c.Key("close-preview"), "close-outline-regular", officialText(c, "关闭预览")).Clicked()
-		pathLabel := ui.Row(c).Grow(1).MinWidth(0).Gap(4).AlignItems(ui.Center).Clip().Focusable().Label(path)
+		displayPath := a.documentPreviewPathLabel(path)
+		pathLabel := ui.Row(c).Grow(1).MinWidth(0).Gap(8).AlignItems(ui.Center).Clip().Focusable().Label(path).Tooltip(displayPath)
 		pathLabel.Children(func() {
-			appText(c, filepath.Base(path)).FontSize(13).FixedLineHeight(20).MinWidth(0).
-				MaxWidth(180).SingleLine().TextColor(c.Theme().Text).Tooltip(filepath.Base(path))
-			appText(c, a.documentPreviewPathLabel(path)).FontSize(12).FixedLineHeight(17).
-				Grow(1).MinWidth(0).SingleLine().TextColor(c.Theme().TextMuted).
-				Tooltip(a.documentPreviewPathLabel(path))
+			name := appText(c, filepath.Base(path)).FontSize(13).FixedLineHeight(20).MinWidth(0).
+				SingleLine().TruncateMiddle().TextColor(c.Theme().Text)
+			if folder := filepath.ToSlash(filepath.Dir(displayPath)); folder != "." {
+				name.MaxWidthPercent(72)
+				appText(c, folder).FontSize(12).FixedLineHeight(17).
+					Grow(1).MinWidth(0).SingleLine().TruncateStart().TextColor(c.Theme().TextMuted)
+			}
 		})
 		if path != "" {
 			a.mountFileActionMenu(c, pathLabel, fileActionSource{Path: path, SessionID: a.sessionID, ProjectPath: a.project.Path})

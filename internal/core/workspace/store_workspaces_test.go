@@ -7,6 +7,44 @@ import (
 	"testing"
 )
 
+func TestActivateRestoredWorkspaceSkipsWriteAndOwnsDrafts(t *testing.T) {
+	store, path, project := newDraftTestStore(t)
+	draft := DraftSnapshot{Text: "@source", References: []DraftReference{{Kind: "session", ID: "source", Length: 7}}}
+	if err := store.SetComposerDraft(project.Path, "chat", draft); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := restarted.Snapshot()
+	data := readDraftTestFile(t, path)
+	saved := obstructSessionStateParity56(t, path, "parent")
+	got, err := restarted.Activate(before.SelectedPath)
+	if err != nil {
+		t.Fatalf("restoring the same workspace required a write: %v", err)
+	}
+	assertComposerDraft(t, got, "chat", draft)
+	got.Drafts["chat"].References[0].ID = "edited"
+	got.Drafts["other"] = DraftSnapshot{Text: "new draft"}
+	assertSessionStateUnchangedParity56(t, restarted, before, saved, data)
+
+	if _, err := restarted.Activate(t.TempDir()); err == nil {
+		t.Fatal("changing the workspace succeeded without a durable commit")
+	}
+	assertSessionStateUnchangedParity56(t, restarted, before, saved, data)
+}
+
+func TestActivateRestoredWorkspaceStillChecksDirectory(t *testing.T) {
+	store, _, project := newDraftTestStore(t)
+	if err := os.Remove(project.Path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Activate(project.Path); err == nil {
+		t.Fatal("restored a selected workspace whose directory no longer exists")
+	}
+}
+
 func TestWorkspaceRegistryOrderAndSelectionAreIndependent(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "state.json")

@@ -65,6 +65,59 @@ func readingMessages(turns int) []dsh.Message {
 	return messages
 }
 
+func TestChatReadingRestingLayout(t *testing.T) {
+	resetHoverCardRest()
+	resetWorkspaceHoverCardRest()
+	t.Cleanup(resetHoverCardRest)
+	t.Cleanup(resetWorkspaceHoverCardRest)
+	for _, width := range []int{1150, 420} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			messages := dragExampleMessages()
+			a := readingDesktop(t, messages)
+			a.sidebarCollapsed, a.welcomeDismissed = width < 1024, true
+			a.sessionTitle = "核对发布材料"
+			a.sessions = []dsh.Session{{ID: a.sessionID, Title: a.sessionTitle}, {ID: "other", Title: "准备发布文案"}}
+			a.workspaceSessions[a.project.Path] = a.sessions
+			a.setComposerDraftText("按这条建议改一下封面。")
+			view := ui.NewTester(a.view, width, 720)
+			view.SetLocale("zh-CN")
+			defer func() {
+				a.settings.theme = "dark"
+				view.Frame()
+			}()
+			for _, theme := range []string{"dark", "light"} {
+				a.settings.theme = theme
+				view.Frame()
+				view.Frame()
+				readingShot(t, view, fmt.Sprintf("chat-%s-%d", theme, width))
+				question, ok := view.Find(messages[0].Text)
+				reply, found := view.Find(messages[1].Text)
+				editor, mounted := view.Find("消息")
+				if !ok || !found || !mounted {
+					t.Fatalf("missing question, reply or draft: %v %v %v", ok, found, mounted)
+				}
+				// The question's right inset is 16. Measure the card center
+				// from the editor's two different insets.
+				center := editor.X + (editor.W+composerDraftRightPad-composerDraftLeftPad)/2
+				if offset := (reply.X+question.X+question.W+16)/2 - center; offset < -1 || offset > 1 {
+					t.Errorf("%s: transcript offset %.1fpx, question %+v, reply %+v, draft %+v", theme, offset, question, reply, editor)
+				}
+				next, ok := view.Find(messages[2].Text)
+				if !ok || next.Y-10-(reply.Y+reply.H) < reply.Y-(question.Y+question.H+10) {
+					t.Errorf("reply is grouped with the following question: %+v, %+v, %+v", question, reply, next)
+				}
+				if theme == "light" {
+					img := view.Image()
+					x, y := int(question.X+question.W+6), int(question.Y+question.H/2)
+					if img.RGBAAt(x, y) == img.RGBAAt(x+16, y) {
+						t.Error("light question bubble blends into the canvas")
+					}
+				}
+			}
+		})
+	}
+}
+
 func scrollReading(t *testing.T, view *ui.Tester, dy float32) {
 	t.Helper()
 	area, ok := view.AccessByRole(ui.RoleList, "会话内容")

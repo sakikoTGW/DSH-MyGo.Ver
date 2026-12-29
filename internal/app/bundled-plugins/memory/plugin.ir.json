@@ -1,0 +1,19 @@
+{
+  "version": 0,
+  "plugin": {
+    "name": "mygo.memory",
+    "entry": "logic.js",
+    "root": "r0"
+  },
+  "mygoStartup": {
+    "host": "compact-young-generation",
+    "fileResults": "visible-rows"
+  },
+  "nodes": {
+    "r0": { "kind": "element", "tag": "div" }
+  },
+  "components": {
+    "c0": { "render": "r0", "hooks": [] }
+  },
+  "slots": []
+}

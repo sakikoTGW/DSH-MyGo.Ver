@@ -33,16 +33,8 @@ func (a *desktop) importDropped(paths []string) {
 			if err != nil || home.Sessions == 0 {
 				continue
 			}
-			already := false
-			for _, existing := range a.importHomes {
-				if importHomeKey(existing.Path) == importHomeKey(home.Path) {
-					already = true
-					break
-				}
-			}
-			if !already {
-				a.importHomes = append(a.importHomes, home)
-			}
+			a.addImportHome(home)
+			a.importError = ""
 			continue
 		}
 		if a.store == nil {
@@ -52,6 +44,55 @@ func (a *desktop) importDropped(paths []string) {
 			continue
 		}
 		a.projects = a.store.Snapshot().Projects
+	}
+}
+
+func (a *desktop) addImportHome(home importer.Home) {
+	for _, existing := range a.importHomes {
+		if importHomeKey(existing.Path) == importHomeKey(home.Path) {
+			return
+		}
+	}
+	a.importHomes = append(a.importHomes, home)
+}
+
+// Unlike dropping a project, choosing a folder here only looks for sessions.
+// A cancelled or invalid choice must never add a workspace or start an import.
+func (a *desktop) chooseImportHome(c *ui.Context) {
+	w, generation := a.window, a.importGeneration
+	if w == nil || a.importBusy || a.importLoading || !a.importOpen {
+		return
+	}
+	title := localizedText(c, "选择 DSH 数据文件夹", "Choose a DSH data folder")
+	empty := localizedText(c, "没有找到会话，请选择包含 sessions 的上级文件夹。", "No sessions found. Choose the folder that contains sessions.")
+	a.importLoading = true
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: w, Directory: true, Title: title})
+		var home importer.Home
+		if err == nil && len(paths) > 0 {
+			home, err = importer.ScanHome(paths[0])
+		}
+		w.Update(func() {
+			a.finishImportHomeChoice(generation, home, err, empty)
+		})
+	}()
+}
+
+func (a *desktop) finishImportHomeChoice(generation uint64, home importer.Home, err error, empty string) {
+	if !a.importOpen || generation != a.importGeneration {
+		return
+	}
+	a.importLoading = false
+	switch {
+	case err != nil:
+		a.importError = err.Error()
+	case home.Path == "":
+		return // Cancelled. Keep the previous result.
+	case home.Sessions == 0:
+		a.importError = empty
+	default:
+		a.importError = ""
+		a.addImportHome(home)
 	}
 }
 
@@ -95,16 +136,7 @@ func (a *desktop) openImport() {
 			// Merge instead of replace: a folder dropped while the scan ran has
 			// to survive the results arriving.
 			for _, home := range homes {
-				known := false
-				for _, existing := range a.importHomes {
-					if importHomeKey(existing.Path) == importHomeKey(home.Path) {
-						known = true
-						break
-					}
-				}
-				if !known {
-					a.importHomes = append(a.importHomes, home)
-				}
+				a.addImportHome(home)
 			}
 			if a.window != nil {
 				a.window.Invalidate()
@@ -308,13 +340,22 @@ func (a *desktop) importOverlay(c *ui.Context) {
 					open = false
 				}
 			})
+			if !a.importLoading && a.importError != "" {
+				appText(c, localizedText(c, "读取失败：", "Could not read folder: ")+a.importError).FontSize(13).TextColor(c.Theme().Danger).
+					FillWidth().Wrap().MaxLines(3).Tooltip(a.importError).Role(ui.RoleAlert)
+			}
 			switch {
 			case a.importLoading:
-				appText(c, officialText(c, "正在嗅探本机的 home…")).FontSize(13).TextColor(c.Theme().TextMuted)
-			case a.importError != "":
-				appText(c, officialText(c, "读取失败：")+a.importError).FontSize(13).TextColor(c.Theme().TextMuted)
+				appText(c, localizedText(c, "正在查找会话…", "Looking for sessions…")).FontSize(13).TextColor(c.Theme().TextMuted)
 			case len(a.importHomes) == 0:
-				appText(c, officialText(c, "本机没有发现可导入的 home。")).FontSize(13).TextColor(c.Theme().TextMuted)
+				if a.importError == "" {
+					appText(c, localizedText(c, "本机未找到可导入的 DSH 会话。", "No local DSH sessions found.")).FontSize(13).TextColor(c.Theme().TextMuted)
+				}
+				appText(c, localizedText(c, "将包含 sessions 的 DSH 数据文件夹拖到这里。", "Drop the DSH data folder containing sessions here.")).
+					FontSize(14).FixedLineHeight(22).FillWidth().Wrap()
+				if ui.Button(c, localizedText(c, "选择文件夹", "Choose folder")).Height(32).Clicked() {
+					a.chooseImportHome(c)
+				}
 			default:
 				a.importSortBar(c)
 				ui.Scroll(c).Key("import-tree").FillWidth().MinWidth(0).Grow(1).MinHeight(120).MaxHeight(420).

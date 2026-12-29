@@ -5,7 +5,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -119,59 +118,39 @@ func toolCardCollapse(c *ui.Context) string {
 func (a *desktop) toolCardCopyIconButton(c *ui.Context, text string) {
 	dark := c.Theme().Dark
 	button := ui.ButtonBase(c).Size(readCardActionSize, readCardActionSize).Center().Shrink(0).
-		Radius(readCardActionRadius).Cursor(ui.CursorPointer).
-		Label(officialText(c, "复制")).Tooltip(officialText(c, "复制"))
-	flash := ui.Local(button, "copy-flash", func() copyFlash { return copyFlash{} })
-	copied := flash != nil && time.Now().Before(flash.until)
-	label := officialText(c, "复制")
-	if copied {
-		label = officialText(c, "复制成功")
-		button.Label(label).Tooltip(label)
-	}
+		Radius(readCardActionRadius).KeepFocus().Cursor(ui.CursorPointer)
+	_, copied, failed := chatCopyControl(c, button, "tool-icon", func() string { return text },
+		officialText(c, "复制"), officialText(c, "复制成功"))
 	if button.Hovered() {
 		button.Background(toolCardHover(dark))
 	}
 	button.Children(func() {
-		icon := "copy"
+		icon, ink := "copy", toolCardSecondary(dark)
 		if copied {
-			icon = "check"
+			icon, ink = "check", c.Theme().Success
+		} else if failed {
+			icon, ink = "warning-outline-regular", c.Theme().Warning
 		}
-		glyph(c, icon, readCardActionGlyph).TextColor(toolCardSecondary(dark))
+		glyph(c, icon, readCardActionGlyph).TextColor(ink)
 	})
-	if button.Clicked() && !copied && flash != nil {
-		c.WriteClipboardThen(text, func(err error) {
-			if err == nil {
-				flash.until = time.Now().Add(copyFeedbackDuration)
-			}
-		})
-		a.repaintAfter(copyFeedbackDuration)
-	}
 }
 
 // toolCardCopyTextButton is SearchBlock's copy control: plain 13px copy in the
 // header that reads `copy`, then `copied` for one second
 // (SearchBlock.tsx:243-252, SearchBlock.module.css:32-41).
 func (a *desktop) toolCardCopyTextButton(c *ui.Context, text string) {
-	dark := c.Theme().Dark
-	label := officialText(c, "复制")
-	button := ui.ButtonBase(c).Shrink(0).Padding(0).Cursor(ui.CursorPointer).Label(label)
-	flash := ui.Local(button, "copy-flash", func() copyFlash { return copyFlash{} })
-	copied := flash != nil && time.Now().Before(flash.until)
+	button := ui.ButtonBase(c).KeepFocus().Shrink(0).Padding(0).Cursor(ui.CursorPointer)
+	label, copied, failed := chatCopyControl(c, button, "tool-text", func() string { return text },
+		officialText(c, "复制"), officialText(c, "复制成功"))
+	ink := toolCardSecondary(c.Theme().Dark)
 	if copied {
-		label = officialText(c, "复制成功")
-		button.Label(label)
+		ink = c.Theme().Success
+	} else if failed {
+		label, ink = localizedText(c, "重试", "Retry"), c.Theme().Warning
 	}
 	button.Children(func() {
-		appText(c, label).FontSize(13).FixedLineHeight(20).TextColor(toolCardSecondary(dark))
+		appText(c, label).FontSize(13).FixedLineHeight(20).TextColor(ink)
 	})
-	if button.Clicked() && !copied && flash != nil {
-		c.WriteClipboardThen(text, func(err error) {
-			if err == nil {
-				flash.until = time.Now().Add(copyFeedbackDuration)
-			}
-		})
-		a.repaintAfter(copyFeedbackDuration)
-	}
 }
 
 // toolResultContent decodes a recorded tool/result message's content blocks.

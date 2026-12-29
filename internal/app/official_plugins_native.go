@@ -59,6 +59,9 @@ func (a *desktop) nativePluginRows(c *ui.Context, experimental bool) {
 		if info.Name == isolationPluginName && (runtime != nil) != a.isolateWorkspaces {
 			a.workspaceIsolationRestart(c)
 		}
+		if info.Name == memoryPluginName && (runtime != nil) != a.memoryPlugin {
+			memoryRestartHint(c)
+		}
 	}
 	if experimental {
 		return
@@ -69,10 +72,17 @@ func (a *desktop) nativePluginRows(c *ui.Context, experimental bool) {
 }
 
 func (info nativePluginSummary) description(c *ui.Context) string {
+	if info.Name == memoryPluginName {
+		return localizedText(c, "降低后台启动时的内存峰值，按需生成文件搜索结果。", "Reduce peak memory at startup and prepare file search results as they come into view.")
+	}
 	if info.Name == isolationPluginName {
 		return localizedText(c, "为每个工作区单独保存 DSH 会话、设置和登录凭据。", "Keep DSH sessions, settings and sign-in credentials separate for each workspace.")
 	}
 	return localizedText(c, info.Description, info.DescriptionEN)
+}
+
+func memoryRestartHint(c *ui.Context) {
+	small(c, localizedText(c, "重启应用后生效", "Takes effect after restarting the app")).FontSize(13)
 }
 
 func (info nativePluginSummary) tags(c *ui.Context, runtime *nativeplugin.Runtime) {
@@ -173,6 +183,15 @@ func (a *desktop) nativePluginDetail(c *ui.Context, dir string) bool {
 			return true
 		}
 	}
+	if info.Name == memoryPluginName {
+		appText(c, info.description(c)).FontSize(14).FillWidth()
+		if (runtime != nil) != a.memoryPlugin {
+			memoryRestartHint(c)
+		}
+		if runtime == nil {
+			return true
+		}
+	}
 	// A switch can dispose the runtime during this frame.
 	if runtime == nil || state.Dirs[runtime] != dir {
 		small(c, localizedText(c, "启用插件后可查看配置。", "Enable this plugin to view its configuration.")).FontSize(13)
@@ -237,6 +256,9 @@ func (a *desktop) nativePluginSettings(c *ui.Context, runtime *nativeplugin.Runt
 // nativePluginDisplayTitle uses the contribution's human-readable title. The
 // package identity remains available in the expanded metadata below the settings.
 func nativePluginDisplayTitle(runtime *nativeplugin.Runtime) string {
+	if runtime.PluginName() == memoryPluginName {
+		return "内存优化"
+	}
 	if runtime.PluginName() == isolationPluginName {
 		return "工作区隔离"
 	}

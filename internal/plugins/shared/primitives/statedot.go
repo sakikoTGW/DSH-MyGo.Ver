@@ -55,9 +55,8 @@ type StateDotProps struct {
 // that turns once every 1.5 seconds. Both are decorations: the official
 // component is `aria-hidden`, so its meaning comes from the text beside it.
 //
-// The arc's breathing (`dsh-state-dot-dash`) is not reproduced: the arc turns at
-// a constant 20% of the ring. Reduced motion stops the turning, as the
-// stylesheet's `prefers-reduced-motion` rule does.
+// The painter owns the clock. Only a visible ring requests another paint,
+// without rebuilding the enclosing conversation list on each tick.
 func StateDot(c *ui.Context, pal Palette, p StateDotProps) ui.Element {
 	state := p.State
 	if state == "" {
@@ -75,10 +74,8 @@ func StateDot(c *ui.Context, pal Palette, p StateDotProps) ui.Element {
 		}
 	}
 	if state == StateDotOngoing {
-		box := ui.Box(c).Size(edge, edge).Shrink(0)
-		angle := box.Loop("state-dot-spin", stateDotSpinPeriod, ui.Linear)
-		box.Draw(spinnerArc(pal.LabelTertiary, angle))
-		return box
+		moving := !c.Preferences().ReduceMotion && !c.WindowHidden() && c.WindowActive()
+		return ui.Box(c).Size(edge, edge).Shrink(0).Draw(spinnerArc(pal.LabelTertiary, moving))
 	}
 	color := stateDotColor(pal, state)
 	if appearance == StateDotStep {
@@ -114,13 +111,20 @@ func stateDotColor(pal Palette, state StateDotState) ui.Color {
 	return pal.StateIdlePrimary
 }
 
-// spinnerArc paints the ongoing state: a ring at 25% and a 20% arc turning
-// around it, both `currentColor` as the stylesheet's stroked circles are.
-func spinnerArc(color ui.Color, turn float32) func(p *ui.Painter, r ui.Rect) {
+// StateDot.module.css: the two breathing halves sweep 72–145 degrees
+// together, with a 108-degree resting arc under reduced motion.
+func spinnerArc(color ui.Color, moving bool) func(p *ui.Painter, r ui.Rect) {
 	return func(p *ui.Painter, r ui.Rect) {
 		side := min(r.W, r.H)
 		if side <= 0 {
 			return
+		}
+		angle, sweep := float32(0), float32(108)
+		if moving {
+			phase := float32(p.Now().UnixMilli()%stateDotSpinPeriod.Milliseconds()) / float32(stateDotSpinPeriod.Milliseconds())
+			angle = 360 * phase
+			sweep = 72 + 73*ui.EaseInOut(2*min(phase, 1-phase))
+			p.After(time.Second / 30)
 		}
 		// viewBox 0 0 24 24, r 9.5, stroke-width 2.
 		scale := side / 24
@@ -131,8 +135,8 @@ func spinnerArc(color ui.Color, turn float32) func(p *ui.Painter, r ui.Rect) {
 		p.Stroke(ring, color.Alpha(0.25), radius, width)
 		arc := &ui.Path{}
 		arc.Circle(cx, cy, radius).Cap(ui.RoundCap)
-		p.Transform(ui.Rotation(turn*360), cx, cy, func() {
-			p.StrokePath(arc.Trim(0, 0.2), width, color)
+		p.Transform(ui.Rotation(angle-90-sweep/2), cx, cy, func() {
+			p.StrokePath(arc.Trim(0, sweep/360), width, color)
 		})
 	}
 }

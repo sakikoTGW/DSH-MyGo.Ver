@@ -103,6 +103,38 @@ func TestPluginHomeConfigurationCardsOpenTheirSettingsPages(t *testing.T) {
 	pluginHomeEvidence(t, "plugins-home", v)
 }
 
+func TestPluginHomeAddSegmentsContrast(t *testing.T) {
+	for _, theme := range []*ui.Theme{ui.LightTheme(), ui.DarkTheme()} {
+		a := pluginHomeFixture()
+		v := ui.NewTester(func(c *ui.Context) {
+			c.SetTheme(theme)
+			ui.Column(c).Fill().Children(func() { a.pluginsView(c) })
+		}, 520, 600)
+		v.SetLocale("zh-CN")
+		v.Frame()
+		img := v.Image()
+		for _, name := range []string{"添加插件", "选择添加插件方式"} {
+			box, ok := v.Find(name)
+			if !ok || box.X+box.W > 520 {
+				t.Fatalf("%s missing or clipped: %+v", name, box)
+			}
+			// The split button builds its chevron separately from the caption.
+			// Verify foreground pixels inside each segment, away from the rim.
+			count := 0
+			for y := box.Y + 7; y < box.Y+box.H-7; y++ {
+				for x := box.X + 7; x < box.X+box.W-7; x++ {
+					if channelDistance(uint32(img.RGBAAt(int(x), int(y)).R), uint32(theme.Text.R)) > 100 {
+						count++
+					}
+				}
+			}
+			if count < 4 {
+				t.Errorf("%s lacks visible foreground (dark=%t)", name, theme.Dark)
+			}
+		}
+	}
+}
+
 func TestPluginHomeToolbarActionsRemainReachable(t *testing.T) {
 	t.Run("primary install", func(t *testing.T) {
 		a := pluginHomeFixture()

@@ -191,10 +191,13 @@ func (a *desktop) mountFileActionMenu(c *ui.Context, target ui.Element, source f
 		source.MediaType = mime.TypeByExtension(strings.ToLower(filepath.Ext(source.Path)))
 	}
 	waitUntil := ui.Local(target, "file-menu-first-answer", func() time.Time { return time.Time{} })
-	if a.stateDir != "" && !source.ImageTarget {
-		if fileActionHasOriginal(source) && !shelfWebLink(source) {
+	if !source.ImageTarget {
+		switch {
+		case !fileActionHasOriginal(source) && source.Path != "":
+			a.mountLocalFileDrag(c, target, source)
+		case a.stateDir != "" && fileActionHasOriginal(source) && !shelfWebLink(source):
 			a.mountOriginalFileDrag(c, target, source)
-		} else {
+		case a.stateDir != "":
 			a.shelfFileSource(target, source)
 		}
 	}

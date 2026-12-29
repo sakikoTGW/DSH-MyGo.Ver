@@ -74,6 +74,9 @@ type assistantAttempt struct {
 	commitSeq  *int64
 	rows       map[string]struct{}
 	arguments  map[string]string
+	// Keep only the current block's append buffer. Builder.String returns
+	// an immutable prefix, including for retained rows from earlier frames.
+	deltaText strings.Builder
 }
 
 func (t *transcript) ensureInitialized() {
@@ -166,7 +169,15 @@ func (t *transcript) applyChunk(chunk streamChunk, paths map[string]string) {
 		}
 		kind := strings.TrimSuffix(chunk.Type, "-delta")
 		if i, ok := t.index[id]; ok && t.rows[i].Kind == kind {
-			t.rows[i].Text += chunk.Text
+			// An event or a resumed stream can replace the current block, or
+			// interleave deltas for several blocks. Seed from the actual row.
+			if a.deltaText.String() != t.rows[i].Text {
+				a.deltaText.Reset()
+				a.deltaText.Grow(len(t.rows[i].Text) + len(chunk.Text))
+				a.deltaText.WriteString(t.rows[i].Text)
+			}
+			a.deltaText.WriteString(chunk.Text)
+			t.rows[i].Text = a.deltaText.String()
 			if !t.refreshLiveReply(i) {
 				t.chat = nil
 			}
@@ -289,8 +300,8 @@ func (t *transcript) echo(text string, attachments []attachmentRecord) string {
 	return t.submissionEcho(text, attachments, false)
 }
 
-// A busy queue submission belongs to the dock until the Host admits it.
-// Keep its identity with the other in-flight requests, even for identical text.
+// Queued submissions render after the streaming reply, outside its turn.
+// Keep their identities until the Host publishes each inbox occurrence.
 func (t *transcript) submissionEcho(text string, attachments []attachmentRecord, queued bool) string {
 	t.ensureInitialized()
 	if strings.TrimSpace(text) == "" && len(attachments) == 0 {

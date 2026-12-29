@@ -84,6 +84,7 @@ func (a *desktop) workspaceHostConfig(path string, admin bool) dsh.Config {
 		RuntimeRoot: a.runtimeDir, NodePath: a.node, WorkingDirectory: path,
 		StateDir: a.workspaceHome(path), ManagementStateDir: a.workspaceAdminHome(path),
 		Administration: admin, Unified: !admin, PermissionMode: a.permissionMode,
+		CompactYoungGeneration:     a.memoryPlugin && !admin,
 		InheritProviderCredentials: a.providerEnv && !a.isolateWorkspaces,
 	}
 	if admin {
@@ -142,10 +143,11 @@ func (a *desktop) switchWorkspaceServices(next *dsh.Client) {
 		revision: s.revision + 1, modelsRevision: s.modelsRevision + 1,
 		modelsInitializeGeneration: s.modelsInitializeGeneration + 1,
 		theme:                      s.theme, locale: s.locale, developerTools: s.developerTools,
-		updateChannel: s.updateChannel, updateStatus: s.updateStatus, updateLatest: s.updateLatest, updateError: s.updateError,
+		sessionNotifications: s.sessionNotifications,
+		trajectoryAlways:     s.trajectoryAlways,
+		updateChannel:        s.updateChannel, updateStatus: s.updateStatus, updateLatest: s.updateLatest, updateError: s.updateError,
 		runtimeDirPreference: s.runtimeDirPreference, pendingRuntimeDir: s.pendingRuntimeDir,
 		openInAppChoice: s.openInAppChoice, creationInfoDismissed: s.creationInfoDismissed,
-		trajectoryAlways: s.trajectoryAlways, trajectoryLoaded: s.trajectoryLoaded,
 	}
 	a.modelEditor, a.modelPicker = modelEditorState{}, modelPickerState{}
 	a.permissionGate, a.team = permissionGateState{}, teamState{}

@@ -108,6 +108,7 @@ type pocketWaveBuffers struct {
 }
 
 type pocketAudio struct {
+	pocketAudioEvents
 	// A pending track can be indexed while the current one is playing.
 	// Reuse its parser and the retired index on the next change.
 	loading sync.Mutex
@@ -178,6 +179,7 @@ func (p *pocketAudio) run() {
 			if err := p.refill(); err != nil {
 				p.stop()
 				p.streamErr = err
+				p.signalStreamError()
 			}
 		}
 	}
@@ -298,6 +300,7 @@ func (p *pocketAudio) openAt(path string, start int, prepared *pocketPrepared) e
 		}
 		p.track = track
 		p.baseMS, p.cursor, p.playing, p.streamErr = start, offset, true, nil
+		p.streamFailed.Store(false)
 		if err := p.refill(); err != nil {
 			p.closeStream()
 			return err
@@ -436,6 +439,7 @@ func (p *pocketAudio) seek(ms int, play bool) error {
 	}
 	p.stop()
 	p.baseMS, p.cursor, p.streamErr = ms, offset, nil
+	p.streamFailed.Store(false)
 	if ms == p.track.duration {
 		return nil
 	}
