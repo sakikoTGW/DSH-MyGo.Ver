@@ -251,6 +251,10 @@ func (a *desktop) view(c *ui.Context) {
 	a.rightbarFloatingOverlays(c)
 	if a.panel == "settings" {
 		a.settingsDialogView(c)
+		// The shortcut reference is a dialog over the settings one. Its opener sets
+		// shortcutsOpen, and A4 removed the only caller, which left 编辑快捷键 a
+		// button that set a flag nothing drew: call it here, after settings.
+		a.settingsShortcutsDialog(c)
 	}
 	if a.panel == "runtime-config" {
 		a.runtimeConfigView(c)

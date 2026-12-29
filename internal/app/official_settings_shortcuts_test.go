@@ -34,3 +34,18 @@ func TestSettingsShortcutReferenceIncludesSettingsSeat(t *testing.T) {
 		t.Fatalf("shortcut reference lost its title: %v", view.Texts())
 	}
 }
+
+// TestSettingsViewDrawsShortcutReferenceDialog pins the actual entry: the
+// settings surface owns the dialog overlay. Drawing settingsDialogView without
+// this call leaves 编辑快捷键 setting shortcutsOpen with nothing on screen.
+func TestSettingsViewDrawsShortcutReferenceDialog(t *testing.T) {
+	a := settingsPagesFixture(t)
+	a.settings.active = "general"
+	a.settings.shortcutsOpen = true
+	view := ui.NewTester(a.view, 1448, 838)
+	view.SetLocale("zh-CN")
+	view.Frame()
+	if _, ok := view.AccessByRole(ui.RoleTextField, "搜索快捷键"); !ok {
+		t.Fatalf("settings view did not draw the shortcut reference dialog: %v", view.Texts())
+	}
+}
