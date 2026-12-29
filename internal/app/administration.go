@@ -120,6 +120,7 @@ func (a *desktop) detachAdministration(client *dsh.Client) {
 		return
 	}
 	a.admin.client = nil
+	a.settings.webProviders = nil
 	a.admin.connecting = false
 	a.admin.error = "与设置服务的连接已断开，请重试。"
 	a.closePlatformView()
@@ -199,6 +200,11 @@ func (a *desktop) dispatchHostEvent(r *projectRuntime, event dsh.Event) {
 			return
 		case "settings/document-updated":
 			a.settingsDocumentChanged()
+			return
+		case "web/providers-changed":
+			if catalog := a.settings.webProviders; catalog != nil {
+				catalog.stale = true
+			}
 			return
 		case "deepseek-account/session-expired":
 			a.accountSessionExpired()

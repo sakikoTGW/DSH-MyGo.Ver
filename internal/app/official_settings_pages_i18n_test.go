@@ -270,6 +270,18 @@ func TestSettingsWebSearchPageRendersEnglishCopy(t *testing.T) {
 		}, []string{
 			"third-party-search (not loaded)",
 			"third-party-fetch (not loaded)",
+		})
+		if view.HasText("Configure this provider in its own plugin settings.") {
+			t.Fatal("a missing provider has no known plugin settings")
+		}
+		// The official card only points to plugin settings for a registered
+		// provider, never for an unrecognized saved id.
+		a.settings.webProviders.list.Search = []webProviderInfo{{ID: "third-party-search"}}
+		view.Frame()
+		assertSettingsPageTexts(t, view, "web-search", []string{
+			"third-party-search (not loaded)",
+			"请在该插件自己的设置中配置",
+		}, []string{
 			"Configure this provider in its own plugin settings.",
 		})
 	})

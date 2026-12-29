@@ -664,7 +664,7 @@ export async function createAdministration(root, { runtimeRoot, administration, 
   }) : undefined;
   // Catalog invalidations are signals only. Credential event arguments must
   // never cross the native protocol; selectors just need to read the catalog.
-  for (const type of ["llm/adapters-updated", "credentials/record-updated", "credentials/reference-updated"]) {
+  for (const type of ["llm/adapters-updated", "credentials/record-updated", "credentials/reference-updated", "web/providers-changed"]) {
     root.on(type, () => emitEvent({ type }));
   }
   for (const type of ["settings/document-updated", "permission-presets/catalog-changed", "plugin-manager/changed", "plugin-manager/install-log", "plugin-manager/install-state", "plugin-market/changed", "schedule/changed"]) {

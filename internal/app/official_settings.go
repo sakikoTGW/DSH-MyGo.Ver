@@ -69,6 +69,7 @@ type settingsState struct {
 	modelsInitializeGeneration                    uint64
 	modelsRevision                                uint64
 	modelsError                                   string
+	webProviders                                  *webProviderCatalog
 	permissions                                   permissionCatalogView
 	permissionsLoaded, permissionsLoading         bool
 	permissionsError                              string
@@ -1418,6 +1419,9 @@ func (a *desktop) ensureSettingsLoaded(force bool) {
 		}
 		s.writable, s.hasDocument = result.Writable, result.HasDocument
 		s.namespaces = result.Namespaces
+		if !a.settingsNamespaceServed(settingsWebLocale) {
+			s.webProviders = nil
+		}
 		if s.drafts == nil {
 			s.drafts = map[string]map[string]any{}
 		}

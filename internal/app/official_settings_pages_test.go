@@ -96,6 +96,12 @@ func settingsPagesFixture(t *testing.T) *desktop {
 		t.Fatal(err)
 	}
 	a.settings.models = catalog
+	// Save tests start after the provider request has settled. The registry
+	// tests drive the actual Remote read separately.
+	a.settings.webProviders = &webProviderCatalog{list: &webProviderList{
+		Search: []webProviderInfo{{ID: "deepseek-search-api"}, {ID: "deepseek-official"}},
+		Fetch:  []webProviderInfo{{ID: "http"}, {ID: "deepseek-fetch-api"}},
+	}}
 	a.settings.namespaces = []settingsNamespaceView{
 		settingsPagesShellNamespace(),
 		settingsPagesAgentLoopNamespace(),
@@ -138,15 +144,21 @@ func settingsPagesToggle(t *testing.T, view *ui.Tester, label string) {
 // the official settings.section orders: account -10 (ui-settings-account
 // index.ts:327), general 0, models 10 (ui-settings-models index.ts:146),
 // 插件管理 15 (ui-plugin-manager index.ts:176-180), Agent 预设 20
-// (ui-agent-preset index.ts:284-286). The four plugin pages are `plugins.item`
+// (ui-agent-preset index.ts:284-286). The five plugin pages are `plugins.item`
 // rows on the plugin manager page, so they stay out of the modal navigation.
 func TestSettingsPluginPagesRegisterInOfficialOrder(t *testing.T) {
 	var ids []string
 	for _, section := range slots.SettingsSections() {
 		ids = append(ids, section.ID)
+		switch section.ID {
+		case "subagent", "web-search", "agent-loop", "shell", "ui-cua":
+			if !section.DialogHidden {
+				t.Fatalf("plugin page %q must stay out of modal navigation", section.ID)
+			}
+		}
 	}
 	want := []string{"account", "general", "models", "plugins", "agent-presets",
-		"plugin-inventory", "subagent", "web-search", "agent-loop", "shell", "all-settings"}
+		"plugin-inventory", "subagent", "web-search", "agent-loop", "shell", "ui-cua", "all-settings"}
 	if strings.Join(ids, ",") != strings.Join(want, ",") {
 		t.Fatalf("settings sections = %v, want %v", ids, want)
 	}
